@@ -1,0 +1,26 @@
+# ADR 039 — M11 S2: Boa spike isolado para bundle JavaScript de React Native
+
+- **Status:** spike aprovado e implementado; execução de APKs reais continua bloqueada por isolamento de memória · **Data:** 2026-12-09
+- **Escopo:** `tools/rn-js-spike/`, `golden/engines/react-native/`, `.github/workflows/rn-js-spike.yml`
+- **Relacionados:** ADR 013 (ordem de M11 e critérios de golden), ADR 020 (opção A para React Native), ADR 004 (limites do isolamento nativo)
+
+## Contexto
+
+O dono escolheu a opção A do ADR 020: avaliar um engine JavaScript escrito em Rust com um bundle-fonte, antes de decidir entre continuar com Hermes bytecode ou rever a estratégia. Isso não aprova suporte geral a React Native nem muda o estado LANG-05.
+
+Boa 0.22.0 foi verificado no crates.io: MSRV 1.91.0 (o workspace exige 1.97.0), licença `Unlicense OR MIT` (ambas permitidas por `deny.toml`), edição 2024, release não yanked. O pacote informa cobertura acima de 90% de ECMAScript, mas é experimental e não demonstra compatibilidade com o reconciler ou bundles de produção do React Native.
+
+## Decisão
+
+1. Fixar `boa_engine = 0.22.0` exclusivamente em um crate de spike standalone (workspace Cargo próprio), fora do workspace padrão e do binário `rd`. Habilitar a feature `fuzz` do Boa para obter uma contagem determinística de instruções, além de limitar loops, recursão, pilha e tamanho do bundle. O lockfile do spike fica versionado e `--locked` é obrigatório.
+2. Fazer o golden carregar `assets/index.android.bundle` de um APK fixture determinístico. O fixture contém somente o ZIP, o manifest copiado de outro APK sintético e o bundle-fonte de 38 bytes; ele não contém DEX, bibliotecas RN, reconciler ou framework React Native. O bundle chama `NativeModules.RustyDroidMath.add(2, 3)` e o host retorna o resultado. O runner compara os bytes do APK com o fixture comprometido antes de analisá-lo e também confere o bundle extraído; nenhum APK arbitrário pode alcançar Boa. O teste comprova a fronteira JS/host, não é um app RN e não conta para o DoD de execução M11.
+3. Medir no GitHub Actions a execução, instruções Boa, tamanho do bundle, RSS máximo observado e tamanho do binário release. Fixar a origem do bundle e reportar SHA-256. Capturar e carregar como artifact o log de medição, checksum e lockfile. Nenhum número de runner representa medição no Moto E5.
+4. **Não** ligar o spike ao `rd-engine-registry`, `rd-vm`, CLI ou MCP; não alterar o estado de `react-native` em `data/engines.toml`.
+5. **Bloqueio de segurança:** os limites públicos do Boa não impõem teto ao heap nem interrompem todos os builtins executados em Rust. O limite de instruções/loops não impede alocações grandes em operações como repetição/concatenação de strings. Portanto, o spike só executa o fixture versionado; avaliar bundle arbitrário de APK ou código de terceiro fica desabilitado até um ADR aprovar worker com limites de memória e watchdog do sistema operacional.
+
+## Consequências
+
+- O spike mede integração e custo de uma dependência sem ampliar o grafo padrão do RustyDroid.
+- Uma avaliação bem-sucedida não fecha S2: continuam necessários um bundle RN genuíno, a ponte/módulos RN delimitados, golden flow de UI e evidência de isolamento e Moto E5.
+- Se o bundle de produção usar Hermes bytecode, este spike de fonte não o executa e não altera a estratégia para a opção B.
+- A dependência deve passar `cargo deny` no mesmo CI que mede build e execução. O CI roda no gatilho do PR e manualmente; seu resultado ainda precisa ser observado após publicar o branch.

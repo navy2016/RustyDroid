@@ -29,9 +29,14 @@ Fatos que o registro já usa, sem executar nada:
 | D. Adiar RN e seguir para S3 (Mono) | Mantém a ordem do ADR 013 e fecha LANG-07 antes | Entrega valor sem engine JS | Quebra a ordem já decidida no ADR 013 |
 
 **Recomendação:** começar por **A** como spike com medição, com um golden de bundle de texto que chama
-um módulo nativo fake pela ponte. Só depois decidir **B** com base no tamanho, no tempo e na conformidade
+um módulo nativo sintético pela ponte. Só depois decidir **B** com base no tamanho, no tempo e na conformidade
 medidos no spike. **C** fica rejeitado enquanto o caminho nativo for limitado. Se o spike de A
 mostrar conformidade ou orçamento inaceitáveis no moto-e5, o dono decide entre B e D.
+
+**Decisão do dono (2026-12-09):** opção A. O spike e a avaliação da dependência Boa estão em
+[ADR 039](039-m11-s2-boa-spike.md). O fixture sintético e o teste Boa comprovam apenas a fronteira
+JS/host; não constituem um app React Native nem satisfazem o DoD de S2. A execução de bundles de
+APKs reais permanece bloqueada até haver worker isolado com limites do sistema operacional.
 
 ## Critério de "rodar" (proposto, espelha ADR 013 §10)
 
@@ -46,13 +51,12 @@ Um golden de RN só conta como execução se mostrar, com evidência:
 
 ## Limites que este ADR não resolve
 
-- Não há decisão ainda sobre dependência nova (`boa_engine` ou outra): exige ADR próprio de dependência,
-  com MSRV, licença, tamanho e revisão de `cargo deny`.
+- A decisão de usar Boa 0.22.0 no spike encontra-se em [ADR 039](039-m11-s2-boa-spike.md); o runtime de S2 ainda requer decisão própria após medir e resolver isolamento de memória.
 - Não há medição no moto-e5. Qualquer número de tempo ou memória do spike é de host de desenvolvimento
   até ser medido no aparelho ou em emulação calibrada (ADR 008).
 
 ## Próximos passos
 
-1. Dono aprova ou rejeita este ADR (ou escolhe A, B ou D).
-2. Se A: ADR de dependência para o engine JS, depois spike com o golden de bundle de texto.
-3. Se B ou D: nova rodada de decisão antes de qualquer código.
+1. ~~Dono escolhe A, B ou D.~~ A escolhida em 2026-12-09.
+2. Spike isolado de Boa e golden sintético: [ADR 039](039-m11-s2-boa-spike.md).
+3. Próxima decisão do dono após CI: continuar o S2 com Hermes bytecode, ou propor arquitetura de worker OS-isolado antes de executar bundle arbitrário.
