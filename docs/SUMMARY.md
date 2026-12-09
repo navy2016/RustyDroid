@@ -89,4 +89,5 @@ por `scripts/gen_adr_index.py` a partir dos arquivos — não edite à mão.
 - [ADR 036 — Exceção datada: fixture DEX reduzido do RxJava 3](./adr/036-excecao-fixture-dex-rxjava.md)
 - [ADR 037 — Stubs Android dirigidos por tabela, sem relocação e com erro delgado](./adr/037-stubs-android-dirigidos-por-tabela.md)
 - [ADR 038 — Gate de benchmark por contagem de instruções (não por tempo de parede)](./adr/038-gate-de-benchmark-invariante-ao-runner.md)
+- [ADR 039 — M11 S2: Boa spike isolado para bundle JavaScript de React Native](./adr/039-m11-s2-boa-spike.md)
 <!-- adr:end -->

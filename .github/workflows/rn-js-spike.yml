@@ -1,0 +1,102 @@
+name: M11 React Native JavaScript spike
+
+on:
+  push:
+    branches: [feat/m11-rn-js-spike]
+    paths:
+      - ".github/workflows/rn-js-spike.yml"
+      - "docs/adr/039-m11-s2-boa-spike.md"
+      - "crates/rd-apk/**"
+      - "Cargo.toml"
+      - "golden/engines/wasm/wasm-demo.apk"
+      - "golden/engines/react-native/**"
+      - "tools/rn-js-spike/**"
+  pull_request:
+    paths:
+      - ".github/workflows/rn-js-spike.yml"
+      - "docs/adr/039-m11-s2-boa-spike.md"
+      - "crates/rd-apk/**"
+      - "Cargo.toml"
+      - "golden/engines/wasm/wasm-demo.apk"
+      - "golden/engines/react-native/**"
+      - "tools/rn-js-spike/**"
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: rn-js-spike-${{ github.event.pull_request.number || github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  boa-spike:
+    name: Boa text-bundle spike (${{ matrix.toolchain }})
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    strategy:
+      fail-fast: false
+      matrix:
+        toolchain: ["1.97.0", stable]
+    env:
+      CARGO_TARGET_DIR: ${{ github.workspace }}/target/rn-js-spike
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - uses: dtolnay/rust-toolchain@683b588c487a69d01f6c6ddf40f036ff682cc2c8 # master
+        with:
+          toolchain: ${{ matrix.toolchain }}
+          components: rustfmt, clippy
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
+
+      - name: Regenerate APK fixture and verify determinism
+        run: |
+          git ls-files --error-unmatch golden/engines/react-native/js-spike.apk
+          python3 tools/rn-js-spike/build_fixture.py
+          git diff --exit-code -- golden/engines/react-native/js-spike.apk
+
+      - name: Check Rust formatting
+        run: cargo fmt --manifest-path tools/rn-js-spike/Cargo.toml --all -- --check
+
+      - uses: taiki-e/install-action@ab49d3c64680143e184118bed66a46419fc15519 # v2
+        with:
+          tool: cargo-deny@0.20.2
+
+      - name: Validate the committed lockfile and Boa dependency
+        run: |
+          git ls-files --error-unmatch tools/rn-js-spike/Cargo.lock
+          cargo metadata --manifest-path tools/rn-js-spike/Cargo.toml --locked --format-version 1 > "$RUNNER_TEMP/rn-js-spike-metadata.json"
+          python3 -c 'import json,sys; m=json.load(open(sys.argv[1])); assert any(p["name"] == "boa_engine" and p["version"] == "0.22.0" for p in m["packages"]), "boa_engine 0.22.0 missing from spike graph"' "$RUNNER_TEMP/rn-js-spike-metadata.json"
+
+      - name: Verify Boa license and dependency advisories
+        run: |
+          cargo deny --manifest-path tools/rn-js-spike/Cargo.toml --config tools/rn-js-spike/deny.toml --locked check advisories bans licenses sources
+
+      - name: Test the APK bundle-to-host bridge and limits
+        run: cargo test --manifest-path tools/rn-js-spike/Cargo.toml --locked
+
+      - name: Lint the isolated spike
+        run: cargo clippy --manifest-path tools/rn-js-spike/Cargo.toml --all-targets --locked -- -D warnings
+
+      - name: Build release binary and measure the golden
+        run: |
+          set -o pipefail
+          cargo build --release --manifest-path tools/rn-js-spike/Cargo.toml --locked
+          report="$RUNNER_TEMP/rn-js-spike-report.json"
+          output="$RUNNER_TEMP/rn-js-spike-time.txt"
+          /usr/bin/time -f 'peak_rss_kib=%M elapsed_seconds=%e' -o "$output" "$CARGO_TARGET_DIR/release/rd-rn-js-spike" | tee "$report"
+          binary_size="$(stat -c '%s' "$CARGO_TARGET_DIR/release/rd-rn-js-spike")"
+          printf 'release_binary_bytes=%s\n' "$binary_size" | tee -a "$output"
+          cat "$output"
+          sha256sum tools/rn-js-spike/fixtures/index.android.bundle golden/engines/react-native/js-spike.apk | tee -a "$output"
+          cp "$output" "$RUNNER_TEMP/rn-js-spike-measurements.txt"
+
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        if: always()
+        with:
+          name: rn-js-spike-${{ matrix.toolchain }}-${{ github.run_id }}-${{ github.run_attempt }}
+          path: |
+            tools/rn-js-spike/Cargo.lock
+            ${{ runner.temp }}/rn-js-spike-report.json
+            ${{ runner.temp }}/rn-js-spike-measurements.txt
+          if-no-files-found: warn
+          retention-days: 14

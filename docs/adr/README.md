@@ -3,7 +3,7 @@
 <!-- GERADO por scripts/gen_adr_index.py a partir de docs/adr/*.md.
      Não edite à mão: rode `python3 scripts/gen_adr_index.py --write`. -->
 
-39 registros de decisão. Cada ADR é imutável; uma decisão nova
+40 registros de decisão. Cada ADR é imutável; uma decisão nova
 que revisa uma anterior entra como ADR novo que a referencia.
 
 | ADR | Decisão | Data | Status |
@@ -47,3 +47,4 @@ que revisa uma anterior entra como ADR novo que a referencia.
 | [036](036-excecao-fixture-dex-rxjava.md) | Exceção datada: fixture DEX reduzido do RxJava 3 | 2026-11-05 | proposta. Não há gate ativo: o RD Sentinel foi retirado |
 | [037](037-stubs-android-dirigidos-por-tabela.md) | Stubs Android dirigidos por tabela, sem relocação e com erro delgado | 2026-11-10 | implementado |
 | [038](038-gate-de-benchmark-invariante-ao-runner.md) | Gate de benchmark por contagem de instruções (não por tempo de parede) | 2026-11-10 | implementado |
+| [039](039-m11-s2-boa-spike.md) | M11 S2: Boa spike isolado para bundle JavaScript de React Native | 2026-12-09 | spike aprovado e implementado; execução de APKs reais co… |
