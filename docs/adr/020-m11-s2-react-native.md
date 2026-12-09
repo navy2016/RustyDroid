@@ -59,4 +59,4 @@ Um golden de RN só conta como execução se mostrar, com evidência:
 
 1. ~~Dono escolhe A, B ou D.~~ A escolhida em 2026-12-09.
 2. Spike isolado de Boa e golden sintético: [ADR 039](039-m11-s2-boa-spike.md).
-3. Próxima decisão do dono após CI: continuar o S2 com Hermes bytecode, ou propor arquitetura de worker OS-isolado antes de executar bundle arbitrário.
+3. Próxima etapa da opção A: propor worker isolado com limites de memória e watchdog do sistema operacional, depois avaliar um bundle React Native genuíno. A opção B (Hermes bytecode) continua uma decisão separada, condicionada às evidências do spike.
