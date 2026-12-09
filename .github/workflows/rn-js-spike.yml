@@ -65,6 +65,10 @@ jobs:
             echo "::warning::This first run generated an isolated lockfile. Download the rn-js-spike artifact, add tools/rn-js-spike/Cargo.lock, then rerun CI."
           fi
 
+      - name: Export bootstrapped lockfile for review
+        if: steps.spike-lock.outputs.bootstrapped == 'true'
+        run: cat tools/rn-js-spike/Cargo.lock
+
       - name: Check that the spike graph includes Boa
         run: |
           if [ ! -f "$RUNNER_TEMP/rn-js-spike-metadata.json" ]; then
@@ -74,7 +78,7 @@ jobs:
 
       - name: Verify Boa license and dependency advisories
         run: |
-          cargo deny --manifest-path tools/rn-js-spike/Cargo.toml --config deny.toml --locked check advisories bans licenses sources
+          cargo deny --manifest-path tools/rn-js-spike/Cargo.toml --config tools/rn-js-spike/deny.toml --locked check advisories bans licenses sources
 
       - name: Test the APK bundle-to-host bridge and limits
         run: cargo test --manifest-path tools/rn-js-spike/Cargo.toml --locked
