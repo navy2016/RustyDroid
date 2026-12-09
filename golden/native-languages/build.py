@@ -58,6 +58,7 @@ for ident,label,tag in [('c','C',1),('cpp','C++',2),('rust','Rust',3)]:
    opts=['-std=c++20','-fno-exceptions','-fno-rtti','-nostdlib++'] if ident=='cpp' else ['-std=c11']
    run(compiler,'-shared','-fPIC','-O2','-Wl,--build-id=none','-Wl,-soname,librdcalc.so',*opts,SRC/f'native/{ident}/calc.{"cpp" if ident=="cpp" else "c"}','-o',lib)
   libs[abi]={'sha256':sha(lib),'bytes':lib.stat().st_size,'elf_machine':int.from_bytes(lib.read_bytes()[18:20],'little')}
+  if abi=='arm64-v8a' and libs[abi]['elf_machine'] != 183:raise RuntimeError(f'{lib} is not an AArch64 ELF (e_machine={libs[abi]["elf_machine"]})')
  unsigned=w/'unsigned.apk';shutil.copy2(w/'base.apk',unsigned)
  with zipfile.ZipFile(unsigned,'a',compression=zipfile.ZIP_DEFLATED) as z:
   z.write(w/'dex/classes.dex','classes.dex')
@@ -66,6 +67,22 @@ for ident,label,tag in [('c','C',1),('cpp','C++',2),('rust','Rust',3)]:
  apk=OUT/f'native-{ident}.apk'
  run('apksigner','sign','--ks',key,'--ks-pass','pass:android','--key-pass','pass:android','--out',apk,w/'aligned.apk')
  run('apksigner','verify','--verbose',apk)
- manifest['apks'].append({'language':label,'id':ident,'engine':{'c':'c-ndk','cpp':'cpp-ndk','rust':'rust-ndk'}[ident],'tag':tag,'package':f'org.rustydroid.demo.{ident}','apk':apk.name,'sha256':sha(apk),'libraries':libs,'signing':'debug-only generated certificate; never use for production'})
+ manifest['apks'].append({'language':label,'id':ident,'engine':{'c':'c-ndk','cpp':'cpp-ndk','rust':'rust-ndk'}[ident],'tag':tag,'package':f'org.rustydroid.demo.{ident}','apk':apk.name,'sha256':sha(apk),'supported_abis':list(libs),'libraries':libs,'signing':'debug-only generated certificate; never use for production'})
+
+ # Build a single-ABI variant to prove the guest ABI is selected from the APK
+ # when RD_NATIVE_ABI is unset, not only when CI pins a desired ABI.
+ unsigned=w/'arm64-unsigned.apk';shutil.copy2(w/'base.apk',unsigned)
+ with zipfile.ZipFile(unsigned,'a',compression=zipfile.ZIP_DEFLATED) as z:
+  z.write(w/'dex/classes.dex','classes.dex')
+  z.write(w/'lib/arm64-v8a/librdcalc.so','lib/arm64-v8a/librdcalc.so')
+ run('zipalign','-f','4',unsigned,w/'arm64-aligned.apk')
+ arm64_apk=OUT/f'native-{ident}-arm64.apk'
+ run('apksigner','sign','--ks',key,'--ks-pass','pass:android','--key-pass','pass:android','--out',arm64_apk,w/'arm64-aligned.apk')
+ run('apksigner','verify','--verbose',arm64_apk)
+ with zipfile.ZipFile(arm64_apk) as z:
+  arm64_libs=sorted(n for n in z.namelist() if n.startswith('lib/'))
+ if arm64_libs != ['lib/arm64-v8a/librdcalc.so']:
+  raise RuntimeError(f'{arm64_apk.name} must contain only its arm64-v8a library: {arm64_libs}')
+ manifest['apks'].append({'language':label,'id':ident,'engine':{'c':'c-ndk','cpp':'cpp-ndk','rust':'rust-ndk'}[ident],'tag':tag,'package':f'org.rustydroid.demo.{ident}','apk':arm64_apk.name,'sha256':sha(arm64_apk),'supported_abis':['arm64-v8a'],'libraries':{'arm64-v8a':libs['arm64-v8a']},'signing':'debug-only generated certificate; never use for production'})
 (OUT/'provenance.json').write_text(json.dumps(manifest,indent=2)+'\n')
-print('Three signed APKs and compiler/source/library provenance:',OUT)
+print('Six signed APK variants and compiler/source/library provenance:',OUT)

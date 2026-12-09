@@ -38,6 +38,62 @@ fn only_three_explicit_native_adapters_are_available() {
     assert!(!registry.detect(&apk).unwrap().execution_claimed);
 }
 #[test]
+#[ignore = "requires source-built ARM64-only APKs and Unicorn; set RD_NATIVE_LANGUAGE_APKS"]
+fn arm64_only_apks_auto_select_arm64_and_execute_real_jni_calls() {
+    assert!(std::env::var_os("RD_NATIVE_ABI").is_none());
+    let root = std::path::PathBuf::from(
+        std::env::var_os("RD_NATIVE_LANGUAGE_APKS")
+            .expect("set RD_NATIVE_LANGUAGE_APKS to source-built APK directory"),
+    );
+    let registry = Registry::embedded().unwrap();
+    rd_vm::set_default_app_stdout(rd_vm::HostOut::Buffer(std::sync::Arc::default()));
+    for (id, file, tag) in [
+        ("c-ndk", "native-c-arm64.apk", 1),
+        ("cpp-ndk", "native-cpp-arm64.apk", 2),
+        ("rust-ndk", "native-rust-arm64.apk", 3),
+    ] {
+        let bytes = std::fs::read(root.join(file)).unwrap();
+        let apk = rd_apk::Apk::from_bytes(bytes.clone()).unwrap();
+        assert_eq!(apk.abis, vec!["arm64-v8a".to_string()]);
+        let adapter = registry.adapter(id).unwrap();
+        let mut process = adapter
+            .parse(Artifact { name: file, bytes: &bytes })
+            .unwrap();
+        adapter
+            .event(
+                &mut process,
+                EngineEvent {
+                    name: "launch",
+                    payload: &[],
+                },
+            )
+            .unwrap();
+        let report = process.report().unwrap();
+        assert_eq!(report["execution_claimed"], true);
+        assert_eq!(report["native"]["abi"], "Arm64");
+        assert!(report["native"]["instructions"].as_u64().unwrap() > 0);
+        assert_eq!(report["native"]["missing_imports"], serde_json::json!([]));
+        let expected = digest(tag, -17, 3);
+        let payload = serde_json::to_vec(&serde_json::json!({
+            "class": "Lorg/rustydroid/nativeworkbench/MainActivity;",
+            "method": "digest",
+            "args": [-17, 3],
+        }))
+        .unwrap();
+        adapter
+            .event(
+                &mut process,
+                EngineEvent {
+                    name: "invoke",
+                    payload: &payload,
+                },
+            )
+            .unwrap();
+        assert_eq!(process.report().unwrap()["last_result"], expected);
+    }
+}
+
+#[test]
 #[ignore = "requires golden/native-languages/build.py output; set RD_NATIVE_LANGUAGE_APKS"]
 fn real_source_apks_parse_launch_invoke_syscall_and_fail_closed() {
     let root = std::path::PathBuf::from(

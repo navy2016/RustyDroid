@@ -2,7 +2,7 @@
 """Auditable 52-tool end-to-end matrix for genuine C/C++/Rust Android APKs."""
 import argparse,base64,hashlib,json,os,selectors,signal,subprocess,time
 from pathlib import Path
-p=argparse.ArgumentParser();p.add_argument('--rd',type=Path,required=True);p.add_argument('--apks',type=Path,required=True);p.add_argument('--out',type=Path,required=True);p.add_argument('--abi',default='x86_64');p.add_argument('--only',choices=['c','cpp','rust']);p.add_argument('--smoke',action='store_true');p.add_argument('--jit',choices=['on','off'],default='off');a=p.parse_args();a.rd=a.rd.resolve();a.apks=a.apks.resolve();a.out=a.out.resolve();a.out.mkdir(parents=True,exist_ok=True)
+p=argparse.ArgumentParser();p.add_argument('--rd',type=Path,required=True);p.add_argument('--apks',type=Path,required=True);p.add_argument('--out',type=Path,required=True);p.add_argument('--abi',default='x86_64');p.add_argument('--auto-abi',action='store_true');p.add_argument('--only',choices=['c','cpp','rust']);p.add_argument('--smoke',action='store_true');p.add_argument('--jit',choices=['on','off'],default='off');a=p.parse_args();a.rd=a.rd.resolve();a.apks=a.apks.resolve();a.out=a.out.resolve();a.out.mkdir(parents=True,exist_ok=True)
 def digest(tag,left,right):
  h=2166136261^tag
  for n in (left,right):
@@ -12,6 +12,7 @@ class Session:
  def __init__(self,folder):
   self.folder=folder;folder.mkdir(parents=True,exist_ok=True);self.seq=0;self.pending=b'';self.coverage={};self.calls=0;self.schemas={}
   env=dict(os.environ,RD_NATIVE_ABI=a.abi,RD_NATIVE_PYTHON=os.environ.get('RD_NATIVE_PYTHON','python'),RD_GC='on',RD_JIT=a.jit,RD_MCP_SANDBOX=os.pathsep.join([str(a.apks),str(folder)]))
+  if a.auto_abi:env.pop('RD_NATIVE_ABI',None)
   self.proc=subprocess.Popen([str(a.rd),'mcp'],stdin=subprocess.PIPE,stdout=subprocess.PIPE,stderr=(folder/'stderr.log').open('wb'),bufsize=0,env=env,start_new_session=True)
   self.sel=selectors.DefaultSelector();self.sel.register(self.proc.stdout,selectors.EVENT_READ);self.log=(folder/'transcript.jsonl').open('w')
  def rpc(self,method,params=None):
@@ -61,12 +62,12 @@ class Session:
 all_results=[]
 for ident,label,tag in [('c','C',1),('cpp','C++',2),('rust','Rust',3)]:
  if a.only and a.only!=ident:continue
- folder=a.out/(ident+'-'+a.abi);s=Session(folder);summary={'language':label,'id':ident,'abi':a.abi,'jit_requested':a.jit,'success':False,'apk_sha256':hashlib.sha256((a.apks/f'native-{ident}.apk').read_bytes()).hexdigest()};start=time.monotonic();pkg='org.rustydroid.demo.'+ident;cls='Lorg/rustydroid/nativeworkbench/MainActivity;'
+ folder=a.out/(ident+'-'+a.abi);s=Session(folder);apk_name=f'native-{ident}-arm64.apk' if a.auto_abi else f'native-{ident}.apk';summary={'language':label,'id':ident,'abi':a.abi,'auto_abi':a.auto_abi,'jit_requested':a.jit,'success':False,'apk_sha256':hashlib.sha256((a.apks/apk_name).read_bytes()).hexdigest()};start=time.monotonic();pkg='org.rustydroid.demo.'+ident;cls='Lorg/rustydroid/nativeworkbench/MainActivity;'
  try:
   init=s.rpc('initialize',{'protocolVersion':'2024-11-05','capabilities':{},'clientInfo':{'name':'native-language-gate','version':'1'}});assert 'result' in init
   s.notify('notifications/initialized')
   tools=s.rpc('tools/list')['result']['tools'];s.schemas={t['name']:t['inputSchema'] for t in tools};names={t['name'] for t in tools};assert len(names)==52
-  s.call('install',{'apk':str(a.apks/f'native-{ident}.apk')})
+  s.call('install',{'apk':str(a.apks/apk_name)})
   info,_,_=s.call('app_info');assert info['package']==pkg
   assert info['engines']['execution_claimed'] is False
   assert {e['id'] for e in info['engines']['engines'] if e['registry_adapter_status']=='AVAILABLE_BOUNDED'}=={'c-ndk','cpp-ndk','rust-ndk'}
