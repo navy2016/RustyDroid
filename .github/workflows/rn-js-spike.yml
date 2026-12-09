@@ -1,6 +1,13 @@
 name: M11 React Native JavaScript spike
 
 on:
+  push:
+    branches: [feat/m11-rn-js-spike]
+    paths:
+      - ".github/workflows/rn-js-spike.yml"
+      - "docs/adr/039-m11-s2-boa-spike.md"
+      - "golden/engines/react-native/**"
+      - "tools/rn-js-spike/**"
   pull_request:
     paths:
       - ".github/workflows/rn-js-spike.yml"
