@@ -4,6 +4,14 @@ use rd_testsupport::apkfix::{build_manifest_axml_sdk, ZipFix};
 use std::path::PathBuf;
 use std::process::{Command, Output};
 
+fn digest(tag: u32, left: i32, right: i32) -> i32 {
+    let mut hash = 2166136261u32 ^ tag;
+    for byte in left.to_le_bytes().into_iter().chain(right.to_le_bytes()) {
+        hash = (hash ^ u32::from(byte)).wrapping_mul(16777619);
+    }
+    (hash & 0x7fff_ffff) as i32
+}
+
 struct Temp(PathBuf);
 impl Temp {
     fn new(tag: &str) -> Self {
@@ -263,6 +271,57 @@ fn engine_run_preserves_availability_and_file_error_precedence() {
             exit,
             code,
         );
+    }
+}
+
+#[cfg(feature = "native-engines")]
+#[test]
+#[ignore = "requires source-built ARM64-only APKs and Unicorn; set RD_NATIVE_LANGUAGE_APKS"]
+fn arm64_only_cli_runs_without_forced_guest_abi() {
+    assert!(std::env::var_os("RD_NATIVE_ABI").is_none());
+    let t = Temp::new("arm64-default-abi");
+    let root = std::fs::canonicalize(
+        std::env::var_os("RD_NATIVE_LANGUAGE_APKS")
+            .expect("set RD_NATIVE_LANGUAGE_APKS to source-built APK directory"),
+    )
+    .expect("source-built APK directory must exist");
+    for (id, file, language, tag) in [
+        ("c-ndk", "native-c-arm64.apk", "C", 1),
+        ("cpp-ndk", "native-cpp-arm64.apk", "C++", 2),
+        ("rust-ndk", "native-rust-arm64.apk", "Rust", 3),
+    ] {
+        let output = t
+            .command()
+            .env_remove("RD_NATIVE_ABI")
+            .args(["engine", "run", id])
+            .arg(root.join(file))
+            .arg("--json")
+            .output()
+            .unwrap();
+        let report: serde_json::Value = serde_json::from_slice(&output.stdout).unwrap_or_else(|error| {
+            panic!("{file}: {error}: {}", String::from_utf8_lossy(&output.stderr))
+        });
+        assert!(
+            output.status.success(),
+            "{file}: {}",
+            String::from_utf8_lossy(&output.stderr)
+        );
+        assert_eq!(report["launched"], true);
+        assert_eq!(report["execution_claimed"], true);
+        assert_eq!(report["native"]["abi"], "Arm64");
+        assert!(report["native"]["instructions"].as_u64().unwrap() > 0);
+        assert!(report["ui"]
+            .as_str()
+            .unwrap()
+            .contains(&format!("{language} native workbench")));
+        assert!(report["ui"]
+            .as_str()
+            .unwrap()
+            .contains(&format!("Result: {}", digest(tag, 7, 5))));
+        assert!(report["logs"]
+            .as_str()
+            .unwrap()
+            .contains(&format!("Native {language} flavor={tag} boot=")));
     }
 }
 

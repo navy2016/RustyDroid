@@ -17,10 +17,11 @@ Only runtime evidence with positive machine-instruction counts claims execution.
 
 ## Source-built Android applications
 
-`golden/native-languages/` contains three **project-owned demonstration APKs**,
-not third-party applications. Each has a real binary Android manifest, compiled
-resources, Java-to-DEX UI glue, and Android-targeted JNI native cores for x86_64,
-arm64-v8a, and armeabi-v7a:
+`golden/native-languages/` contains three **project-owned demonstration apps**,
+not third-party applications. The builder emits one APK per app containing
+x86_64, arm64-v8a, and armeabi-v7a libraries, plus an ARM64-only APK variant.
+Each variant has a real binary Android manifest, compiled resources, and the
+same Java-to-DEX UI glue and JNI native core:
 
 - **C:** Android NDK r27c clang, C11.
 - **C++:** NDK r27c clang++, C++20 templates and `std::array` headers;
@@ -70,6 +71,10 @@ for abi in x86_64 arm64-v8a armeabi-v7a; do
     --rd target/debug/rd --apks /tmp/native-language-apks \
     --out /tmp/native-language-evidence/$abi --abi $abi
 done
+python scripts/native-languages-mcp.py --rd target/debug/rd \
+  --apks /tmp/native-language-apks \
+  --out /tmp/native-language-evidence/arm64-auto --abi arm64-v8a \
+  --auto-abi --smoke
 ```
 
 This is a real newline-delimited JSON-RPC MCP stdio client, not direct handler
@@ -79,6 +84,15 @@ argument names/required fields, rejects unsuccessful assertions, and requires
 are counted separately and cannot satisfy positive coverage. Outputs include
 raw request/response JSONL, per-tool positive/negative counts, native instruction
 counters/ABI, APK SHA-256, PNG screenshots, and machine-readable summaries.
+
+The same builder emits `native-{c,cpp,rust}-arm64.apk` variants containing only
+`lib/arm64-v8a/librdcalc.so`. The gate runs them with `RD_NATIVE_ABI` removed
+through the registry adapter, public CLI, and a real MCP launch/compute smoke
+flow. Each report must select `Arm64`, record positive native instructions, and
+return the independent JNI result. Negative tests corrupt the sole ARM64 ELF and
+request x86_64 for an ARM64-only APK; both must return typed errors without
+success JSON or fallback output. These fixtures establish the ARM64-only path for
+the documented demo subset, not general third-party APK compatibility.
 
 The campaign independently checks signed integer extremes, input through
 keyboard/IME/accessibility, actual compute callbacks and logs, screenshots,
