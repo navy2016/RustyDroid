@@ -2,8 +2,7 @@ use std::io::Read;
 
 use boa_engine::{
     Context, JsNativeError, JsResult, JsValue, NativeFunction, Source, js_string,
-    object::ObjectInitializer,
-    property::Attribute,
+    object::ObjectInitializer, property::Attribute,
 };
 use rd_apk::Apk;
 
@@ -21,8 +20,7 @@ const MAX_LOOP_ITERATIONS: u64 = 10_000;
 const MAX_STACK_SIZE: usize = 1024;
 const MAX_RECURSION: usize = 64;
 const ENGINE_NAME: &str = "boa_engine 0.22.0";
-const LIMITATIONS: &str =
-    "synthetic text-bundle spike only; no React Native framework, Hermes bytecode, arbitrary APK bundles, or heap cap";
+const LIMITATIONS: &str = "synthetic text-bundle spike only; no React Native framework, Hermes bytecode, arbitrary APK bundles, or heap cap";
 
 fn native_add(_: &JsValue, args: &[JsValue], _: &mut Context) -> JsResult<JsValue> {
     let [left, right] = args else {
@@ -59,7 +57,11 @@ fn evaluate_bundle(bundle: &[u8]) -> Result<(f64, usize), String> {
         .set_recursion_limit(MAX_RECURSION);
 
     let math = ObjectInitializer::new(&mut context)
-        .function(NativeFunction::from_fn_ptr(native_add), js_string!("add"), 2)
+        .function(
+            NativeFunction::from_fn_ptr(native_add),
+            js_string!("add"),
+            2,
+        )
         .build();
     let modules = ObjectInitializer::new(&mut context)
         .property(js_string!("RustyDroidMath"), math, Attribute::all())
@@ -88,7 +90,10 @@ fn evaluate_apk(bytes: &[u8]) -> Result<serde_json::Value, String> {
         return Err("only the checked-in synthetic APK fixture may be evaluated".to_string());
     }
     let apk = Apk::from_bytes(bytes.to_vec()).map_err(|error| error.to_string())?;
-    let bundle = apk.zip.read(BUNDLE_PATH).map_err(|error| error.to_string())?;
+    let bundle = apk
+        .zip
+        .read(BUNDLE_PATH)
+        .map_err(|error| error.to_string())?;
     if bundle != GOLDEN_BUNDLE {
         return Err("APK bundle does not match the checked-in text fixture".to_string());
     }
