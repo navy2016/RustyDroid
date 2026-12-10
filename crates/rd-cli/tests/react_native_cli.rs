@@ -69,5 +69,9 @@ fn react_native_rejects_forced_non_arm64_abi() {
     assert!(!output.status.success());
     assert!(output.stdout.is_empty());
     let error: serde_json::Value = serde_json::from_slice(&output.stderr).unwrap();
-    assert_eq!(error["code"], "UNSUPPORTED_ABI");
+    assert_eq!(error["code"], "JAVA_EXCEPTION");
+    assert!(error["cause"]
+        .as_str()
+        .unwrap()
+        .contains("ARM64-only React Native demo"));
 }
