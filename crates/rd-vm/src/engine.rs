@@ -78,13 +78,13 @@ const FRAME_COST_BYTES: usize = 4 * 1024;
 /// terminar em SIGABRT em vez de StackOverflowError capturável.
 ///
 /// A medição local do ciclo `Base64InputStream.available()` mostra ~69 KiB por
-/// nível com debuginfo completo; `HOST_FRAME_COST_BYTES` (64 KiB) limita a
-/// contagem de frames host mesmo em builds release com frames menores, enquanto
+/// nível com debuginfo completo; `HOST_FRAME_COST_BYTES` (96 KiB) deixa folga
+/// para essa variação entre runners/builds, enquanto
 /// `HOST_NEXT_FRAME_RESERVE` (256 KiB) reserva folga extra contra o SP real
 /// medido antes de entrar no próximo salto host→host — evitando tanto SIGABRT
 /// em frames grandes quanto falsos `StackOverflowError` em cadeias rasas de
 /// layout/transição (4–6 níveis) em threads de 2 MiB.
-const HOST_FRAME_COST_BYTES: usize = 64 * 1024;
+const HOST_FRAME_COST_BYTES: usize = 96 * 1024;
 const HOST_NEXT_FRAME_RESERVE: usize = 256 * 1024;
 /// Nº mínimo de frames que o teto derivado do orçamento pode impor. Evita que
 /// uma pilha minúscula produza um teto degenerado (0/1 frame) que rejeitaria
