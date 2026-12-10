@@ -22,7 +22,11 @@ fn engine(target_sdk: u32, permissions: &[&str]) -> Engine {
     let mut engine = Engine::new(vec![], VmConfig::default());
     engine.set_target_sdk(target_sdk);
     engine.set_runtime_sdk(37);
-    engine.set_granted_permissions(permissions.iter().map(|permission| (*permission).to_string()));
+    engine.set_granted_permissions(
+        permissions
+            .iter()
+            .map(|permission| (*permission).to_string()),
+    );
     engine
 }
 
@@ -48,7 +52,9 @@ fn get_default_returns_the_requested_factory_and_ssl_is_a_socket_factory() {
     let mut engine = engine(36, &[INTERNET]);
     default_factory(&mut engine, SOCKET_FACTORY);
     let ssl_factory = default_factory(&mut engine, SSL_SOCKET_FACTORY);
-    assert!(engine.cp.is_subtype(engine.heap.class_of(ssl_factory).unwrap(), SOCKET_FACTORY));
+    assert!(engine
+        .cp
+        .is_subtype(engine.heap.class_of(ssl_factory).unwrap(), SOCKET_FACTORY));
 }
 
 #[test]
@@ -89,7 +95,9 @@ fn socket_factory_create_and_connect_exchange_real_tcp_bytes() {
     )
     .unwrap()
     .unwrap();
-    let Value::Obj(socket) = socket else { panic!("createSocket returned non-object"); };
+    let Value::Obj(socket) = socket else {
+        panic!("createSocket returned non-object");
+    };
 
     let host = engine.heap.alloc_string("127.0.0.1".to_string()).unwrap();
     let endpoint = engine
@@ -119,7 +127,9 @@ fn socket_factory_create_and_connect_exchange_real_tcp_bytes() {
     let output = engine
         .invoke_instance(socket, "getOutputStream", "()Ljava/io/OutputStream;", &[])
         .unwrap();
-    let Value::Obj(output) = output else { panic!("getOutputStream returned non-object"); };
+    let Value::Obj(output) = output else {
+        panic!("getOutputStream returned non-object");
+    };
     let request = engine.heap.alloc_array(ElemKind::Int, 4, "[B").unwrap();
     engine.heap.array_elems_mut(request).unwrap().extend([
         Value::Int(i32::from(b'p')),
@@ -135,7 +145,9 @@ fn socket_factory_create_and_connect_exchange_real_tcp_bytes() {
     let input = engine
         .invoke_instance(socket, "getInputStream", "()Ljava/io/InputStream;", &[])
         .unwrap();
-    let Value::Obj(input) = input else { panic!("getInputStream returned non-object"); };
+    let Value::Obj(input) = input else {
+        panic!("getInputStream returned non-object");
+    };
     let response = engine
         .heap
         .alloc_array_zeroed(ElemKind::Int, 4, "[B")
@@ -203,7 +215,9 @@ fn dex_socket_constructor_close_and_state_calls_use_host_intrinsics() {
 
     let mut engine = engine_of(&builder);
     assert_eq!(
-        engine.invoke_static("LNetProbe;", "closeSocket", "()Z", &[]).unwrap(),
+        engine
+            .invoke_static("LNetProbe;", "closeSocket", "()Z", &[])
+            .unwrap(),
         Value::Int(1)
     );
 }
@@ -221,7 +235,9 @@ fn inet_address_get_all_by_name_returns_resolved_host_addresses() {
     )
     .unwrap()
     .unwrap();
-    let Value::Obj(addresses) = value else { panic!("getAllByName returned non-array"); };
+    let Value::Obj(addresses) = value else {
+        panic!("getAllByName returned non-array");
+    };
     let address_refs: Vec<_> = engine
         .heap
         .as_array_elems(addresses)
@@ -235,7 +251,10 @@ fn inet_address_get_all_by_name_returns_resolved_host_addresses() {
         .collect();
     assert!(!address_refs.is_empty());
     for address in address_refs {
-        assert_eq!(engine.heap.class_of(address).unwrap(), "Ljava/net/InetAddress;");
+        assert_eq!(
+            engine.heap.class_of(address).unwrap(),
+            "Ljava/net/InetAddress;"
+        );
         assert!(matches!(
             engine
                 .invoke_instance(address, "getHostAddress", "()Ljava/lang/String;", &[])
@@ -260,7 +279,9 @@ fn api_37_local_network_permission_gates_lan_attempts() {
     )
     .unwrap()
     .unwrap();
-    let Value::Obj(socket) = socket else { panic!("createSocket returned non-object"); };
+    let Value::Obj(socket) = socket else {
+        panic!("createSocket returned non-object");
+    };
     let host = engine.heap.alloc_string("192.168.1.4".to_string()).unwrap();
     let endpoint = engine
         .heap
@@ -281,13 +302,15 @@ fn api_37_local_network_permission_gates_lan_attempts() {
         }
         other => panic!("expected local-network packet drop, got {other:?}"),
     }
-
 }
 
 #[test]
 fn api_37_requires_local_network_permission_for_local_name_resolution() {
     let mut engine = engine(37, &[INTERNET]);
-    let host = engine.heap.alloc_string("device.local".to_string()).unwrap();
+    let host = engine
+        .heap
+        .alloc_string("device.local".to_string())
+        .unwrap();
     match rd_vm::intrinsics::call_static_intrinsic(
         &mut engine,
         "Ljava/net/InetAddress;",

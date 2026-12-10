@@ -103,12 +103,16 @@ fn io_exception(error: std::io::Error) -> VmExit {
 }
 
 fn arg_obj(args: &[Value], index: usize) -> Option<ObjRef> {
-    args.get(index).and_then(|value| value.as_ref().ok().flatten())
+    args.get(index)
+        .and_then(|value| value.as_ref().ok().flatten())
 }
 
 fn arg_string(vm: &Engine, args: &[Value], index: usize) -> Result<String, VmExit> {
     let Some(object) = arg_obj(args, index) else {
-        return Err(exception("Ljava/lang/NullPointerException;", "host is null"));
+        return Err(exception(
+            "Ljava/lang/NullPointerException;",
+            "host is null",
+        ));
     };
     vm.heap
         .as_str(object)
@@ -176,7 +180,10 @@ fn permitted_addresses(
     if vm.runtime_sdk < 37 || vm.target_sdk < 37 || granted(vm, ACCESS_LOCAL_NETWORK) {
         return Ok(addresses);
     }
-    let local_name = host.trim_end_matches('.').to_ascii_lowercase().ends_with(".local");
+    let local_name = host
+        .trim_end_matches('.')
+        .to_ascii_lowercase()
+        .ends_with(".local");
     if local_name {
         return Err(local_network_timeout());
     }
@@ -209,7 +216,13 @@ fn register_socket(vm: &mut Engine, socket: ObjRef) -> Result<(), VmExit> {
     if vm.tcp_sockets.contains_key(&socket) {
         return Ok(());
     }
-    if vm.tcp_sockets.values().filter(|state| !state.closed).count() >= MAX_OPEN_SOCKETS {
+    if vm
+        .tcp_sockets
+        .values()
+        .filter(|state| !state.closed)
+        .count()
+        >= MAX_OPEN_SOCKETS
+    {
         return Err(socket_exception("Socket descriptor limit exceeded"));
     }
     vm.tcp_sockets.insert(socket, TcpSocketState::new());
@@ -222,11 +235,7 @@ fn create_socket(vm: &mut Engine) -> Result<ObjRef, VmExit> {
     Ok(socket)
 }
 
-fn create_connected_socket(
-    vm: &mut Engine,
-    host: &str,
-    port: i32,
-) -> Result<ObjRef, VmExit> {
+fn create_connected_socket(vm: &mut Engine, host: &str, port: i32) -> Result<ObjRef, VmExit> {
     let socket = create_socket(vm)?;
     if let Err(error) = connect_socket(vm, socket, host, port, DEFAULT_CONNECT_TIMEOUT) {
         vm.tcp_sockets.remove(&socket);
@@ -239,11 +248,21 @@ fn resolve_addresses(host: &str, port: u16) -> Result<Vec<SocketAddr>, VmExit> {
     if let Ok(address) = host.parse::<IpAddr>() {
         return Ok(vec![SocketAddr::new(address, port)]);
     }
-    ACTIVE_DNS_WORKERS
-        .fetch_update(Ordering::AcqRel, Ordering::Acquire, |active| {
-            (active < MAX_DNS_WORKERS).then_some(active + 1)
-        })
-        .map_err(|_| socket_exception("DNS worker limit exceeded"))?;
+    let mut active = ACTIVE_DNS_WORKERS.load(Ordering::Acquire);
+    loop {
+        if active >= MAX_DNS_WORKERS {
+            return Err(socket_exception("DNS worker limit exceeded"));
+        }
+        match ACTIVE_DNS_WORKERS.compare_exchange_weak(
+            active,
+            active + 1,
+            Ordering::AcqRel,
+            Ordering::Acquire,
+        ) {
+            Ok(_) => break,
+            Err(current) => active = current,
+        }
+    }
     let permit = DnsWorkerPermit;
     let lookup_host = host.to_string();
     let (sender, receiver) = mpsc::sync_channel(1);
@@ -292,7 +311,10 @@ fn connect_socket(
     if !(0..=65535).contains(&port) {
         return Err(illegal_argument(format!("port out of range: {port}")));
     }
-    let local_name = host.trim_end_matches('.').to_ascii_lowercase().ends_with(".local");
+    let local_name = host
+        .trim_end_matches('.')
+        .to_ascii_lowercase()
+        .ends_with(".local");
     if vm.runtime_sdk >= 37
         && vm.target_sdk >= 37
         && local_name
@@ -339,8 +361,10 @@ fn connect_socket(
         let timed_out = last_error
             .as_ref()
             .is_some_and(|error| error.kind() == std::io::ErrorKind::TimedOut);
-        let message = last_error
-            .map_or_else(|| "connection failed".to_string(), |error| error.to_string());
+        let message = last_error.map_or_else(
+            || "connection failed".to_string(),
+            |error| error.to_string(),
+        );
         let timed_out = timed_out || std::time::Instant::now() >= deadline;
         let class = if timed_out {
             "Ljava/net/SocketTimeoutException;"
@@ -443,11 +467,12 @@ fn inet_address_host(vm: &Engine, object: ObjRef) -> Result<String, VmExit> {
 
 fn inet_address_literal(vm: &Engine, object: ObjRef) -> Result<String, VmExit> {
     match vm.heap.get_field(object, "rd_address") {
-        Ok(Value::Obj(address)) => vm
-            .heap
-            .as_str(address)
-            .map(str::to_string)
-            .map_err(|_| exception("Ljava/net/UnknownHostException;", "address has no IP literal")),
+        Ok(Value::Obj(address)) => vm.heap.as_str(address).map(str::to_string).map_err(|_| {
+            exception(
+                "Ljava/net/UnknownHostException;",
+                "address has no IP literal",
+            )
+        }),
         _ => inet_address_host(vm, object),
     }
 }
@@ -465,7 +490,10 @@ fn resolve_host(vm: &Engine, host: &str) -> Result<Vec<IpAddr>, VmExit> {
     require_internet(vm)?;
     if vm.runtime_sdk >= 37
         && vm.target_sdk >= 37
-        && host.trim_end_matches('.').to_ascii_lowercase().ends_with(".local")
+        && host
+            .trim_end_matches('.')
+            .to_ascii_lowercase()
+            .ends_with(".local")
         && !granted(vm, ACCESS_LOCAL_NETWORK)
     {
         return Err(local_network_timeout());
@@ -516,12 +544,9 @@ pub(crate) fn static_intrinsic(
         match (name, _sig) {
             ("getByName", "(Ljava/lang/String;)Ljava/net/InetAddress;") => {
                 let host = arg_string(vm, _args, 0)?;
-                let address = resolve_host(vm, &host)?
-                    .into_iter()
-                    .next()
-                    .ok_or_else(|| {
-                        exception("Ljava/net/UnknownHostException;", "host has no addresses")
-                    })?;
+                let address = resolve_host(vm, &host)?.into_iter().next().ok_or_else(|| {
+                    exception("Ljava/net/UnknownHostException;", "host has no addresses")
+                })?;
                 return Ok(Some(inet_address(vm, host, address.to_string())?));
             }
             ("getAllByName", "(Ljava/lang/String;)[Ljava/net/InetAddress;") => {
@@ -638,10 +663,14 @@ pub(crate) fn instance_intrinsic(
                 return Ok(Some(Value::Null));
             }
             ("getHostString", "()Ljava/lang/String;") | ("getHostName", "()Ljava/lang/String;") => {
-                return Ok(Some(vm.heap.get_field(recv, "rd_host").unwrap_or(Value::Null)));
+                return Ok(Some(
+                    vm.heap.get_field(recv, "rd_host").unwrap_or(Value::Null),
+                ));
             }
             ("getPort", "()I") => {
-                return Ok(Some(vm.heap.get_field(recv, "rd_port").unwrap_or(Value::Int(0))));
+                return Ok(Some(
+                    vm.heap.get_field(recv, "rd_port").unwrap_or(Value::Int(0)),
+                ));
             }
             ("getAddress", "()Ljava/net/InetAddress;") => {
                 let host = match vm.heap.get_field(recv, "rd_host") {
@@ -676,10 +705,14 @@ pub(crate) fn instance_intrinsic(
     if recv_class == INET_ADDRESS {
         match (name, sig) {
             ("getHostName", "()Ljava/lang/String;") => {
-                return Ok(Some(vm.heap.get_field(recv, "rd_host").unwrap_or(Value::Null)));
+                return Ok(Some(
+                    vm.heap.get_field(recv, "rd_host").unwrap_or(Value::Null),
+                ));
             }
             ("getHostAddress", "()Ljava/lang/String;") => {
-                return Ok(Some(vm.heap.get_field(recv, "rd_address").unwrap_or(Value::Null)));
+                return Ok(Some(
+                    vm.heap.get_field(recv, "rd_address").unwrap_or(Value::Null),
+                ));
             }
             ("isLoopbackAddress", "()Z") => {
                 let address = match vm.heap.get_field(recv, "rd_address") {
@@ -730,7 +763,7 @@ pub(crate) fn instance_intrinsic(
                     }
                     return Ok(Some(Value::Null));
                 }
-                _ => return Err(not_implemented(format!("{recv_class}-><init>{sig}" )).into()),
+                _ => return Err(not_implemented(format!("{recv_class}-><init>{sig}")).into()),
             }
         }
         match (name, sig) {
@@ -774,11 +807,8 @@ pub(crate) fn instance_intrinsic(
                 return Ok(Some(new_stream_wrapper(vm, OUTPUT_STREAM, recv)?));
             }
             ("setSoTimeout", "(I)V") => {
-                let timeout = timeout_from_millis(
-                    arg_int(args, 0)?,
-                    DEFAULT_READ_TIMEOUT,
-                    MAX_READ_TIMEOUT,
-                )?;
+                let timeout =
+                    timeout_from_millis(arg_int(args, 0)?, DEFAULT_READ_TIMEOUT, MAX_READ_TIMEOUT)?;
                 let requested = arg_int(args, 0)?;
                 let state = vm
                     .tcp_sockets
@@ -790,11 +820,9 @@ pub(crate) fn instance_intrinsic(
                 state.read_timeout = timeout;
                 state.reported_read_timeout_ms = requested;
                 if let Some(stream) = &state.stream {
-                    stream
-                        .set_read_timeout(Some(timeout))
-                        .map_err(|error| {
-                            exception("Ljava/net/SocketException;", error.to_string())
-                        })?;
+                    stream.set_read_timeout(Some(timeout)).map_err(|error| {
+                        exception("Ljava/net/SocketException;", error.to_string())
+                    })?;
                 }
                 return Ok(Some(Value::Null));
             }
@@ -845,11 +873,9 @@ pub(crate) fn instance_intrinsic(
                 }
                 state.input_shutdown = true;
                 if let Some(stream) = &state.stream {
-                    stream
-                        .shutdown(std::net::Shutdown::Read)
-                        .map_err(|error| {
-                            exception("Ljava/net/SocketException;", error.to_string())
-                        })?;
+                    stream.shutdown(std::net::Shutdown::Read).map_err(|error| {
+                        exception("Ljava/net/SocketException;", error.to_string())
+                    })?;
                 }
                 return Ok(Some(Value::Null));
             }
@@ -886,7 +912,9 @@ pub(crate) fn instance_intrinsic(
                 return Ok(Some(inet_address(vm, host, address)?));
             }
             ("getPort", "()I") => {
-                return Ok(Some(Value::Int(socket_state(vm, recv)?.port.unwrap_or(0) as i32)));
+                return Ok(Some(Value::Int(
+                    socket_state(vm, recv)?.port.unwrap_or(0) as i32
+                )));
             }
             ("close", "()V") => {
                 let state = vm
@@ -921,10 +949,13 @@ pub(crate) fn instance_intrinsic(
                     .try_clone()
                     .and_then(|mut clone| clone.read(&mut byte))
                     .map_err(io_exception)?;
-                return Ok(Some(Value::Int(if count == 0 { -1 } else { byte[0] as i32 })));
+                return Ok(Some(Value::Int(if count == 0 {
+                    -1
+                } else {
+                    byte[0] as i32
+                })));
             }
-            (INPUT_STREAM, "read", "([B)I")
-            | (INPUT_STREAM, "read", "([BII)I") => {
+            (INPUT_STREAM, "read", "([B)I") | (INPUT_STREAM, "read", "([BII)I") => {
                 let array = arg_obj(args, 0).ok_or_else(|| {
                     exception("Ljava/lang/NullPointerException;", "buffer is null")
                 })?;
@@ -976,7 +1007,7 @@ pub(crate) fn instance_intrinsic(
                 let elems = vm
                     .heap
                     .array_elems_mut(array)
-                    .map_err(|error| illegal_argument(error))?;
+                    .map_err(illegal_argument)?;
                 for (slot, byte) in elems[offset..offset + count].iter_mut().zip(bytes.iter()) {
                     *slot = Value::Int(*byte as i8 as i32);
                 }
@@ -997,7 +1028,10 @@ pub(crate) fn instance_intrinsic(
                 let byte = arg_int(args, 0)? as u8;
                 let state = socket_state(vm, socket)?;
                 if state.output_shutdown {
-                    return Err(exception("Ljava/io/IOException;", "Socket output is shut down"));
+                    return Err(exception(
+                        "Ljava/io/IOException;",
+                        "Socket output is shut down",
+                    ));
                 }
                 let stream = state
                     .stream
@@ -1009,8 +1043,7 @@ pub(crate) fn instance_intrinsic(
                     .map_err(io_exception)?;
                 return Ok(Some(Value::Null));
             }
-            (OUTPUT_STREAM, "write", "([B)V")
-            | (OUTPUT_STREAM, "write", "([BII)V") => {
+            (OUTPUT_STREAM, "write", "([B)V") | (OUTPUT_STREAM, "write", "([BII)V") => {
                 let array = arg_obj(args, 0).ok_or_else(|| {
                     exception("Ljava/lang/NullPointerException;", "buffer is null")
                 })?;
@@ -1049,7 +1082,10 @@ pub(crate) fn instance_intrinsic(
                 ensure_socket_access(vm, socket)?;
                 let state = socket_state(vm, socket)?;
                 if state.output_shutdown {
-                    return Err(exception("Ljava/io/IOException;", "Socket output is shut down"));
+                    return Err(exception(
+                        "Ljava/io/IOException;",
+                        "Socket output is shut down",
+                    ));
                 }
                 let stream = state
                     .stream
@@ -1116,10 +1152,10 @@ mod tests {
     #[test]
     fn inet_address_connect_target_prefers_the_resolved_ip_literal() {
         let mut engine = engine(37, 37, false);
-        let host = crate::intrinsics::alloc_string(&mut engine, "public.example".to_string())
-            .unwrap();
-        let address = crate::intrinsics::alloc_string(&mut engine, "192.168.1.8".to_string())
-            .unwrap();
+        let host =
+            crate::intrinsics::alloc_string(&mut engine, "public.example".to_string()).unwrap();
+        let address =
+            crate::intrinsics::alloc_string(&mut engine, "192.168.1.8".to_string()).unwrap();
         let inet_address = engine
             .heap
             .alloc_instance(
@@ -1130,7 +1166,10 @@ mod tests {
                 ],
             )
             .unwrap();
-        assert_eq!(inet_address_literal(&engine, inet_address).unwrap(), "192.168.1.8");
+        assert_eq!(
+            inet_address_literal(&engine, inet_address).unwrap(),
+            "192.168.1.8"
+        );
     }
 
     #[test]
