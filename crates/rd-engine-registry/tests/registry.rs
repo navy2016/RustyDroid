@@ -525,10 +525,7 @@ fn existing_native_routes_are_partial_but_registry_adapters_stay_unavailable() {
         rd_engine_registry::RuntimeStatus::NotImplemented
     );
     let descriptor = registry.get("react-native").unwrap();
-    assert_eq!(
-        descriptor.runtime_status,
-        rd_engine_registry::RuntimeStatus::PartialReactNative
-    );
+    assert_eq!(descriptor.runtime_status, rd_engine_registry::RuntimeStatus::PartialReactNative);
     assert_eq!(
         registry.info(descriptor).unwrap().registry_adapter_status,
         if rd_engine_registry::react_native_execution_available("react-native") {
@@ -539,14 +536,7 @@ fn existing_native_routes_are_partial_but_registry_adapters_stay_unavailable() {
     );
     if !rd_engine_registry::react_native_execution_available("react-native") {
         typed(
-            registry
-                .adapter("react-native")
-                .unwrap()
-                .parse(Artifact {
-                    name: "not-run.apk",
-                    bytes: &[],
-                })
-                .unwrap_err(),
+            registry.adapter("react-native").unwrap().parse(Artifact { name: "not-run.apk", bytes: &[] }).unwrap_err(),
             "NOT_IMPLEMENTED",
         );
     }

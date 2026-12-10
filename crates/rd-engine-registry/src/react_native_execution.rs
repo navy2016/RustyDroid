@@ -27,25 +27,13 @@ impl ReactNativeProcess {
 
     pub fn parse(artifact: Artifact<'_>) -> RdResult<Self> {
         if artifact.bytes.len() as u64 > 256 * 1024 * 1024 {
-            return Err(rd_engine_react_native::error(
-                "APK_TOO_LARGE",
-                "React Native demo APK exceeds 256 MiB",
-            ));
+            return Err(rd_engine_react_native::error("APK_TOO_LARGE", "React Native demo APK exceeds 256 MiB"));
         }
         let apk = std::sync::Arc::new(rd_apk::Apk::from_bytes(artifact.bytes.to_vec())?);
-        let activity = apk
-            .manifest
-            .application
-            .components
-            .iter()
-            .find(|component| {
-                matches!(component.kind, rd_apk::manifest::ComponentKind::Activity)
-                    && component.is_launcher
-                    && component.enabled != Some(false)
-            })
-            .ok_or_else(|| {
-                rd_engine_react_native::error("MISSING_ENTRY", "no enabled launcher activity")
-            })?;
+        let activity = apk.manifest.application.components.iter()
+            .find(|component| matches!(component.kind, rd_apk::manifest::ComponentKind::Activity)
+                && component.is_launcher && component.enabled != Some(false))
+            .ok_or_else(|| rd_engine_react_native::error("MISSING_ENTRY", "no enabled launcher activity"))?;
         let activity_desc = format!("L{};", activity.class_name.replace('.', "/"));
         Self::from_apk_with_activity(apk, &activity_desc)
     }
@@ -63,7 +51,9 @@ impl ReactNativeProcess {
                 "React Native demo requires minSdkVersion 26 or greater",
             ));
         }
-        if apk.native_libs.len() != 1 || apk.native_libs[0] != "lib/arm64-v8a/librdcalc.so" {
+        if apk.native_libs.len() != 1
+            || apk.native_libs[0] != "lib/arm64-v8a/librdcalc.so"
+        {
             return Err(rd_engine_react_native::error(
                 "UNSUPPORTED_ABI",
                 "the React Native demo APK must contain only arm64-v8a native libraries",
@@ -94,15 +84,8 @@ impl ReactNativeProcess {
                 let data = rd_dex::classes::parse_class_data(&dex.data, class.class_data_off)
                     .map_err(|cause| rd_engine_react_native::error(&cause.code, cause.cause))?;
                 for method in data.direct_methods.iter().chain(&data.virtual_methods) {
-                    let method_id =
-                        dex.method_ids
-                            .get(method.method_idx as usize)
-                            .ok_or_else(|| {
-                                rd_engine_react_native::error(
-                                    "DEX_PARSE_ERROR",
-                                    "bridge method index out of bounds",
-                                )
-                            })?;
+                    let method_id = dex.method_ids.get(method.method_idx as usize)
+                        .ok_or_else(|| rd_engine_react_native::error("DEX_PARSE_ERROR", "bridge method index out of bounds"))?;
                     let proto = rd_vm::classpath::proto_descriptor(dex, method_id.proto_idx)
                         .map_err(|cause| rd_engine_react_native::error(&cause.code, cause.cause))?;
                     if dex.string(method_id.name_idx) == "evaluate"
@@ -115,10 +98,7 @@ impl ReactNativeProcess {
                 }
             }
         }
-        Err(rd_engine_react_native::error(
-            "MISSING_ENTRY",
-            "source APK must declare static native ReactNativeBridge.evaluate(String)I",
-        ))
+        Err(rd_engine_react_native::error("MISSING_ENTRY", "source APK must declare static native ReactNativeBridge.evaluate(String)I"))
     }
 
     pub fn report(&self) -> serde_json::Value {
@@ -140,4 +120,5 @@ impl ReactNativeProcess {
     pub(crate) fn syscall(&mut self, call: EngineSyscall<'_>) -> RdResult<()> {
         self.0.syscall(call)
     }
+
 }
