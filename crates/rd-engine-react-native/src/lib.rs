@@ -172,7 +172,7 @@ fn supervise(executable: &Path, args: &[&str], input: &[u8]) -> RdResult<Vec<u8>
     let written = written
         .map_err(|_| error("JS_WORKER_FAILED", "worker writer panicked"))
         .and_then(|result| result.map_err(|e| error("JS_WORKER_PROTOCOL", e.to_string())));
-    let cleanup = std::fs::remove_dir(&temp_root)
+    let cleanup = std::fs::remove_dir_all(&temp_root)
         .map_err(|cause| error("JS_WORKER_FAILED", cause.to_string()));
     let output = output?;
     if output.len() > MAX_RESPONSE_BYTES {
