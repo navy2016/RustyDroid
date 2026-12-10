@@ -3,10 +3,10 @@
 use std::io::{Read, Write};
 use std::net::{IpAddr, SocketAddr, TcpStream, ToSocketAddrs};
 use std::sync::atomic::{AtomicUsize, Ordering};
+use std::sync::mpsc;
 use std::sync::Arc;
 #[cfg(test)]
 use std::sync::{Mutex, OnceLock};
-use std::sync::mpsc;
 use std::time::Duration;
 
 use rustls::pki_types::ServerName;
@@ -368,7 +368,8 @@ fn create_socket(vm: &mut Engine) -> Result<ObjRef, VmExit> {
 
 fn create_connected_socket(vm: &mut Engine, host: &str, port: i32) -> Result<ObjRef, VmExit> {
     let socket = create_socket(vm)?;
-    if let Err(error) = connect_socket(vm, socket, host, host, port, DEFAULT_CONNECT_TIMEOUT, false) {
+    if let Err(error) = connect_socket(vm, socket, host, host, port, DEFAULT_CONNECT_TIMEOUT, false)
+    {
         vm.tcp_sockets.remove(&socket);
         return Err(error);
     }
@@ -745,7 +746,9 @@ pub(crate) fn static_intrinsic(
         }
     }
     if class == SSL_CONTEXT && matches!(name, "getInstance" | "getDefault") {
-        let object = vm.heap.alloc_instance(SSL_CONTEXT.to_string(), Vec::new())?;
+        let object = vm
+            .heap
+            .alloc_instance(SSL_CONTEXT.to_string(), Vec::new())?;
         return Ok(Some(Value::Obj(object)));
     }
     let target = match (class, name) {
@@ -960,8 +963,11 @@ pub(crate) fn instance_intrinsic(
             ensure_socket_access(vm, recv)?;
             return Ok(Some(Value::Null));
         }
-        if recv_class == SSL_SOCKET && name == "getSession" && sig == "()Ljavax/net/ssl/SSLSession;" {
-            let session = vm.heap.alloc_instance(SSL_SESSION.to_string(), Vec::new())?;
+        if recv_class == SSL_SOCKET && name == "getSession" && sig == "()Ljavax/net/ssl/SSLSession;"
+        {
+            let session = vm
+                .heap
+                .alloc_instance(SSL_SESSION.to_string(), Vec::new())?;
             return Ok(Some(Value::Obj(session)));
         }
         if name == "<init>" {
@@ -1079,9 +1085,12 @@ pub(crate) fn instance_intrinsic(
                             exception("Ljava/net/SocketException;", error.to_string())
                         })?;
                     } else if let Some(stream) = &mut state.tls_stream {
-                        stream.sock.set_read_timeout(Some(timeout)).map_err(|error| {
-                            exception("Ljava/net/SocketException;", error.to_string())
-                        })?;
+                        stream
+                            .sock
+                            .set_read_timeout(Some(timeout))
+                            .map_err(|error| {
+                                exception("Ljava/net/SocketException;", error.to_string())
+                            })?;
                     }
                 }
                 return Ok(Some(Value::Null));
@@ -1379,7 +1388,8 @@ mod tests {
         });
 
         let mut engine = engine(36, 0, false);
-        let socket = create_socket_with_class(&mut engine, SSL_SOCKET).expect("allocate SSL socket");
+        let socket =
+            create_socket_with_class(&mut engine, SSL_SOCKET).expect("allocate SSL socket");
         connect_socket(
             &mut engine,
             socket,

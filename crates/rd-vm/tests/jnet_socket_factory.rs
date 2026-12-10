@@ -350,7 +350,9 @@ fn tls_socket_factory_rejects_an_untrusted_or_invalid_peer() {
     let port = listener.local_addr().unwrap().port();
     let server = thread::spawn(move || {
         let (mut stream, _) = listener.accept().expect("accept TLS client");
-        stream.write_all(b"not TLS").expect("write invalid TLS bytes");
+        stream
+            .write_all(b"not TLS")
+            .expect("write invalid TLS bytes");
     });
 
     let mut engine = engine(36, &[INTERNET]);
