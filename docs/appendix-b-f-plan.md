@@ -47,6 +47,7 @@ regenerou os CSVs e o Markdown byte a byte iguais aos commitados. Ver §5, Apên
 | Flag `development` / `systemApp` (BATTERY_STATS) | `DeniedSystem` fora da whitelist b5 | `battery_stats_is_denied_system_outside_b5_whitelist` |
 | B5 whitelist de signature | `is_b5` | `signature_entries_are_partitioned_by_b5_whitelist` |
 | Gating por targetSdk / maxSdk / since_api | `NotRequested` | `max_sdk_version_gates_not_requested`, `since_api_gates_not_requested` |
+| API 37 `ACCESS_LOCAL_NETWORK` | `since_api = 37`, grupo `NEARBY_DEVICES`; grants da sessão sincronizados ao VM | `local_network_permission_is_not_requested_until_target_37`; `local_network_permission_state_reaches_runtime_permission_checks` (MCP + live VM: target 36 `INTERNET` granted; target 37 denied→grant→revoke) |
 | Negativas, justificativa, "não perguntar de novo" | `denials`, `shows_rationale`, `is_permanently_denied` | `first_denial_shows_rationale_second_is_dont_ask_again` |
 | Justificativa no VM e no MCP | `rationale_names` → `permission_rationale` | `rationale_names_lists_only_single_denials` (unitário); ver lacuna abaixo |
 | Auto-revoke por app sem uso (B6) | `auto_revoke_unused` + tool `permissions_auto_revoke` | `auto_revoke_only_for_target_30_plus_and_only_after_threshold`; `permissions_auto_revoke_follows_target_sdk_and_threshold` (MCP) |
