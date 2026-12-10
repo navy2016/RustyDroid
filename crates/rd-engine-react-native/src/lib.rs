@@ -124,7 +124,14 @@ fn supervise(executable: &Path, args: &[&str], input: &[u8]) -> RdResult<Vec<u8>
     let mut command = Command::new("/usr/bin/timeout");
     command
         .args(["-s", "KILL", "-k", "1", "5", "/bin/sh", "-c"])
-        .arg("ulimit -v 524288 -t 3 -s 8192 -n 32 -c 0 || exit 125; exec \"$@\"")
+        .arg(concat!(
+            "ulimit -v 524288 || exit 201; ",
+            "ulimit -t 3 || exit 202; ",
+            "ulimit -s 8192 || exit 203; ",
+            "ulimit -n 32 || exit 204; ",
+            "ulimit -c 0 || exit 205; ",
+            "exec \"$@\""
+        ))
         .arg("rustydroid-js-worker")
         .arg(executable)
         .args(args)
@@ -191,6 +198,20 @@ fn supervise(executable: &Path, args: &[&str], input: &[u8]) -> RdResult<Vec<u8>
             return Err(error(
                 "JS_WORKER_TIMEOUT",
                 "worker exceeded wall-clock or CPU budget",
+            ));
+        }
+        let failed_limit = match status.code() {
+            Some(201) => Some("address space"),
+            Some(202) => Some("CPU time"),
+            Some(203) => Some("stack size"),
+            Some(204) => Some("open files"),
+            Some(205) => Some("core file size"),
+            _ => None,
+        };
+        if let Some(limit) = failed_limit {
+            return Err(error(
+                "JS_WORKER_UNAVAILABLE",
+                format!("worker could not set the {limit} resource limit"),
             ));
         }
     }
