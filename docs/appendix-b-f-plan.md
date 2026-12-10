@@ -312,6 +312,12 @@ Medido no código (não na spec). Nenhum status de biblioteca mudou nesta rodada
   e `docs/api-inventory/*.csv` sem diferença. Nenhuma superfície mudou de status com isso.
   Contagem do script: 4181 arquivos de classe no API 26 e 6227 no API 36 (brutos); o
   Markdown reporta 4172 e 6222 classes públicas + protegidas.
+- **API 37 inventory extension — 2026-12-10:** downloaded official `platform-37.0_r02.zip`
+  from `dl.google.com/android/repository` (SHA-1 verified against Google's
+  `repository2-3.xml`: `ed8ebf7f8822a4de5686d427f237d2fa30ff7410`); extracted only
+  `android.jar` under `/tmp`, then ran the same inventory generator for APIs 26–37.
+  API37 has 6440 raw class files, 6435 public/protected classes and 93083 public
+  members; this extends the inventory only and does not claim literal behavior coverage.
 - **Verificação de fonte (2026-11-06, pedido do usuário "baixar do Maven do Google"):**
   `maven.google.com` e `dl.google.com/dl/android/maven2` respondem 404 para
   `com/google/android/android/` (metadados e o POM de 4.1.1.4). O artefato só existe no

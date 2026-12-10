@@ -5,6 +5,8 @@ complete for the fields currently marked `partial` in
 `data/api-coverage.toml`: a package is not complete because a hot-path subset
 works. It is complete only when the whole registered public Android surface for
 API 26–36 has behaviour, tests and documented failure modes in RustyDroid.
+The public API inventory separately includes API 37 from the official SDK jar;
+API 37 behaviour completion is not yet part of this ledger.
 
 The registry remains the source of truth. This page is the execution ledger:
 it explains what still blocks each promotion and in which order the blockers
