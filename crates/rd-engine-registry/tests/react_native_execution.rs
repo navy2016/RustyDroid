@@ -29,26 +29,53 @@ fn react_native_demo_executes_boa_then_aarch64_jni_and_reports_the_ui_result() {
     let registry = Registry::embedded().unwrap();
     let descriptor = registry.get("react-native").unwrap();
     assert_eq!(descriptor.runtime_status, RuntimeStatus::PartialReactNative);
-    assert!(rd_engine_registry::react_native_execution_available("react-native"));
-    assert_eq!(registry.info(descriptor).unwrap().registry_adapter_status, "AVAILABLE_BOUNDED");
+    assert!(rd_engine_registry::react_native_execution_available(
+        "react-native"
+    ));
+    assert_eq!(
+        registry.info(descriptor).unwrap().registry_adapter_status,
+        "AVAILABLE_BOUNDED"
+    );
     let adapter = registry.adapter("react-native").unwrap();
     let mut process = adapter
-        .parse(Artifact { name: "react-native-arm64.apk", bytes: &bytes })
+        .parse(Artifact {
+            name: "react-native-arm64.apk",
+            bytes: &bytes,
+        })
         .unwrap();
-    adapter.event(&mut process, EngineEvent { name: "launch", payload: &[] }).unwrap();
+    adapter
+        .event(
+            &mut process,
+            EngineEvent {
+                name: "launch",
+                payload: &[],
+            },
+        )
+        .unwrap();
 
     let report = process.report().unwrap();
     assert_eq!(report["engine"], "react-native");
     assert_eq!(report["execution_claimed"], true);
     assert_eq!(report["native"]["abi"], "Arm64");
     assert!(report["native"]["instructions"].as_u64().unwrap() > 0);
-    assert!(report["native"]["missing_imports"].as_array().unwrap().is_empty());
+    assert!(report["native"]["missing_imports"]
+        .as_array()
+        .unwrap()
+        .is_empty());
     assert_eq!(report["react_native"]["enabled"], true);
     assert_eq!(report["react_native"]["evaluations"], 1);
-    assert!(report["react_native"]["js_instructions_used"].as_u64().unwrap() > 0);
+    assert!(
+        report["react_native"]["js_instructions_used"]
+            .as_u64()
+            .unwrap()
+            > 0
+    );
     assert_eq!(report["react_native"]["host_calls"], 1);
     assert_eq!(report["react_native"]["last"]["value"], 5);
     let expected = format!("Result: {}", digest(1, 5, 0));
-    assert!(report["ui"].as_str().unwrap().contains("React Native native workbench"));
+    assert!(report["ui"]
+        .as_str()
+        .unwrap()
+        .contains("React Native native workbench"));
     assert!(report["ui"].as_str().unwrap().contains(&expected));
 }

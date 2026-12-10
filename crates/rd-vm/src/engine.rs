@@ -765,7 +765,6 @@ impl Engine {
             return Ok(v);
         }
         #[cfg(feature = "advanced-components")]
-
         if let Some(v) = crate::m9::call_static(self, class, method, sig, &args)? {
             return Ok(v);
         }

@@ -53,7 +53,6 @@ unicode-bidi = "0.3"
 regex = { version = "1.10", default-features = false, features = ["std", "unicode-perl", "unicode-case"] }
 # OS CSPRNG (already in dependency graph via aes-gcm; shared by rd-vm jkeystore & rd-ndk getentropy)
 getrandom = "0.4"
-boa_engine = { version = "=0.22.0", default-features = false, features = ["fuzz"] }
 
 # CLI
 # MSRV 1.97: the ceiling that pinned clap below 4.6 (clap_lex 1.x uses

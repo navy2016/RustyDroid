@@ -464,7 +464,7 @@ jobs:
           tool: cargo-deny@0.20.2
       - name: Validate optional Boa dependency and runtime crate
         run: |
-          cargo metadata --locked --format-version 1 > "$RUNNER_TEMP/native-metadata.json"
+          cargo metadata --features rd-cli/react-native-engine --locked --format-version 1 > "$RUNNER_TEMP/native-metadata.json"
           python3 -c 'import json,sys; packages=json.load(open(sys.argv[1]))["packages"]; p=next(p for p in packages if p["name"]=="rd-engine-react-native"); boa=[d for d in p["dependencies"] if d["name"]=="boa_engine"]; assert len(boa)==1 and boa[0]["optional"],boa; assert any(p["name"]=="boa_engine" and p["version"]=="0.22.0" for p in packages)' "$RUNNER_TEMP/native-metadata.json"
           cargo test -p rd-engine-react-native --features worker --locked
           cargo clippy -p rd-engine-react-native --all-targets --features worker --locked -- -D warnings

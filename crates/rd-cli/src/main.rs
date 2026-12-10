@@ -431,7 +431,8 @@ enum DeviceSub {
 
 fn main() {
     #[cfg(feature = "react-native-engine")]
-    if std::env::args_os().nth(1).as_deref() == Some(std::ffi::OsStr::new("__react-native-worker")) {
+    if std::env::args_os().nth(1).as_deref() == Some(std::ffi::OsStr::new("__react-native-worker"))
+    {
         let code = match rd_engine_react_native::worker_main() {
             Ok(()) => 0,
             Err(error) => {

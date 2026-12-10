@@ -125,7 +125,8 @@ impl NativeProcess {
     }
     fn from_apk_shared(id: &str, apk: Arc<Apk>, activity: Option<&str>) -> RdResult<Self> {
         #[cfg(feature = "react-native-execution")]
-        let available = crate::native_execution_available(id) || crate::react_native_execution_available(id);
+        let available =
+            crate::native_execution_available(id) || crate::react_native_execution_available(id);
         #[cfg(not(feature = "react-native-execution"))]
         let available = crate::native_execution_available(id);
         if !available {
@@ -188,7 +189,10 @@ impl NativeProcess {
         }
         #[cfg(not(feature = "react-native-execution"))]
         if id == "react-native" {
-            return Err(error("NOT_IMPLEMENTED", "React Native demo adapter is not enabled"));
+            return Err(error(
+                "NOT_IMPLEMENTED",
+                "React Native demo adapter is not enabled",
+            ));
         }
         let application = apk.manifest.application.name.clone();
         #[cfg(feature = "react-native-execution")]

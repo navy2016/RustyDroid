@@ -16,7 +16,7 @@ default = []
 worker = ["dep:boa_engine"]
 
 [dependencies]
-boa_engine = { workspace = true, optional = true }
+boa_engine = { version = "=0.22.0", default-features = false, features = ["fuzz"], optional = true }
 serde.workspace = true
 serde_json.workspace = true
 rd-apk.workspace = true

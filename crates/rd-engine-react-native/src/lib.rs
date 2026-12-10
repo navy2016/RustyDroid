@@ -38,9 +38,17 @@ pub fn error(code: &str, cause: impl Into<String>) -> RdError {
 }
 
 pub fn read_demo_bundle(apk: &Apk) -> RdResult<Vec<u8>> {
-    let entries: Vec<_> = apk.zip.entries().iter().filter(|e| e.name == BUNDLE_PATH).collect();
+    let entries: Vec<_> = apk
+        .zip
+        .entries()
+        .iter()
+        .filter(|e| e.name == BUNDLE_PATH)
+        .collect();
     if entries.len() != 1 {
-        return Err(error("MISSING_ENTRY", "exactly one assets/index.android.bundle is required"));
+        return Err(error(
+            "MISSING_ENTRY",
+            "exactly one assets/index.android.bundle is required",
+        ));
     }
     if entries[0].uncompressed_size > MAX_BUNDLE_BYTES as u64 {
         return Err(error("JS_BUNDLE_LIMIT", "source bundle exceeds 128 KiB"));
@@ -58,10 +66,16 @@ pub fn validate_demo_bundle(bundle: &[u8]) -> RdResult<()> {
         || std::str::from_utf8(bundle).is_err()
         || bundle.contains(&0)
     {
-        return Err(error("UNSUPPORTED_JS_FORMAT", "Hermes bytecode and binary bundles are not supported"));
+        return Err(error(
+            "UNSUPPORTED_JS_FORMAT",
+            "Hermes bytecode and binary bundles are not supported",
+        ));
     }
     if bundle != DEMO_BUNDLE {
-        return Err(error("JS_BUNDLE_REJECTED", "only the byte-identical project-owned source bundle may execute"));
+        return Err(error(
+            "JS_BUNDLE_REJECTED",
+            "only the byte-identical project-owned source bundle may execute",
+        ));
     }
     Ok(())
 }
@@ -70,24 +84,35 @@ pub fn evaluate_demo(bundle: &[u8]) -> RdResult<Outcome> {
     validate_demo_bundle(bundle)?;
     let executable = match std::env::var_os(WORKER_PATH_ENV) {
         Some(path) => std::path::PathBuf::from(path),
-        None => std::env::current_exe().map_err(|e| error("JS_WORKER_UNAVAILABLE", e.to_string()))?,
+        None => {
+            std::env::current_exe().map_err(|e| error("JS_WORKER_UNAVAILABLE", e.to_string()))?
+        }
     };
     let bytes = supervise(&executable, &["__react-native-worker"], bundle)?;
-    let result: Result<Outcome, RdError> = serde_json::from_slice(&bytes)
-        .map_err(|e| error("JS_WORKER_PROTOCOL", e.to_string()))?;
+    let result: Result<Outcome, RdError> =
+        serde_json::from_slice(&bytes).map_err(|e| error("JS_WORKER_PROTOCOL", e.to_string()))?;
     let outcome = result?;
     if outcome.host_calls > 1 {
-        return Err(error("JS_WORKER_PROTOCOL", "demo bundle host-call count exceeded its expected single bridge call"));
+        return Err(error(
+            "JS_WORKER_PROTOCOL",
+            "demo bundle host-call count exceeded its expected single bridge call",
+        ));
     }
     if outcome.js_instructions_used > MAX_INSTRUCTIONS as u64 {
-        return Err(error("JS_WORKER_PROTOCOL", "worker instruction count exceeds the configured Boa budget"));
+        return Err(error(
+            "JS_WORKER_PROTOCOL",
+            "worker instruction count exceeds the configured Boa budget",
+        ));
     }
     Ok(outcome)
 }
 
 fn supervise(executable: &Path, args: &[&str], input: &[u8]) -> RdResult<Vec<u8>> {
     if !cfg!(target_os = "linux") {
-        return Err(error("JS_WORKER_UNAVAILABLE", "OS resource supervision is implemented only on Linux"));
+        return Err(error(
+            "JS_WORKER_UNAVAILABLE",
+            "OS resource supervision is implemented only on Linux",
+        ));
     }
     let temp_root = std::env::temp_dir().join(format!(
         "rustydroid-rn-worker-{}-{}",
@@ -153,21 +178,33 @@ fn supervise(executable: &Path, args: &[&str], input: &[u8]) -> RdResult<Vec<u8>
     let output = output?;
     cleanup?;
     if output.len() > MAX_RESPONSE_BYTES {
-        return Err(error("JS_WORKER_OUTPUT_LIMIT", "worker response exceeds 4096 bytes"));
+        return Err(error(
+            "JS_WORKER_OUTPUT_LIMIT",
+            "worker response exceeds 4096 bytes",
+        ));
     }
     #[cfg(target_os = "linux")]
     {
         use std::os::unix::process::ExitStatusExt;
         if matches!(status.code(), Some(124 | 137)) || matches!(status.signal(), Some(9 | 24)) {
-            return Err(error("JS_WORKER_TIMEOUT", "worker exceeded wall-clock or CPU budget"));
+            return Err(error(
+                "JS_WORKER_TIMEOUT",
+                "worker exceeded wall-clock or CPU budget",
+            ));
         }
     }
     if !status.success() {
-        return Err(error("JS_WORKER_FAILED", format!("resource-limited worker exited with {status}")));
+        return Err(error(
+            "JS_WORKER_FAILED",
+            format!("resource-limited worker exited with {status}"),
+        ));
     }
     written?;
     if output.is_empty() {
-        return Err(error("JS_WORKER_PROTOCOL", "worker returned an empty response"));
+        return Err(error(
+            "JS_WORKER_PROTOCOL",
+            "worker returned an empty response",
+        ));
     }
     Ok(output)
 }
@@ -182,14 +219,38 @@ mod tests {
         for bytes in [b"while(true){}".as_slice(), b"\xff", b"a\0b"] {
             assert!(validate_demo_bundle(bytes).is_err());
         }
-        assert_eq!(validate_demo_bundle(&vec![b' '; MAX_BUNDLE_BYTES + 1]).unwrap_err().code, "JS_BUNDLE_LIMIT");
+        assert_eq!(
+            validate_demo_bundle(&vec![b' '; MAX_BUNDLE_BYTES + 1])
+                .unwrap_err()
+                .code,
+            "JS_BUNDLE_LIMIT"
+        );
     }
 
     #[test]
     #[cfg(target_os = "linux")]
     fn supervisor_bounds_failures_output_and_non_reading_workers() {
-        assert_eq!(supervise(Path::new("/bin/sh"), &["-c", "exit 7"], b"").unwrap_err().code, "JS_WORKER_FAILED");
-        assert_eq!(supervise(Path::new("/bin/sh"), &["-c", "exec /usr/bin/yes x"], b"").unwrap_err().code, "JS_WORKER_OUTPUT_LIMIT");
-        assert_eq!(supervise(Path::new("/bin/sleep"), &["20"], &vec![b'x'; MAX_BUNDLE_BYTES]).unwrap_err().code, "JS_WORKER_TIMEOUT");
+        assert_eq!(
+            supervise(Path::new("/bin/sh"), &["-c", "exit 7"], b"")
+                .unwrap_err()
+                .code,
+            "JS_WORKER_FAILED"
+        );
+        assert_eq!(
+            supervise(Path::new("/bin/sh"), &["-c", "exec /usr/bin/yes x"], b"")
+                .unwrap_err()
+                .code,
+            "JS_WORKER_OUTPUT_LIMIT"
+        );
+        assert_eq!(
+            supervise(
+                Path::new("/bin/sleep"),
+                &["20"],
+                &vec![b'x'; MAX_BUNDLE_BYTES]
+            )
+            .unwrap_err()
+            .code,
+            "JS_WORKER_TIMEOUT"
+        );
     }
 }

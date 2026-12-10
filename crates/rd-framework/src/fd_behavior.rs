@@ -113,7 +113,13 @@ mod tests {
         let low = t.active_for(26).len();
         let target36 = t.active_for(36).len();
         let high = t.active_for(37).len();
-        assert!(low < target36 && target36 < high, "26→{}, 36→{}, 37→{}", low, target36, high);
+        assert!(
+            low < target36 && target36 < high,
+            "26→{}, 36→{}, 37→{}",
+            low,
+            target36,
+            high
+        );
         assert!(t.active_for(36).iter().all(|s| s.api < 37));
         assert!(t.active_for(26).iter().all(|s| s.api <= 26));
     }

@@ -18,10 +18,10 @@ pub use contract::{
     Adapter, AdapterProcess, Artifact, EngineAdapter, EngineEvent, EngineSyscall,
     UnavailableAdapter,
 };
-#[cfg(feature = "react-native-execution")]
-pub use react_native_execution::ReactNativeProcess;
 #[cfg(feature = "native-execution")]
 pub use native_execution::NativeProcess;
+#[cfg(feature = "react-native-execution")]
+pub use react_native_execution::ReactNativeProcess;
 #[cfg(feature = "wasm-execution")]
 pub use wasm_execution::WasmProcess;
 

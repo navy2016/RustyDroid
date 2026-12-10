@@ -1,7 +1,7 @@
 use super::{error, validate_demo_bundle, Outcome, MAX_BUNDLE_BYTES, MAX_INSTRUCTIONS};
 use boa_engine::{
-    js_string, object::ObjectInitializer, property::Attribute, Context, JsNativeError,
-    JsResult, JsValue, NativeFunction, Source,
+    js_string, object::ObjectInitializer, property::Attribute, Context, JsNativeError, JsResult,
+    JsValue, NativeFunction, Source,
 };
 use rd_apk::RdResult;
 use std::cell::Cell;
@@ -15,10 +15,14 @@ static WORKER_CALLS: AtomicU64 = AtomicU64::new(0);
 
 fn native_add(_: &JsValue, args: &[JsValue], _: &mut Context) -> JsResult<JsValue> {
     let [left, right] = args else {
-        return Err(JsNativeError::typ().with_message("add expects two numbers").into());
+        return Err(JsNativeError::typ()
+            .with_message("add expects two numbers")
+            .into());
     };
     let (Some(left), Some(right)) = (left.as_number(), right.as_number()) else {
-        return Err(JsNativeError::typ().with_message("add expects two numbers").into());
+        return Err(JsNativeError::typ()
+            .with_message("add expects two numbers")
+            .into());
     };
     HOST_CALLS.with(|calls| calls.set(calls.get() + 1));
     Ok(JsValue::new(left + right))
@@ -30,16 +34,23 @@ fn evaluate(bundle: &[u8]) -> RdResult<Outcome> {
         .instructions_remaining(MAX_INSTRUCTIONS)
         .build()
         .map_err(|e| error("JS_EVALUATION_FAILED", e.to_string()))?;
-    context.runtime_limits_mut().set_loop_iteration_limit(10_000);
+    context
+        .runtime_limits_mut()
+        .set_loop_iteration_limit(10_000);
     context.runtime_limits_mut().set_stack_size_limit(1024);
     context.runtime_limits_mut().set_recursion_limit(64);
     let math = ObjectInitializer::new(&mut context)
-        .function(NativeFunction::from_fn_ptr(native_add), js_string!("add"), 2)
+        .function(
+            NativeFunction::from_fn_ptr(native_add),
+            js_string!("add"),
+            2,
+        )
         .build();
     let modules = ObjectInitializer::new(&mut context)
         .property(js_string!("RustyDroidMath"), math, Attribute::all())
         .build();
-    context.register_global_property(js_string!("NativeModules"), modules, Attribute::all())
+    context
+        .register_global_property(js_string!("NativeModules"), modules, Attribute::all())
         .map_err(|e| error("JS_EVALUATION_FAILED", e.to_string()))?;
     let before = context.instructions_remaining();
     let result = context.eval(Source::from_bytes(bundle)).map_err(|e| {
@@ -109,13 +120,17 @@ pub fn worker_main() -> RdResult<()> {
             .map_err(|e| error("JS_WORKER_PROTOCOL", e.to_string()))?;
         validate_demo_bundle(&bundle)?;
         if WORKER_CALLS.fetch_add(1, Ordering::Relaxed) != 0 {
-            return Err(error("JS_WORKER_PROTOCOL", "worker accepts exactly one request per process"));
+            return Err(error(
+                "JS_WORKER_PROTOCOL",
+                "worker accepts exactly one request per process",
+            ));
         }
         evaluate(&bundle)
     })();
-    let bytes = serde_json::to_vec(&outcome)
-        .map_err(|e| error("JS_WORKER_PROTOCOL", e.to_string()))?;
-    std::io::stdout().write_all(&bytes)
+    let bytes =
+        serde_json::to_vec(&outcome).map_err(|e| error("JS_WORKER_PROTOCOL", e.to_string()))?;
+    std::io::stdout()
+        .write_all(&bytes)
         .map_err(|e| error("JS_WORKER_PROTOCOL", e.to_string()))
 }
 
@@ -135,9 +150,15 @@ mod tests {
 
     #[test]
     fn boa_rejects_nontermination_recursion_and_invalid_results() {
-        for source in [b"while(true){}".as_slice(), b"function f(){return f()} f();",
-            b"NaN", b"2147483648", b"'text'", b"1.5",
-            b"NativeModules.RustyDroidMath.add('2', 3)"] {
+        for source in [
+            b"while(true){}".as_slice(),
+            b"function f(){return f()} f();",
+            b"NaN",
+            b"2147483648",
+            b"'text'",
+            b"1.5",
+            b"NativeModules.RustyDroidMath.add('2', 3)",
+        ] {
             assert!(evaluate(source).is_err());
         }
     }

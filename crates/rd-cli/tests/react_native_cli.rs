@@ -37,12 +37,17 @@ fn react_native_arm64_cli_runs_without_forcing_the_guest_abi() {
     assert_eq!(report["native"]["abi"], "Arm64");
     assert!(report["native"]["instructions"].as_u64().unwrap() > 0);
     assert_eq!(report["react_native"]["evaluations"], 1);
-    assert!(report["react_native"]["js_instructions_used"].as_u64().unwrap() > 0);
+    assert!(
+        report["react_native"]["js_instructions_used"]
+            .as_u64()
+            .unwrap()
+            > 0
+    );
     assert_eq!(report["react_native"]["host_calls"], 1);
-    assert!(report["ui"].as_str().unwrap().contains(&format!(
-        "Result: {}",
-        digest(1, 5, 0)
-    )));
+    assert!(report["ui"]
+        .as_str()
+        .unwrap()
+        .contains(&format!("Result: {}", digest(1, 5, 0))));
     assert!(report["logs"].as_str().unwrap().contains("Native result="));
 }
 

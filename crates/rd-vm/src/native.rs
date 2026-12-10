@@ -407,10 +407,7 @@ fn ensure(vm: &mut Engine) -> std::result::Result<(), VmExit> {
             .filter(|w| !w.is_empty());
         #[cfg(feature = "react-native-engine")]
         let wanted = if vm.react_native.enabled {
-            if env_wanted
-                .as_deref()
-                .is_some_and(|abi| abi != "arm64-v8a")
-            {
+            if env_wanted.as_deref().is_some_and(|abi| abi != "arm64-v8a") {
                 return Err(vmerr(RdError::new(
                     "UNSUPPORTED_ABI",
                     "RD_NATIVE_ABI selects a non-ARM64 guest for the ARM64-only React Native demo",

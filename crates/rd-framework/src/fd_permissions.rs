@@ -1958,8 +1958,14 @@ description = "teste"
         assert_eq!(old.state(LOCAL_NETWORK), Some(GrantState::NotRequested));
 
         let mut current = engine(37, &["INTERNET", "ACCESS_LOCAL_NETWORK"]);
-        assert_eq!(current.state(LOCAL_NETWORK), Some(GrantState::RuntimePending));
-        assert_eq!(current.groups()["NEARBY_DEVICES"], vec![LOCAL_NETWORK.to_string()]);
+        assert_eq!(
+            current.state(LOCAL_NETWORK),
+            Some(GrantState::RuntimePending)
+        );
+        assert_eq!(
+            current.groups()["NEARBY_DEVICES"],
+            vec![LOCAL_NETWORK.to_string()]
+        );
         assert_eq!(current.deny(LOCAL_NETWORK).unwrap(), GrantState::Denied);
 
         let mut granted = engine(37, &["INTERNET", "ACCESS_LOCAL_NETWORK"]);

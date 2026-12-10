@@ -299,9 +299,13 @@ fn arm64_only_cli_runs_without_forced_guest_abi() {
             .arg("--json")
             .output()
             .unwrap();
-        let report: serde_json::Value = serde_json::from_slice(&output.stdout).unwrap_or_else(|error| {
-            panic!("{file}: {error}: {}", String::from_utf8_lossy(&output.stderr))
-        });
+        let report: serde_json::Value =
+            serde_json::from_slice(&output.stdout).unwrap_or_else(|error| {
+                panic!(
+                    "{file}: {error}: {}",
+                    String::from_utf8_lossy(&output.stderr)
+                )
+            });
         assert!(
             output.status.success(),
             "{file}: {}",
