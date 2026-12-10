@@ -492,7 +492,7 @@ jobs:
           if not log.is_file():
               print("::error::native-language gate log was not created")
           else:
-              tail = "\n".join(log.read_text(errors="replace").splitlines()[-80:])
+              tail = log.read_text(errors="replace")[-1500:]
               escaped = tail.replace("%", "%25").replace("\r", "%0D").replace("\n", "%0A").replace(":", "%3A").replace(",", "%2C")
               print(f"::error::native-language gate tail%3A {escaped}")
           PY
