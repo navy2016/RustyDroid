@@ -483,6 +483,19 @@ jobs:
           bash golden/native-languages/gate.sh 2>&1 | tee target/native-languages/evidence/gate.log
           gate_status=${PIPESTATUS[0]}
           exit "$gate_status"
+      - name: Annotate native-language gate failure output
+        if: failure()
+        run: |
+          python3 - <<'PY'
+          from pathlib import Path
+          log = Path("target/native-languages/evidence/gate.log")
+          if not log.is_file():
+              print("::error::native-language gate log was not created")
+          else:
+              tail = "\n".join(log.read_text(errors="replace").splitlines()[-80:])
+              escaped = tail.replace("%", "%25").replace("\r", "%0D").replace("\n", "%0A").replace(":", "%3A").replace(",", "%2C")
+              print(f"::error::native-language gate tail%3A {escaped}")
+          PY
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         if: always()
         with:
