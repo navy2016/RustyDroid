@@ -240,8 +240,7 @@ mod tests {
         let output_error =
             supervise(Path::new("/bin/sh"), &["-c", "exec /usr/bin/yes x"], b"").unwrap_err();
         assert_eq!(
-            output_error.code,
-            "JS_WORKER_OUTPUT_LIMIT",
+            output_error.code, "JS_WORKER_OUTPUT_LIMIT",
             "unexpected worker output error: {output_error:?}"
         );
         assert_eq!(
