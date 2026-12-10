@@ -174,15 +174,16 @@ fn supervise(executable: &Path, args: &[&str], input: &[u8]) -> RdResult<Vec<u8>
         .and_then(|result| result.map_err(|e| error("JS_WORKER_PROTOCOL", e.to_string())));
     let cleanup = std::fs::remove_dir(&temp_root)
         .map_err(|cause| error("JS_WORKER_FAILED", cause.to_string()));
-    let status = status?;
     let output = output?;
-    cleanup?;
     if output.len() > MAX_RESPONSE_BYTES {
+        cleanup?;
         return Err(error(
             "JS_WORKER_OUTPUT_LIMIT",
             "worker response exceeds 4096 bytes",
         ));
     }
+    let status = status?;
+    cleanup?;
     #[cfg(target_os = "linux")]
     {
         use std::os::unix::process::ExitStatusExt;
