@@ -1,4 +1,4 @@
-//! Real Java TCP sockets backed by bounded host sockets, with TLS left explicit.
+//! Real Java TCP and TLS client sockets backed by bounded host sockets.
 
 use std::io::{Read, Write};
 use std::net::TcpListener;
@@ -345,19 +345,29 @@ fn internet_permission_is_required_at_connect_time() {
 }
 
 #[test]
-fn tls_socket_factory_keeps_the_tls_gap_explicit() {
+fn tls_socket_factory_rejects_an_untrusted_or_invalid_peer() {
+    let listener = TcpListener::bind("127.0.0.1:0").expect("bind invalid TLS listener");
+    let port = listener.local_addr().unwrap().port();
+    let server = thread::spawn(move || {
+        let (mut stream, _) = listener.accept().expect("accept TLS client");
+        stream.write_all(b"not TLS").expect("write invalid TLS bytes");
+    });
+
     let mut engine = engine(36, &[INTERNET]);
     let factory = default_factory(&mut engine, SSL_SOCKET_FACTORY);
-    let host = engine.heap.alloc_string("example.org".to_string()).unwrap();
+    let host = engine.heap.alloc_string("127.0.0.1".to_string()).unwrap();
     match rd_vm::intrinsics::call_instance_intrinsic(
         &mut engine,
         SSL_SOCKET_FACTORY,
         "createSocket",
         "(Ljava/lang/String;I)Ljava/net/Socket;",
         factory,
-        &[Value::Obj(host), Value::Int(443)],
+        &[Value::Obj(host), Value::Int(port as i32)],
     ) {
-        Err(VmExit::Error(error)) => assert_eq!(error.code, "NOT_IMPLEMENTED"),
-        other => panic!("expected the explicit TLS gap, got {other:?}"),
+        Err(VmExit::Exception(error)) => {
+            assert!(error.name_without_l().contains("SSLHandshakeException"));
+        }
+        other => panic!("expected certificate or handshake failure, got {other:?}"),
     }
+    server.join().unwrap();
 }

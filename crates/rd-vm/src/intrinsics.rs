@@ -6082,7 +6082,7 @@ fn instance_intrinsic_dispatch_full(
             _ => {}
         }
     }
-    // javax.net factories and TCP sockets (jnet.rs); TLS remains a typed gap.
+    // javax.net factories and bounded TCP/TLS sockets (jnet.rs).
     if let Some(v) = crate::jnet::instance_intrinsic(vm, recv_class, name, sig, recv, args)? {
         return Ok(Some(v));
     }

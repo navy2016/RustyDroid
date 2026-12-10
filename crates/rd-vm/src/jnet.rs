@@ -1,10 +1,16 @@
-//! Bounded host TCP sockets for Java's basic Socket APIs. TLS and UDP remain explicit gaps.
+//! Bounded host TCP sockets for Java's basic Socket APIs, including TLS clients.
 
 use std::io::{Read, Write};
 use std::net::{IpAddr, SocketAddr, TcpStream, ToSocketAddrs};
 use std::sync::atomic::{AtomicUsize, Ordering};
+use std::sync::Arc;
+#[cfg(test)]
+use std::sync::{Mutex, OnceLock};
 use std::sync::mpsc;
 use std::time::Duration;
+
+use rustls::pki_types::ServerName;
+use rustls::{ClientConfig, ClientConnection, RootCertStore, StreamOwned};
 
 use crate::engine::Engine;
 use crate::err::{not_implemented, Throwable, VmExit};
@@ -13,8 +19,10 @@ use crate::value::Value;
 
 pub(crate) const SOCKET_FACTORY: &str = "Ljavax/net/SocketFactory;";
 pub(crate) const SSL_SOCKET_FACTORY: &str = "Ljavax/net/ssl/SSLSocketFactory;";
+const SSL_CONTEXT: &str = "Ljavax/net/ssl/SSLContext;";
 const SOCKET: &str = "Ljava/net/Socket;";
 const SSL_SOCKET: &str = "Ljavax/net/ssl/SSLSocket;";
+const SSL_SESSION: &str = "Ljavax/net/ssl/SSLSession;";
 const INET_ADDRESS: &str = "Ljava/net/InetAddress;";
 const INET_SOCKET_ADDRESS: &str = "Ljava/net/InetSocketAddress;";
 const INPUT_STREAM: &str = "Ljava/io/InputStream;";
@@ -34,6 +42,10 @@ const MAX_READ_BYTES: usize = 1024 * 1024;
 const MAX_WRITE_BYTES: usize = 1024 * 1024;
 const MAX_WRITE_CHUNK: usize = 16 * 1024;
 static ACTIVE_DNS_WORKERS: AtomicUsize = AtomicUsize::new(0);
+type TlsStream = StreamOwned<ClientConnection, TcpStream>;
+
+#[cfg(test)]
+static TEST_TLS_ROOTS: OnceLock<Mutex<Option<RootCertStore>>> = OnceLock::new();
 
 struct DnsWorkerPermit;
 
@@ -45,6 +57,7 @@ impl Drop for DnsWorkerPermit {
 
 pub(crate) struct TcpSocketState {
     stream: Option<TcpStream>,
+    tls_stream: Option<TlsStream>,
     connected: bool,
     closed: bool,
     input_shutdown: bool,
@@ -59,6 +72,7 @@ impl TcpSocketState {
     fn new() -> Self {
         Self {
             stream: None,
+            tls_stream: None,
             connected: false,
             closed: false,
             input_shutdown: false,
@@ -69,6 +83,10 @@ impl TcpSocketState {
             port: None,
         }
     }
+}
+
+fn tls_exception(message: impl Into<String>) -> VmExit {
+    exception("Ljavax/net/ssl/SSLHandshakeException;", message)
 }
 
 fn exception(class: &str, message: impl Into<String>) -> VmExit {
@@ -88,6 +106,39 @@ fn local_network_timeout() -> VmExit {
         "Ljava/net/SocketTimeoutException;",
         "local network traffic blocked by ACCESS_LOCAL_NETWORK",
     )
+}
+
+fn tls_client_config() -> Arc<ClientConfig> {
+    let roots = {
+        #[cfg(test)]
+        if let Some(roots) = TEST_TLS_ROOTS
+            .get_or_init(|| Mutex::new(None))
+            .lock()
+            .expect("test TLS roots mutex")
+            .clone()
+        {
+            roots
+        } else {
+            RootCertStore::from_iter(webpki_roots::TLS_SERVER_ROOTS.iter().cloned())
+        }
+        #[cfg(not(test))]
+        {
+            RootCertStore::from_iter(webpki_roots::TLS_SERVER_ROOTS.iter().cloned())
+        }
+    };
+    Arc::new(
+        ClientConfig::builder()
+            .with_root_certificates(roots)
+            .with_no_client_auth(),
+    )
+}
+
+#[cfg(test)]
+fn set_test_tls_roots(roots: RootCertStore) {
+    *TEST_TLS_ROOTS
+        .get_or_init(|| Mutex::new(None))
+        .lock()
+        .expect("test TLS roots mutex") = Some(roots);
 }
 
 fn io_exception(error: std::io::Error) -> VmExit {
@@ -204,12 +255,88 @@ fn check_socket_access(vm: &Engine, host: &str, peer: SocketAddr) -> Result<(), 
 
 fn ensure_socket_access(vm: &Engine, socket: ObjRef) -> Result<(), VmExit> {
     let state = socket_state(vm, socket)?;
-    let stream = state
-        .stream
-        .as_ref()
-        .ok_or_else(|| socket_exception("Socket is not connected"))?;
-    let peer = stream.peer_addr().map_err(io_exception)?;
+    let peer = if let Some(stream) = &state.stream {
+        stream.peer_addr().map_err(io_exception)?
+    } else if let Some(stream) = &state.tls_stream {
+        stream.get_ref().peer_addr().map_err(io_exception)?
+    } else {
+        return Err(socket_exception("Socket is not connected"));
+    };
     check_socket_access(vm, state.host.as_deref().unwrap_or(""), peer)
+}
+
+fn socket_read(vm: &mut Engine, socket: ObjRef, bytes: &mut [u8]) -> Result<usize, VmExit> {
+    ensure_socket_access(vm, socket)?;
+    let state = socket_state_mut(vm, socket)?;
+    if let Some(stream) = &mut state.tls_stream {
+        stream.read(bytes).map_err(io_exception)
+    } else {
+        state
+            .stream
+            .as_mut()
+            .ok_or_else(|| socket_exception("Socket is not connected"))?
+            .read(bytes)
+            .map_err(io_exception)
+    }
+}
+
+fn socket_write_all(vm: &mut Engine, socket: ObjRef, bytes: &[u8]) -> Result<(), VmExit> {
+    ensure_socket_access(vm, socket)?;
+    let state = socket_state_mut(vm, socket)?;
+    if let Some(stream) = &mut state.tls_stream {
+        stream.write_all(bytes).map_err(io_exception)
+    } else {
+        state
+            .stream
+            .as_mut()
+            .ok_or_else(|| socket_exception("Socket is not connected"))?
+            .write_all(bytes)
+            .map_err(io_exception)
+    }
+}
+
+fn socket_flush(vm: &mut Engine, socket: ObjRef) -> Result<(), VmExit> {
+    ensure_socket_access(vm, socket)?;
+    let state = socket_state_mut(vm, socket)?;
+    if let Some(stream) = &mut state.tls_stream {
+        stream.flush().map_err(io_exception)
+    } else {
+        Ok(())
+    }
+}
+
+fn socket_set_nodelay(vm: &mut Engine, socket: ObjRef, enabled: bool) -> Result<(), VmExit> {
+    let state = socket_state_mut(vm, socket)?;
+    let stream = if let Some(stream) = &mut state.tls_stream {
+        &mut stream.sock
+    } else {
+        state
+            .stream
+            .as_mut()
+            .ok_or_else(|| socket_exception("Socket is not connected"))?
+    };
+    stream
+        .set_nodelay(enabled)
+        .map_err(|error| exception("Ljava/net/SocketException;", error.to_string()))
+}
+
+fn socket_shutdown(
+    vm: &mut Engine,
+    socket: ObjRef,
+    direction: std::net::Shutdown,
+) -> Result<(), VmExit> {
+    let state = socket_state_mut(vm, socket)?;
+    let stream = if let Some(stream) = &mut state.tls_stream {
+        &mut stream.sock
+    } else {
+        state
+            .stream
+            .as_mut()
+            .ok_or_else(|| socket_exception("Socket is not connected"))?
+    };
+    stream
+        .shutdown(direction)
+        .map_err(|error| exception("Ljava/net/SocketException;", error.to_string()))
 }
 
 fn register_socket(vm: &mut Engine, socket: ObjRef) -> Result<(), VmExit> {
@@ -229,15 +356,41 @@ fn register_socket(vm: &mut Engine, socket: ObjRef) -> Result<(), VmExit> {
     Ok(())
 }
 
-fn create_socket(vm: &mut Engine) -> Result<ObjRef, VmExit> {
-    let socket = vm.heap.alloc_instance(SOCKET.to_string(), Vec::new())?;
+fn create_socket_with_class(vm: &mut Engine, class: &str) -> Result<ObjRef, VmExit> {
+    let socket = vm.heap.alloc_instance(class.to_string(), Vec::new())?;
     register_socket(vm, socket)?;
     Ok(socket)
 }
 
+fn create_socket(vm: &mut Engine) -> Result<ObjRef, VmExit> {
+    create_socket_with_class(vm, SOCKET)
+}
+
 fn create_connected_socket(vm: &mut Engine, host: &str, port: i32) -> Result<ObjRef, VmExit> {
     let socket = create_socket(vm)?;
-    if let Err(error) = connect_socket(vm, socket, host, port, DEFAULT_CONNECT_TIMEOUT) {
+    if let Err(error) = connect_socket(vm, socket, host, host, port, DEFAULT_CONNECT_TIMEOUT, false) {
+        vm.tcp_sockets.remove(&socket);
+        return Err(error);
+    }
+    Ok(socket)
+}
+
+fn create_connected_tls_socket(
+    vm: &mut Engine,
+    connect_host: &str,
+    tls_host: &str,
+    port: i32,
+) -> Result<ObjRef, VmExit> {
+    let socket = create_socket_with_class(vm, SSL_SOCKET)?;
+    if let Err(error) = connect_socket(
+        vm,
+        socket,
+        connect_host,
+        tls_host,
+        port,
+        DEFAULT_CONNECT_TIMEOUT,
+        true,
+    ) {
         vm.tcp_sockets.remove(&socket);
         return Err(error);
     }
@@ -297,21 +450,23 @@ fn resolve_addresses(host: &str, port: u16) -> Result<Vec<SocketAddr>, VmExit> {
 fn connect_socket(
     vm: &mut Engine,
     socket: ObjRef,
-    host: &str,
+    connect_host: &str,
+    tls_host: &str,
     port: i32,
     timeout: Duration,
+    tls: bool,
 ) -> Result<(), VmExit> {
     require_internet(vm)?;
-    if host.is_empty() || host.len() > MAX_HOST_BYTES {
+    if connect_host.is_empty() || connect_host.len() > MAX_HOST_BYTES {
         return Err(exception(
             "Ljava/net/UnknownHostException;",
-            format!("invalid host name: {host}"),
+            format!("invalid host name: {connect_host}"),
         ));
     }
     if !(0..=65535).contains(&port) {
         return Err(illegal_argument(format!("port out of range: {port}")));
     }
-    let local_name = host
+    let local_name = connect_host
         .trim_end_matches('.')
         .to_ascii_lowercase()
         .ends_with(".local");
@@ -332,14 +487,14 @@ fn connect_socket(
     if state.connected {
         return Err(socket_exception("Socket is already connected"));
     }
-    let addresses = resolve_addresses(host, port as u16)?;
+    let addresses = resolve_addresses(connect_host, port as u16)?;
     if addresses.is_empty() {
         return Err(exception(
             "Ljava/net/UnknownHostException;",
-            format!("no addresses for {host}"),
+            format!("no addresses for {connect_host}"),
         ));
     }
-    let addresses = permitted_addresses(vm, host, addresses)?;
+    let addresses = permitted_addresses(vm, connect_host, addresses)?;
     let deadline = std::time::Instant::now() + timeout;
 
     let mut last_error = None;
@@ -385,9 +540,26 @@ fn connect_socket(
         .tcp_sockets
         .get_mut(&socket)
         .ok_or_else(|| socket_exception("Socket is closed"))?;
-    state.stream = Some(stream);
+    if tls {
+        let server_name = ServerName::try_from(tls_host.to_string())
+            .map_err(|error| tls_exception(format!("invalid TLS server name: {error}")))?;
+        let mut tls_stream = StreamOwned::new(
+            ClientConnection::new(tls_client_config(), server_name)
+                .map_err(|error| tls_exception(error.to_string()))?,
+            stream,
+        );
+        while tls_stream.conn.is_handshaking() {
+            tls_stream
+                .conn
+                .complete_io(&mut tls_stream.sock)
+                .map_err(|error| tls_exception(error.to_string()))?;
+        }
+        state.tls_stream = Some(tls_stream);
+    } else {
+        state.stream = Some(stream);
+    }
     state.connected = true;
-    state.host = Some(host.to_string());
+    state.host = Some(connect_host.to_string());
     state.port = Some(port as u16);
     Ok(())
 }
@@ -432,6 +604,17 @@ fn socket_state(vm: &Engine, socket: ObjRef) -> Result<&TcpSocketState, VmExit> 
     Ok(state)
 }
 
+fn socket_state_mut(vm: &mut Engine, socket: ObjRef) -> Result<&mut TcpSocketState, VmExit> {
+    let state = vm
+        .tcp_sockets
+        .get_mut(&socket)
+        .ok_or_else(|| socket_exception("Socket is closed"))?;
+    if state.closed {
+        return Err(socket_exception("Socket is closed"));
+    }
+    Ok(state)
+}
+
 fn close_socket(vm: &mut Engine, socket: ObjRef) -> Result<(), VmExit> {
     let state = vm
         .tcp_sockets
@@ -440,6 +623,7 @@ fn close_socket(vm: &mut Engine, socket: ObjRef) -> Result<(), VmExit> {
     if !state.closed {
         state.closed = true;
         state.stream.take();
+        state.tls_stream.take();
     }
     Ok(())
 }
@@ -560,6 +744,10 @@ pub(crate) fn static_intrinsic(
             _ => return Ok(None),
         }
     }
+    if class == SSL_CONTEXT && matches!(name, "getInstance" | "getDefault") {
+        let object = vm.heap.alloc_instance(SSL_CONTEXT.to_string(), Vec::new())?;
+        return Ok(Some(Value::Obj(object)));
+    }
     let target = match (class, name) {
         (SOCKET_FACTORY, "getDefault") => SOCKET_FACTORY,
         (SSL_SOCKET_FACTORY, "getDefault") => SSL_SOCKET_FACTORY,
@@ -577,14 +765,52 @@ pub(crate) fn instance_intrinsic(
     recv: ObjRef,
     args: &[Value],
 ) -> Result<Option<Value>, VmExit> {
-    if recv_class == SSL_SOCKET_FACTORY || recv_class == SSL_SOCKET {
-        if name == "createSocket" {
-            return Err(not_implemented(format!(
-                "TLS socket operation {recv_class}->{name}{sig} is unsupported"
-            ))
-            .into());
+    if recv_class == SSL_CONTEXT {
+        match name {
+            "init" => return Ok(Some(Value::Null)),
+            "getSocketFactory" if sig == "()Ljavax/net/ssl/SSLSocketFactory;" => {
+                let factory = vm
+                    .heap
+                    .alloc_instance(SSL_SOCKET_FACTORY.to_string(), Vec::new())?;
+                return Ok(Some(Value::Obj(factory)));
+            }
+            _ => return Ok(None),
         }
-        return Ok(None);
+    }
+
+    if recv_class == SSL_SOCKET_FACTORY {
+        if name != "createSocket" {
+            return Ok(None);
+        }
+        match sig {
+            "()Ljava/net/Socket;" | "()Ljavax/net/ssl/SSLSocket;" => {
+                return Ok(Some(Value::Obj(create_socket_with_class(vm, SSL_SOCKET)?)));
+            }
+            "(Ljava/lang/String;I)Ljava/net/Socket;"
+            | "(Ljava/lang/String;I)Ljavax/net/ssl/SSLSocket;" => {
+                let host = arg_string(vm, args, 0)?;
+                let port = arg_int(args, 1)?;
+                let socket = create_connected_tls_socket(vm, &host, &host, port)?;
+                return Ok(Some(Value::Obj(socket)));
+            }
+            "(Ljava/net/InetAddress;I)Ljava/net/Socket;"
+            | "(Ljava/net/InetAddress;I)Ljavax/net/ssl/SSLSocket;" => {
+                let address = arg_obj(args, 0).ok_or_else(|| {
+                    exception("Ljava/lang/NullPointerException;", "address is null")
+                })?;
+                let connect_host = inet_address_literal(vm, address)?;
+                let tls_host = inet_address_host(vm, address)?;
+                let port = arg_int(args, 1)?;
+                let socket = create_connected_tls_socket(vm, &connect_host, &tls_host, port)?;
+                return Ok(Some(Value::Obj(socket)));
+            }
+            _ => {
+                return Err(not_implemented(format!(
+                    "{recv_class}->createSocket{sig}: unsupported SSLSocketFactory overload"
+                ))
+                .into())
+            }
+        }
     }
 
     if recv_class == SOCKET_FACTORY {
@@ -729,7 +955,15 @@ pub(crate) fn instance_intrinsic(
         }
     }
 
-    if recv_class == SOCKET {
+    if recv_class == SOCKET || recv_class == SSL_SOCKET {
+        if recv_class == SSL_SOCKET && name == "startHandshake" && sig == "()V" {
+            ensure_socket_access(vm, recv)?;
+            return Ok(Some(Value::Null));
+        }
+        if recv_class == SSL_SOCKET && name == "getSession" && sig == "()Ljavax/net/ssl/SSLSession;" {
+            let session = vm.heap.alloc_instance(SSL_SESSION.to_string(), Vec::new())?;
+            return Ok(Some(Value::Obj(session)));
+        }
         if name == "<init>" {
             match sig {
                 "()V" => {
@@ -740,9 +974,15 @@ pub(crate) fn instance_intrinsic(
                     let host = arg_string(vm, args, 0)?;
                     let port = arg_int(args, 1)?;
                     register_socket(vm, recv)?;
-                    if let Err(error) =
-                        connect_socket(vm, recv, &host, port, DEFAULT_CONNECT_TIMEOUT)
-                    {
+                    if let Err(error) = connect_socket(
+                        vm,
+                        recv,
+                        &host,
+                        &host,
+                        port,
+                        DEFAULT_CONNECT_TIMEOUT,
+                        recv_class == SSL_SOCKET,
+                    ) {
                         vm.tcp_sockets.remove(&recv);
                         return Err(error);
                     }
@@ -755,9 +995,15 @@ pub(crate) fn instance_intrinsic(
                     let host = inet_address_literal(vm, address)?;
                     let port = arg_int(args, 1)?;
                     register_socket(vm, recv)?;
-                    if let Err(error) =
-                        connect_socket(vm, recv, &host, port, DEFAULT_CONNECT_TIMEOUT)
-                    {
+                    if let Err(error) = connect_socket(
+                        vm,
+                        recv,
+                        &host,
+                        &host,
+                        port,
+                        DEFAULT_CONNECT_TIMEOUT,
+                        recv_class == SSL_SOCKET,
+                    ) {
                         vm.tcp_sockets.remove(&recv);
                         return Err(error);
                     }
@@ -789,7 +1035,15 @@ pub(crate) fn instance_intrinsic(
                     DEFAULT_CONNECT_TIMEOUT,
                     MAX_CONNECT_TIMEOUT,
                 )?;
-                connect_socket(vm, recv, &host, port, timeout)?;
+                connect_socket(
+                    vm,
+                    recv,
+                    &host,
+                    &host,
+                    port,
+                    timeout,
+                    recv_class == SSL_SOCKET,
+                )?;
                 return Ok(Some(Value::Null));
             }
             ("getInputStream", "()Ljava/io/InputStream;") => {
@@ -819,10 +1073,16 @@ pub(crate) fn instance_intrinsic(
                 }
                 state.read_timeout = timeout;
                 state.reported_read_timeout_ms = requested;
-                if let Some(stream) = &state.stream {
-                    stream.set_read_timeout(Some(timeout)).map_err(|error| {
-                        exception("Ljava/net/SocketException;", error.to_string())
-                    })?;
+                if state.connected {
+                    if let Some(stream) = &state.stream {
+                        stream.set_read_timeout(Some(timeout)).map_err(|error| {
+                            exception("Ljava/net/SocketException;", error.to_string())
+                        })?;
+                    } else if let Some(stream) = &mut state.tls_stream {
+                        stream.sock.set_read_timeout(Some(timeout)).map_err(|error| {
+                            exception("Ljava/net/SocketException;", error.to_string())
+                        })?;
+                    }
                 }
                 return Ok(Some(Value::Null));
             }
@@ -832,14 +1092,7 @@ pub(crate) fn instance_intrinsic(
             }
             ("setTcpNoDelay", "(Z)V") => {
                 let enabled = arg_int(args, 0)? != 0;
-                let state = socket_state(vm, recv)?;
-                let stream = state
-                    .stream
-                    .as_ref()
-                    .ok_or_else(|| socket_exception("Socket is not connected"))?;
-                stream
-                    .set_nodelay(enabled)
-                    .map_err(|error| exception("Ljava/net/SocketException;", error.to_string()))?;
+                socket_set_nodelay(vm, recv, enabled)?;
                 return Ok(Some(Value::Null));
             }
             ("isConnected", "()Z") => {
@@ -872,11 +1125,7 @@ pub(crate) fn instance_intrinsic(
                     return Err(socket_exception("Socket is not connected"));
                 }
                 state.input_shutdown = true;
-                if let Some(stream) = &state.stream {
-                    stream.shutdown(std::net::Shutdown::Read).map_err(|error| {
-                        exception("Ljava/net/SocketException;", error.to_string())
-                    })?;
-                }
+                socket_shutdown(vm, recv, std::net::Shutdown::Read)?;
                 return Ok(Some(Value::Null));
             }
             ("shutdownOutput", "()V") => {
@@ -889,13 +1138,7 @@ pub(crate) fn instance_intrinsic(
                     return Err(socket_exception("Socket is not connected"));
                 }
                 state.output_shutdown = true;
-                if let Some(stream) = &state.stream {
-                    stream
-                        .shutdown(std::net::Shutdown::Write)
-                        .map_err(|error| {
-                            exception("Ljava/net/SocketException;", error.to_string())
-                        })?;
-                }
+                socket_shutdown(vm, recv, std::net::Shutdown::Write)?;
                 return Ok(Some(Value::Null));
             }
             ("getInetAddress", "()Ljava/net/InetAddress;") => {
@@ -907,6 +1150,12 @@ pub(crate) fn instance_intrinsic(
                     .stream
                     .as_ref()
                     .and_then(|stream| stream.peer_addr().ok())
+                    .or_else(|| {
+                        state
+                            .tls_stream
+                            .as_ref()
+                            .and_then(|stream| stream.get_ref().peer_addr().ok())
+                    })
                     .map(|address| address.ip().to_string())
                     .unwrap_or_else(|| host.clone());
                 return Ok(Some(inet_address(vm, host, address)?));
@@ -924,6 +1173,7 @@ pub(crate) fn instance_intrinsic(
                 if !state.closed {
                     state.closed = true;
                     state.stream.take();
+                    state.tls_stream.take();
                 }
                 return Ok(Some(Value::Null));
             }
@@ -935,20 +1185,11 @@ pub(crate) fn instance_intrinsic(
         let socket = stream_socket(vm, recv)?;
         match (recv_class, name, sig) {
             (INPUT_STREAM, "read", "()I") => {
-                ensure_socket_access(vm, socket)?;
-                let state = socket_state(vm, socket)?;
-                if state.input_shutdown {
+                if socket_state(vm, socket)?.input_shutdown {
                     return Ok(Some(Value::Int(-1)));
                 }
-                let stream = state
-                    .stream
-                    .as_ref()
-                    .ok_or_else(|| socket_exception("Socket is not connected"))?;
                 let mut byte = [0u8; 1];
-                let count = stream
-                    .try_clone()
-                    .and_then(|mut clone| clone.read(&mut byte))
-                    .map_err(io_exception)?;
+                let count = socket_read(vm, socket, &mut byte)?;
                 return Ok(Some(Value::Int(if count == 0 {
                     -1
                 } else {
@@ -986,21 +1227,12 @@ pub(crate) fn instance_intrinsic(
                 if length == 0 {
                     return Ok(Some(Value::Int(0)));
                 }
-                ensure_socket_access(vm, socket)?;
-                let state = socket_state(vm, socket)?;
-                if state.input_shutdown {
+                if socket_state(vm, socket)?.input_shutdown {
                     return Ok(Some(Value::Int(-1)));
                 }
-                let stream = state
-                    .stream
-                    .as_ref()
-                    .ok_or_else(|| socket_exception("Socket is not connected"))?;
                 let read_length = length.min(MAX_READ_BYTES);
                 let mut bytes = vec![0; read_length];
-                let count = stream
-                    .try_clone()
-                    .and_then(|mut clone| clone.read(&mut bytes))
-                    .map_err(io_exception)?;
+                let count = socket_read(vm, socket, &mut bytes)?;
                 if count == 0 {
                     return Ok(Some(Value::Int(-1)));
                 }
@@ -1021,23 +1253,14 @@ pub(crate) fn instance_intrinsic(
                 return Ok(Some(Value::Null));
             }
             (OUTPUT_STREAM, "write", "(I)V") => {
-                ensure_socket_access(vm, socket)?;
                 let byte = arg_int(args, 0)? as u8;
-                let state = socket_state(vm, socket)?;
-                if state.output_shutdown {
+                if socket_state(vm, socket)?.output_shutdown {
                     return Err(exception(
                         "Ljava/io/IOException;",
                         "Socket output is shut down",
                     ));
                 }
-                let stream = state
-                    .stream
-                    .as_ref()
-                    .ok_or_else(|| socket_exception("Socket is not connected"))?;
-                stream
-                    .try_clone()
-                    .and_then(|mut clone| clone.write_all(&[byte]))
-                    .map_err(io_exception)?;
+                socket_write_all(vm, socket, &[byte])?;
                 return Ok(Some(Value::Null));
             }
             (OUTPUT_STREAM, "write", "([B)V") | (OUTPUT_STREAM, "write", "([BII)V") => {
@@ -1076,29 +1299,25 @@ pub(crate) fn instance_intrinsic(
                         "socket write exceeds 1 MiB limit",
                     ));
                 }
-                ensure_socket_access(vm, socket)?;
-                let state = socket_state(vm, socket)?;
-                if state.output_shutdown {
+                if socket_state(vm, socket)?.output_shutdown {
                     return Err(exception(
                         "Ljava/io/IOException;",
                         "Socket output is shut down",
                     ));
                 }
-                let stream = state
-                    .stream
-                    .as_ref()
-                    .ok_or_else(|| socket_exception("Socket is not connected"))?;
-                let mut clone = stream.try_clone().map_err(io_exception)?;
-                for chunk in elems[offset..offset + length].chunks(MAX_WRITE_CHUNK) {
-                    let bytes: Vec<u8> = chunk
-                        .iter()
-                        .map(|value| value.as_int().unwrap_or(0) as u8)
-                        .collect();
-                    clone.write_all(&bytes).map_err(io_exception)?;
+                let bytes: Vec<u8> = elems[offset..offset + length]
+                    .iter()
+                    .map(|value| value.as_int().unwrap_or(0) as u8)
+                    .collect();
+                for chunk in bytes.chunks(MAX_WRITE_CHUNK) {
+                    socket_write_all(vm, socket, chunk)?;
                 }
                 return Ok(Some(Value::Null));
             }
-            (OUTPUT_STREAM, "flush", "()V") => return Ok(Some(Value::Null)),
+            (OUTPUT_STREAM, "flush", "()V") => {
+                socket_flush(vm, socket)?;
+                return Ok(Some(Value::Null));
+            }
             _ => return Ok(None),
         }
     }
@@ -1110,7 +1329,10 @@ pub(crate) fn instance_intrinsic(
 mod tests {
     use super::*;
     use crate::engine::VmConfig;
-    use std::net::{Ipv4Addr, Ipv6Addr};
+    use rustls::pki_types::{CertificateDer, PrivateKeyDer, PrivatePkcs8KeyDer};
+    use rustls::server::ServerConnection;
+    use std::net::{Ipv4Addr, Ipv6Addr, TcpListener};
+    use std::thread;
 
     fn engine(target_sdk: u32, runtime_sdk: u32, local_grant: bool) -> Engine {
         let mut engine = Engine::new(vec![], VmConfig::default());
@@ -1126,6 +1348,54 @@ mod tests {
 
     fn endpoint(ip: IpAddr) -> SocketAddr {
         SocketAddr::new(ip, 80)
+    }
+
+    #[test]
+    fn tls_socket_handshake_validates_a_trusted_server_and_exchanges_plaintext() {
+        let listener = TcpListener::bind("127.0.0.1:0").expect("bind TLS listener");
+        let address = listener.local_addr().expect("TLS listener address");
+        let certified =
+            rcgen::generate_simple_self_signed(vec!["localhost".to_string()]).expect("certificate");
+        let certificate = CertificateDer::from(certified.cert.der().to_vec());
+        let key = PrivateKeyDer::Pkcs8(PrivatePkcs8KeyDer::from(
+            certified.signing_key.serialize_der(),
+        ));
+        let mut roots = RootCertStore::empty();
+        roots.add(certificate.clone()).expect("add test root");
+        set_test_tls_roots(roots);
+        let config = rustls::ServerConfig::builder()
+            .with_no_client_auth()
+            .with_single_cert(vec![certificate], key)
+            .expect("server TLS config");
+        let server = thread::spawn(move || {
+            let (stream, _) = listener.accept().expect("accept TLS client");
+            let connection = ServerConnection::new(Arc::new(config)).expect("server connection");
+            let mut tls = StreamOwned::new(connection, stream);
+            let mut request = [0; 4];
+            tls.read_exact(&mut request).expect("read TLS request");
+            assert_eq!(&request, b"ping");
+            tls.write_all(b"pong").expect("write TLS response");
+            tls.flush().expect("flush TLS response");
+        });
+
+        let mut engine = engine(36, 0, false);
+        let socket = create_socket_with_class(&mut engine, SSL_SOCKET).expect("allocate SSL socket");
+        connect_socket(
+            &mut engine,
+            socket,
+            "127.0.0.1",
+            "localhost",
+            address.port() as i32,
+            Duration::from_secs(5),
+            true,
+        )
+        .expect("TLS handshake");
+        socket_write_all(&mut engine, socket, b"ping").expect("write TLS plaintext");
+        let mut response = [0; 4];
+        socket_read(&mut engine, socket, &mut response).expect("read TLS plaintext");
+        assert_eq!(&response, b"pong");
+        close_socket(&mut engine, socket).expect("close TLS socket");
+        server.join().expect("TLS server");
     }
 
     #[test]

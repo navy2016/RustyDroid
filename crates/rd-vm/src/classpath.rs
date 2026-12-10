@@ -1212,8 +1212,8 @@ pub(crate) fn builtin_hierarchy(class: &str) -> Option<&'static [&'static str]> 
         | "Ljava/util/concurrent/ExecutionException;"
         | "Ljava/util/MissingResourceException;"
         | "Landroid/util/AndroidException;" => Some(EXC),
-        // javax.net/Socket: jnet.rs supplies bounded host TCP for socket clients;
-        // TLS, UDP, and unsupported Java socket overloads remain explicit gaps.
+        // javax.net/Socket: jnet.rs supplies bounded host TCP and TLS clients;
+        // UDP and unsupported Java socket overloads remain explicit gaps.
         // java.util.ResourceBundle: `PrettyTime` (NewPipe) carrega as unidades
         // localizadas por *class-based bundle*; sem a hierarquia o
         // `checkcast`/assign de `Resources extends ListResourceBundle` falha.
@@ -1227,6 +1227,21 @@ pub(crate) fn builtin_hierarchy(class: &str) -> Option<&'static [&'static str]> 
         "Ljavax/net/ssl/SSLSocket;" => Some(&[
             "Ljava/net/Socket;",
             "Ljava/io/Closeable;",
+            "Ljava/lang/Object;",
+        ]),
+        "Ljavax/net/ssl/SSLContext;" => Some(OBJECT),
+        "Ljavax/net/ssl/SSLSession;" => Some(OBJECT),
+        "Ljavax/net/ssl/SSLException;" => Some(&[
+            "Ljava/io/IOException;",
+            "Ljava/lang/Exception;",
+            "Ljava/lang/Throwable;",
+            "Ljava/lang/Object;",
+        ]),
+        "Ljavax/net/ssl/SSLHandshakeException;" => Some(&[
+            "Ljavax/net/ssl/SSLException;",
+            "Ljava/io/IOException;",
+            "Ljava/lang/Exception;",
+            "Ljava/lang/Throwable;",
             "Ljava/lang/Object;",
         ]),
         "Ljava/net/SocketException;" => Some(&[

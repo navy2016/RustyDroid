@@ -53,6 +53,10 @@ unicode-bidi = "0.3"
 regex = { version = "1.10", default-features = false, features = ["std", "unicode-perl", "unicode-case"] }
 # OS CSPRNG (already in dependency graph via aes-gcm; shared by rd-vm jkeystore & rd-ndk getentropy)
 getrandom = "0.4"
+# TLS client for guest SSLSocket; ring keeps the provider portable to musl ARM64.
+rustls = { version = "=0.23.48", default-features = false, features = ["ring", "std", "tls12"] }
+webpki-roots = "=1.0.12"
+rcgen = { version = "=0.14.10", default-features = false, features = ["ring"] }
 
 # CLI
 # MSRV 1.97: the ceiling that pinned clap below 4.6 (clap_lex 1.x uses
