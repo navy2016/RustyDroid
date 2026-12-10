@@ -57,7 +57,10 @@ fn arm64_only_apks_auto_select_arm64_and_execute_real_jni_calls() {
         assert_eq!(apk.abis, vec!["arm64-v8a".to_string()]);
         let adapter = registry.adapter(id).unwrap();
         let mut process = adapter
-            .parse(Artifact { name: file, bytes: &bytes })
+            .parse(Artifact {
+                name: file,
+                bytes: &bytes,
+            })
             .unwrap();
         adapter
             .event(

@@ -18,7 +18,9 @@ impl Registry {
                 RuntimeStatus::PartialDex => "DEX parcial",
                 RuntimeStatus::PartialNative => "ELF/JNI parcial (native)",
                 RuntimeStatus::PartialWasm => "WASM parcial (WasmBridge)",
-                RuntimeStatus::PartialReactNative => "source-JS bridge demo (Boa + ARM64; RN pendente)",
+                RuntimeStatus::PartialReactNative => {
+                    "source-JS bridge demo (Boa + ARM64; RN pendente)"
+                },
                 RuntimeStatus::NotImplemented => "NOT_IMPLEMENTED",
             };
             out.push_str(&format!(
