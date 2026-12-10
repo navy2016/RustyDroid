@@ -1531,13 +1531,14 @@ since_api = 34
 flags = []
 description = "Allows an application to enforce update ownership across device transfers."
 
+# https://developer.android.com/privacy-and-security/local-network-permission
 [[permission]]
 name = "ACCESS_LOCAL_NETWORK"
-level = "normal"
-group = ""
-since_api = 36
+level = "dangerous"
+group = "NEARBY_DEVICES"
+since_api = 37
 flags = []
-description = "Allows an application to access local network devices and traffic."
+description = "Runtime permission for local network access when targeting API 37+. Apps targeting API 36 or lower retain local network access through INTERNET."
 
 # ==================== B6 — SPLIT PERMISSIONS (AOSP data/etc/platform.xml) ====================
 # Origem `from` pedida pelo app com targetSdk < `target_below` implica `to` como implícita.

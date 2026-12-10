@@ -1,4 +1,4 @@
-# Real C, C++, and Rust APK execution
+# Bounded native-language demos: C, C++, Rust, and source-JS
 
 ## What is implemented
 
@@ -159,6 +159,36 @@ calls. `runtime_health` with `gc=true` forces major collection.
   APK input is bounded to 256 MiB, including a growing-file read bound.
 - Deliberately corrupted native payloads fail closed in all nine language/ABI
   combinations; a launch error cannot print success JSON or fallback output.
+
+## Optional source-JS/ARM64 demo
+
+The opt-in `react-native-engine` feature enables only the project-owned
+source-bundle demonstration. The generated demos use `minSdkVersion 26` and
+`targetSdkVersion 37`; this exercises API 37 manifest/permission gates but does
+not extend the separate Android API surface inventory beyond API 36.
+`golden/native-languages/build.py` emits
+`react-native-arm64.apk` with `assets/index.android.bundle`, a DEX bridge class,
+and a single `lib/arm64-v8a/librdcalc.so`. The JS worker runs in a separate
+Linux process supervised by BusyBox-compatible `timeout` and `/bin/sh` `ulimit`
+resource limits; the bridge calls Boa and
+passes its return value through the DEX host method into the actual ARM64 JNI
+library, then the Android model exposes the result in UI. This is not the React
+Native reconciler/framework, Expo, Hermes, or support for arbitrary APKs or
+bundles. `RLIMIT_AS` limits virtual address space, not resident memory; Linux
+rlimits are not a complete sandbox.
+
+Build and run its end-to-end gate together with the other demonstration APKs:
+
+```sh
+cargo build -p rd-cli --features native-engines,react-native-engine
+bash golden/native-languages/gate.sh
+```
+
+The dedicated checks assert that Boa source-bundle evaluation and JNI execution
+both report positive instruction counts, the expected text appears in UI, the
+MCP `native_state` includes JS/host-call metrics, and modified bundles or a
+forced non-ARM64 ABI fail closed. Evidence is written under
+`target/native-languages/evidence/react-native/`.
 
 ## Explicit limits
 

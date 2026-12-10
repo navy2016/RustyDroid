@@ -10,11 +10,13 @@ cargo build -p rd-cli --features native-engines,jit --locked
 for abi in x86_64 arm64-v8a armeabi-v7a; do
   RD_NATIVE_ABI="$abi" RD_NATIVE_LANGUAGE_APKS="$OUT" \
     cargo test -p rd-engine-registry --features native-execution --locked \
-    --test native_execution -- --ignored --nocapture
+    --test native_execution real_source_apks_parse_launch_invoke_syscall_and_fail_closed \
+    -- --ignored --exact --nocapture
   # The public CLI must emit one JSON artifact with guest stdout captured inside it.
   RD_NATIVE_ABI="$abi" RD_NATIVE_LANGUAGE_APKS="$OUT" \
     cargo test -p rd-cli --features native-engines,jit --locked \
-    --test engine_cli -- --ignored --nocapture
+    --test engine_cli source_native_cli_run_keeps_stdout_json_and_captures_guest_logs \
+    -- --ignored --exact --nocapture
   for jit in off on; do
     python scripts/native-languages-mcp.py --rd "$ROOT/target/debug/rd" \
       --apks "$OUT" --out "$EVIDENCE/$jit/$abi" --abi "$abi" --jit "$jit"
@@ -35,3 +37,25 @@ env -u RD_NATIVE_ABI RD_NATIVE_LANGUAGE_APKS="$OUT" \
 
 python scripts/native-languages-negative.py --rd "$ROOT/target/debug/rd" \
   --apks "$OUT" --out "$EVIDENCE/negative"
+cargo build -p rd-cli --features native-engines,react-native-engine,jit --locked
+env -u RD_NATIVE_ABI RD_NATIVE_LANGUAGE_APKS="$OUT" RD_JS_WORKER="$ROOT/target/debug/rd" \
+  cargo test -p rd-engine-registry --features react-native-execution --locked \
+  --test react_native_execution react_native_demo_executes_boa_then_aarch64_jni_and_reports_the_ui_result \
+  -- --ignored --exact --nocapture
+RD_NATIVE_LANGUAGE_APKS="$OUT" env -u RD_NATIVE_ABI \
+  cargo test -p rd-cli --features native-engines,react-native-engine,jit --locked \
+  --test react_native_cli react_native_arm64_cli_runs_without_forcing_the_guest_abi \
+  -- --ignored --exact --nocapture
+RD_NATIVE_LANGUAGE_APKS="$OUT" RD_NATIVE_ABI=x86_64 \
+  cargo test -p rd-cli --features native-engines,react-native-engine,jit --locked \
+  --test react_native_cli react_native_rejects_forced_non_arm64_abi -- --ignored --exact --nocapture
+python scripts/native-languages-mcp.py --rd "$ROOT/target/debug/rd" \
+  --apks "$OUT" --out "$EVIDENCE/react-native/mcp" \
+  --abi arm64-v8a --auto-abi --smoke --react-native-demo --jit off
+python scripts/react-native-negative.py --rd "$ROOT/target/debug/rd" \
+  --apk "$OUT/react-native-arm64.apk" --out "$EVIDENCE/react-native/negative"
+python scripts/react-native-negative.py --rd "$ROOT/target/debug/rd" \
+  --apk "$OUT/react-native-arm64.apk" --forced-abi armeabi-v7a \
+  --out "$EVIDENCE/react-native/negative-armv7a"
+python scripts/react-native-mcp-smoke.py --rd "$ROOT/target/debug/rd" \
+  --apk "$OUT/react-native-arm64.apk" --out "$EVIDENCE/react-native/mcp-tools"

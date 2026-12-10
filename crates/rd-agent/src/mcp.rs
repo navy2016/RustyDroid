@@ -833,7 +833,7 @@ pub fn tool_defs() -> Vec<ToolDef> {
                 "Executa o app instalado: cria a activity (LAUNCHER ou `activity`) e roda o lifecycle até o onCreate completar. `activity` precisa estar declarada como <activity>/<activity-alias> no AndroidManifest.xml E existir no DEX (issues #82/#83) — o Android recusa o que não está declarado; um <activity-alias> lança a sua targetActivity (issue #109). Se o MESMO package já está em execução, o relançamento reutiliza o processo (warm start: sem re-parse do DEX; o resultado traz warm=true) (M7). Com `package` lança outro app do registro (multi-app); sem, o app ativo (último install/launch).",
             schema: obj(
                 serde_json::json!({
-                    "engine": {"type":"string","enum":["c-ndk","cpp-ndk","rust-ndk"],"description":"Explicit bounded native adapter; requires native-engines"},
+                    "engine": {"type":"string","enum":["c-ndk","cpp-ndk","rust-ndk","react-native"],"description":"Explicit bounded adapter; C/C++/Rust require native-engines; react-native requires react-native-engine"},
                     "activity": { "type": "string", "description": "classe da activity (com.ex.Main ou Lcom/ex/Main;). Default: LAUNCHER" },
                     "package": { "type": "string", "description": "package do registro a lançar. Default: app ativo" },
                 }),
@@ -1072,7 +1072,7 @@ pub fn tool_defs() -> Vec<ToolDef> {
         },
         ToolDef {
             name: "behavior_switches",
-            description: "Comutadores de comportamento targetSdk 26→36 ativos para o app instalado (PRF-07).",
+            description: "Comutadores de comportamento targetSdk 26→37 ativos para o app instalado (PRF-07).",
             schema: obj(serde_json::json!({}), &[]),
         },
         ToolDef {
@@ -1123,7 +1123,7 @@ pub fn tool_defs() -> Vec<ToolDef> {
         ToolDef { name: "ime", description: "M9: inspect/focus the editor, select UTF-16 range, commit/compose text, delete surrounding code units or finish composition.", schema: obj(serde_json::json!({"action":{"type":"string","enum":["state","focus","select","commit","compose","delete","finish"]},"view":{"type":"integer","minimum":1},"start":{"type":"integer","minimum":0},"end":{"type":"integer","minimum":0},"text":{"type":"string"},"cursor":{"type":"integer"},"before":{"type":"integer","minimum":0},"after":{"type":"integer","minimum":0},"codepoints":{"type":"boolean"}}), &[]) },
         ToolDef { name: "accessibility", description: "M9: inspect visible accessibility nodes/events or perform a node action by object id. Action 16 click, 1 focus, 64 accessibility focus, 2097152 set text.", schema: obj(serde_json::json!({"action":{"type":"string","enum":["tree","events","perform"]},"node":{"type":"integer","minimum":1},"action_id":{"type":"integer"},"text":{"type":"string"}}), &[]) },
         ToolDef { name: "shortcuts", description: "M9: list current dynamic/pinned shortcuts or launch an enabled shortcut by id.", schema: obj(serde_json::json!({"action":{"type":"string","enum":["list","launch"]},"id":{"type":"string"}}), &[]) },
-        ToolDef { name: "native_state", description: "M9: native feature availability, ABI, loaded ELF libraries and guest instruction/memory accounting. Never claims a library ran merely because it was loaded.", schema: obj(serde_json::json!({}), &[]) },
+        ToolDef { name: "native_state", description: "Native execution state: feature availability, ABI, ELF libraries, guest instruction/memory accounting, and (for the selected react-native demo) Boa instruction and host-call counters. Loading a library alone is not proof of execution.", schema: obj(serde_json::json!({}), &[]) },
         ToolDef {
             name: "notifications",
             description:
@@ -1765,10 +1765,23 @@ impl AgentSession {
         let mut eng = if let Some(id) = selected_engine {
             #[cfg(feature = "native-engines")]
             {
-                // issue #260: o desc já foi resolvido e validado aqui em cima
-                // (activity explícita não-launcher, alias via #109 ou launcher
-                // default) — repassa o descritor em vez de exigir launcher de
-                // novo, e compartilha o Arc<Apk> em vez de clonar o APK.
+                // Explicit React Native uses the source-JS/ARM64 demo adapter.
+                #[cfg(feature = "react-native-engine")]
+                if id == "react-native" {
+                    let process = rd_engine_registry::ReactNativeProcess::from_apk_with_activity(
+                        resources.clone(),
+                        desc,
+                    )?;
+                    process.into_engine()
+                } else {
+                    rd_engine_registry::NativeProcess::from_apk_with_activity(
+                        id,
+                        resources.clone(),
+                        desc,
+                    )?
+                    .into_engine()
+                }
+                #[cfg(not(feature = "react-native-engine"))]
                 rd_engine_registry::NativeProcess::from_apk_with_activity(
                     id,
                     resources.clone(),
@@ -1881,8 +1894,14 @@ impl AgentSession {
         if let Some(id) = selected_engine.as_deref() {
             let registry = rd_engine_registry::Registry::embedded()?;
             let descriptor = registry.get(id)?;
-            if !rd_engine_registry::native_execution_available(id) {
-                return Err(rd_apk::RdError::new("NOT_IMPLEMENTED",format!("engine {id} requires a supported executing native adapter and native-engines feature"),&descriptor.modules[0]));
+            if !rd_engine_registry::native_execution_available(id)
+                && !rd_engine_registry::react_native_execution_available(id)
+            {
+                return Err(rd_apk::RdError::new(
+                    "NOT_IMPLEMENTED",
+                    format!("engine {id} requires its executing adapter feature"),
+                    &descriptor.modules[0],
+                ));
             }
         }
         // issue #109: `<activity-alias>` declarada lança a `targetActivity`

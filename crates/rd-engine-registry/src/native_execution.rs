@@ -1,4 +1,6 @@
 //! Real APK/DEX/ELF/JNI route for C, C++ and Rust. No language guessing.
+#[cfg(feature = "react-native-execution")]
+use crate::RuntimeStatus;
 use crate::{Artifact, EngineEvent, EngineSyscall};
 use rd_apk::manifest::ComponentKind;
 use rd_apk::{Apk, RdError, RdResult};
@@ -41,6 +43,8 @@ pub struct NativeProcess {
     engine: Engine,
     last_result: serde_json::Value,
     launched: bool,
+    #[cfg(feature = "react-native-execution")]
+    react_native: bool,
 }
 impl std::fmt::Debug for NativeProcess {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
@@ -120,7 +124,11 @@ impl NativeProcess {
         Self::from_apk_shared(id, apk, Some(activity_desc))
     }
     fn from_apk_shared(id: &str, apk: Arc<Apk>, activity: Option<&str>) -> RdResult<Self> {
-        if !crate::native_execution_available(id) {
+        #[cfg(feature = "react-native-execution")]
+        let available = crate::native_execution_available(id) || crate::react_native_execution_available(id);
+        #[cfg(not(feature = "react-native-execution"))]
+        let available = crate::native_execution_available(id);
+        if !available {
             return Err(error(
                 "NOT_IMPLEMENTED",
                 "no executing native adapter for selected ID",
@@ -137,6 +145,10 @@ impl NativeProcess {
         }
         if apk.native_libs.is_empty() {
             return Err(error("MISSING_ENTRY", "native APK has no lib/<abi>/*.so"));
+        }
+        #[cfg(feature = "react-native-execution")]
+        if id == "react-native" {
+            crate::react_native_execution::ReactNativeProcess::validate_apk(&apk)?;
         }
         let activity = match activity {
             Some(desc) => valid_activity_desc(desc)?,
@@ -170,9 +182,23 @@ impl NativeProcess {
         if dexes.is_empty() {
             return Err(error("MISSING_ENTRY", "native APK requires DEX glue"));
         }
+        #[cfg(feature = "react-native-execution")]
+        if id == "react-native" {
+            crate::react_native_execution::ReactNativeProcess::validate_bridge(&dexes)?;
+        }
+        #[cfg(not(feature = "react-native-execution"))]
+        if id == "react-native" {
+            return Err(error("NOT_IMPLEMENTED", "React Native demo adapter is not enabled"));
+        }
         let application = apk.manifest.application.name.clone();
+        #[cfg(feature = "react-native-execution")]
+        let react_native = id == "react-native";
         let mut engine = Engine::new(dexes, VmConfig::default());
         engine.set_resources_arc(apk);
+        #[cfg(feature = "react-native-execution")]
+        if react_native {
+            engine.enable_react_native_bridge();
+        }
         if let Some(a) = application {
             engine.set_application_class(format!("L{};", a.replace('.', "/")));
         }
@@ -183,17 +209,19 @@ impl NativeProcess {
             engine,
             last_result: serde_json::Value::Null,
             launched: false,
+            #[cfg(feature = "react-native-execution")]
+            react_native: id == "react-native",
         })
+    }
+    pub(crate) fn engine_id(&self) -> &str {
+        &self.id
     }
     pub fn into_engine(self) -> Engine {
         self.engine
     }
-    pub fn engine_id(&self) -> &str {
-        &self.id
-    }
     pub fn report(&self) -> serde_json::Value {
         let native = self.engine.native_report();
-        serde_json::json!({
+        let report = serde_json::json!({
             "engine": self.id,
             "package": self.package,
             "activity": self.activity,
@@ -204,9 +232,33 @@ impl NativeProcess {
             "last_result": self.last_result,
             "ui": self.engine.dump_ui(),
             "limitations": "bounded DEX/ELF/JNI subset; not universal NDK, STL or Rust std/async",
-        })
+        });
+        #[cfg(feature = "react-native-execution")]
+        let report = if self.react_native {
+            let mut report = report;
+            let js = self.engine.react_native_report();
+            report["engine_runtime_status"] = serde_json::json!(RuntimeStatus::PartialReactNative);
+            report["execution_claimed"] = serde_json::json!(
+                self.launched
+                    && report["native"]["instructions"].as_u64().unwrap_or(0) > 0
+                    && js["js_instructions_used"].as_u64().unwrap_or(0) > 0
+            );
+            report["react_native"] = js;
+            report["limitations"] = serde_json::json!(rd_engine_react_native::LIMITATIONS);
+            report
+        } else {
+            report
+        };
+        report
     }
     pub(crate) fn event(&mut self, event: EngineEvent<'_>) -> RdResult<()> {
+        #[cfg(feature = "react-native-execution")]
+        let available = crate::native_execution_available(&self.id) || self.react_native;
+        #[cfg(not(feature = "react-native-execution"))]
+        let available = crate::native_execution_available(&self.id);
+        if !available {
+            return Err(error("INVALID_PROCESS", "process/engine mismatch"));
+        }
         match event.name {
             "launch" => {
                 if !event.payload.is_empty() {
@@ -242,6 +294,13 @@ impl NativeProcess {
         }
     }
     pub(crate) fn syscall(&mut self, call: EngineSyscall<'_>) -> RdResult<()> {
+        #[cfg(feature = "react-native-execution")]
+        let available = crate::native_execution_available(&self.id) || self.react_native;
+        #[cfg(not(feature = "react-native-execution"))]
+        let available = crate::native_execution_available(&self.id);
+        if !available {
+            return Err(error("INVALID_PROCESS", "process/engine mismatch"));
+        }
         match (call.name, call.args) {
             ("advance_clock", [ms]) if *ms <= 60000 => {
                 self.engine.advance_clock(*ms).map_err(vm_error)?;

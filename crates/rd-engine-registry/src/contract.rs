@@ -1,4 +1,4 @@
-//! Engine boundary: three opt-in bounded native adapters; other routes fail honestly.
+//! Engine boundary: real opt-in routes plus the explicit unavailable contract.
 
 use crate::{EngineDescriptor, Registry};
 use rd_apk::{RdError, RdResult};
@@ -21,8 +21,6 @@ pub struct EngineSyscall<'a> {
     pub args: &'a [u64],
 }
 
-/// A future `rd-engine-<name>` must implement this boundary and its golden
-/// runtime flow. Detection goldens alone never satisfy the execution DoD.
 pub trait EngineAdapter {
     type Process;
     fn descriptor(&self) -> &EngineDescriptor;
@@ -40,6 +38,10 @@ pub struct UnavailableAdapter<'a> {
 impl Registry {
     pub fn adapter(&self, id: &str) -> RdResult<Adapter<'_>> {
         let descriptor = self.get(id)?;
+        #[cfg(feature = "react-native-execution")]
+        if crate::react_native_execution_available(id) {
+            return Ok(Adapter::ReactNative(descriptor));
+        }
         #[cfg(feature = "native-execution")]
         if crate::native_execution_available(id) {
             return Ok(Adapter::Native(descriptor));
@@ -57,7 +59,7 @@ impl Registry {
 
 impl UnavailableAdapter<'_> {
     fn error(&self, operation: &str) -> RdError {
-        let e = self.descriptor;
+        let descriptor = self.descriptor;
         let gates = if self.disabled_modules.is_empty() {
             "features selected, but no executing registry adapter is implemented".into()
         } else {
@@ -68,50 +70,61 @@ impl UnavailableAdapter<'_> {
         };
         RdError::new(
             "NOT_IMPLEMENTED",
-            format!("engine {}: {operation} unavailable ({gates}); no process was created", e.id),
-            &e.modules[0],
-        ).with_suggestion(format!(
+            format!(
+                "engine {}: {operation} unavailable ({gates}); no process was created",
+                descriptor.id
+            ),
+            &descriptor.modules[0],
+        )
+        .with_suggestion(format!(
             "see docs/engine-registry.md; planned/existing route: {}; existing DEX subset uses rd vm/app, not this adapter",
-            e.adapter_crate
+            descriptor.adapter_crate
         ))
     }
 }
 
 impl EngineAdapter for UnavailableAdapter<'_> {
-    /// A placeholder type for the contract only: parse NEVER returns a value.
     type Process = ();
+
     fn descriptor(&self) -> &EngineDescriptor {
         self.descriptor
     }
+
     fn parse(&self, _artifact: Artifact<'_>) -> RdResult<Self::Process> {
         Err(self.error("parse"))
     }
+
     fn event(&self, _process: &mut Self::Process, _event: EngineEvent<'_>) -> RdResult<()> {
         Err(self.error("event"))
     }
+
     fn syscall(&self, _process: &mut Self::Process, _call: EngineSyscall<'_>) -> RdResult<()> {
         Err(self.error("syscall"))
     }
 }
 
-/// Feature-gated real native route, or the explicit unavailable contract.
 #[derive(Debug)]
 pub enum Adapter<'a> {
     Unavailable(UnavailableAdapter<'a>),
+    #[cfg(feature = "react-native-execution")]
+    ReactNative(&'a EngineDescriptor),
     #[cfg(feature = "native-execution")]
     Native(&'a EngineDescriptor),
     #[cfg(feature = "wasm-execution")]
     Wasm(&'a EngineDescriptor),
 }
+
 #[derive(Debug)]
 pub enum AdapterProcess {
-    /// Sentinel for negative-contract tests; no unavailable parse creates it.
     Unavailable,
+    #[cfg(feature = "react-native-execution")]
+    ReactNative(Box<crate::react_native_execution::ReactNativeProcess>),
     #[cfg(feature = "native-execution")]
     Native(Box<crate::native_execution::NativeProcess>),
     #[cfg(feature = "wasm-execution")]
     Wasm(Box<crate::wasm_execution::WasmProcess>),
 }
+
 impl AdapterProcess {
     pub fn report(&self) -> RdResult<serde_report::Report> {
         match self {
@@ -120,94 +133,130 @@ impl AdapterProcess {
                 "no process exists",
                 crate::MODULE_ID,
             )),
+            #[cfg(feature = "react-native-execution")]
+            Self::ReactNative(process) => Ok(process.report()),
             #[cfg(feature = "native-execution")]
-            Self::Native(p) => Ok(p.report()),
+            Self::Native(process) => Ok(process.report()),
             #[cfg(feature = "wasm-execution")]
-            Self::Wasm(p) => Ok(p.report()),
+            Self::Wasm(process) => Ok(process.report()),
         }
     }
 }
-// Keep minimal builds independent from serde_json/VM.
-#[cfg(any(feature = "native-execution", feature = "wasm-execution"))]
+
+#[cfg(any(
+    feature = "native-execution",
+    feature = "wasm-execution",
+    feature = "react-native-execution"
+))]
 mod serde_report {
     pub type Report = serde_json::Value;
 }
-#[cfg(not(any(feature = "native-execution", feature = "wasm-execution")))]
+#[cfg(not(any(
+    feature = "native-execution",
+    feature = "wasm-execution",
+    feature = "react-native-execution"
+)))]
 mod serde_report {
     pub type Report = ();
 }
+
 impl EngineAdapter for Adapter<'_> {
     type Process = AdapterProcess;
+
     fn descriptor(&self) -> &EngineDescriptor {
         match self {
-            Self::Unavailable(a) => a.descriptor(),
+            Self::Unavailable(adapter) => adapter.descriptor(),
+            #[cfg(feature = "react-native-execution")]
+            Self::ReactNative(descriptor) => descriptor,
             #[cfg(feature = "native-execution")]
-            Self::Native(d) => d,
+            Self::Native(descriptor) => descriptor,
             #[cfg(feature = "wasm-execution")]
-            Self::Wasm(d) => d,
+            Self::Wasm(descriptor) => descriptor,
         }
     }
+
     fn parse(&self, artifact: Artifact<'_>) -> RdResult<Self::Process> {
         match self {
-            Self::Unavailable(a) => a.parse(artifact).map(|()| AdapterProcess::Unavailable),
+            Self::Unavailable(adapter) => adapter
+                .parse(artifact)
+                .map(|()| AdapterProcess::Unavailable),
+            #[cfg(feature = "react-native-execution")]
+            Self::ReactNative(_) => crate::ReactNativeProcess::parse(artifact)
+                .map(|process| AdapterProcess::ReactNative(Box::new(process))),
             #[cfg(feature = "native-execution")]
-            Self::Native(d) => crate::native_execution::NativeProcess::parse(&d.id, artifact)
-                .map(|p| AdapterProcess::Native(Box::new(p))),
+            Self::Native(descriptor) => {
+                crate::native_execution::NativeProcess::parse(&descriptor.id, artifact)
+                    .map(|process| AdapterProcess::Native(Box::new(process)))
+            }
             #[cfg(feature = "wasm-execution")]
             Self::Wasm(_) => crate::wasm_execution::WasmProcess::parse(artifact)
-                .map(|p| AdapterProcess::Wasm(Box::new(p))),
+                .map(|process| AdapterProcess::Wasm(Box::new(process))),
         }
     }
+
     fn event(&self, process: &mut Self::Process, event: EngineEvent<'_>) -> RdResult<()> {
-        let _ = &process;
+        let _ = process;
         match self {
-            Self::Unavailable(a) => a.event(&mut (), event),
+            Self::Unavailable(adapter) => adapter.event(&mut (), event),
+            #[cfg(feature = "react-native-execution")]
+            Self::ReactNative(descriptor) => match process {
+                AdapterProcess::ReactNative(process) if process.engine_id() == descriptor.id => {
+                    process.event(event)
+                }
+                _ => Err(invalid_process(descriptor)),
+            },
             #[cfg(feature = "native-execution")]
-            Self::Native(d) => match process {
-                AdapterProcess::Native(p) if p.engine_id() == d.id => p.event(event),
-                _ => Err(
-                    RdError::new("INVALID_PROCESS", "process/engine mismatch", &d.modules[0])
-                        .with_suggestion(
-                            "pass the process returned by parse on this same engine adapter",
-                        ),
-                ),
+            Self::Native(descriptor) => match process {
+                AdapterProcess::Native(process) if process.engine_id() == descriptor.id => {
+                    process.event(event)
+                }
+                _ => Err(invalid_process(descriptor)),
             },
             #[cfg(feature = "wasm-execution")]
-            Self::Wasm(d) => match process {
-                AdapterProcess::Wasm(p) => p.event(event),
-                _ => Err(
-                    RdError::new("INVALID_PROCESS", "process/engine mismatch", &d.modules[0])
-                        .with_suggestion(
-                            "pass the process returned by parse on this same engine adapter",
-                        ),
-                ),
+            Self::Wasm(descriptor) => match process {
+                AdapterProcess::Wasm(process) => process.event(event),
+                _ => Err(invalid_process(descriptor)),
             },
         }
     }
+
     fn syscall(&self, process: &mut Self::Process, call: EngineSyscall<'_>) -> RdResult<()> {
-        let _ = &process;
+        let _ = process;
         match self {
-            Self::Unavailable(a) => a.syscall(&mut (), call),
+            Self::Unavailable(adapter) => adapter.syscall(&mut (), call),
+            #[cfg(feature = "react-native-execution")]
+            Self::ReactNative(descriptor) => match process {
+                AdapterProcess::ReactNative(process) if process.engine_id() == descriptor.id => {
+                    process.syscall(call)
+                }
+                _ => Err(invalid_process(descriptor)),
+            },
             #[cfg(feature = "native-execution")]
-            Self::Native(d) => match process {
-                AdapterProcess::Native(p) if p.engine_id() == d.id => p.syscall(call),
-                _ => Err(
-                    RdError::new("INVALID_PROCESS", "process/engine mismatch", &d.modules[0])
-                        .with_suggestion(
-                            "pass the process returned by parse on this same engine adapter",
-                        ),
-                ),
+            Self::Native(descriptor) => match process {
+                AdapterProcess::Native(process) if process.engine_id() == descriptor.id => {
+                    process.syscall(call)
+                }
+                _ => Err(invalid_process(descriptor)),
             },
             #[cfg(feature = "wasm-execution")]
-            Self::Wasm(d) => match process {
-                AdapterProcess::Wasm(p) => p.syscall(call),
-                _ => Err(
-                    RdError::new("INVALID_PROCESS", "process/engine mismatch", &d.modules[0])
-                        .with_suggestion(
-                            "pass the process returned by parse on this same engine adapter",
-                        ),
-                ),
+            Self::Wasm(descriptor) => match process {
+                AdapterProcess::Wasm(process) => process.syscall(call),
+                _ => Err(invalid_process(descriptor)),
             },
         }
     }
+}
+
+#[cfg(any(
+    feature = "native-execution",
+    feature = "wasm-execution",
+    feature = "react-native-execution"
+))]
+fn invalid_process(descriptor: &EngineDescriptor) -> RdError {
+    RdError::new(
+        "INVALID_PROCESS",
+        "process/engine mismatch",
+        &descriptor.modules[0],
+    )
+    .with_suggestion("pass the process returned by parse on this same engine adapter")
 }

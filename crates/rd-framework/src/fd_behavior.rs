@@ -1,6 +1,6 @@
-//! fd-behavior — comutadores de comportamento por targetSdk 26→36 (PRF-07).
+//! fd-behavior — comutadores de comportamento por targetSdk 26→37 (PRF-07).
 //!
-//! O mesmo APK com target 26 vs 36 tem comportamentos distintos (Lei 9).
+//! O mesmo APK com target 26 vs 37 tem comportamentos distintos (Lei 9).
 //! Fonte: `data/behavior-switches.toml`.
 
 use rd_apk::{RdError, RdResult};
@@ -99,7 +99,7 @@ mod tests {
         assert!(t.switch.len() >= 15, "{} switches", t.switch.len());
         for s in &t.switch {
             assert!(
-                (26..=36).contains(&s.api),
+                (26..=37).contains(&s.api),
                 "{}: api {} fora do piso/teto",
                 s.id,
                 s.api
@@ -108,12 +108,30 @@ mod tests {
     }
 
     #[test]
-    fn target_26_gets_fewer_switches_than_36() {
+    fn target_26_gets_fewer_switches_than_37() {
         let t = SwitchTable::embedded().unwrap();
         let low = t.active_for(26).len();
-        let high = t.active_for(36).len();
-        assert!(low < high, "26→{} vs 36→{}", low, high);
-        // e os de 29+ não ativam em 26
+        let target36 = t.active_for(36).len();
+        let high = t.active_for(37).len();
+        assert!(low < target36 && target36 < high, "26→{}, 36→{}, 37→{}", low, target36, high);
+        assert!(t.active_for(36).iter().all(|s| s.api < 37));
         assert!(t.active_for(26).iter().all(|s| s.api <= 26));
+    }
+
+    #[test]
+    fn android_17_switches_activate_only_for_target_37() {
+        let t = SwitchTable::embedded().unwrap();
+        let target36: Vec<_> = t.active_for(36).iter().map(|s| s.id.as_str()).collect();
+        let target37: Vec<_> = t.active_for(37).iter().map(|s| s.id.as_str()).collect();
+        for id in [
+            "remoteviews-bitmap-memory-limit",
+            "static-final-fields-unmodifiable",
+            "local-network-runtime-permission",
+            "background-audio-foreground-service",
+            "bluetooth-rfcomm-eof",
+        ] {
+            assert!(!target36.contains(&id), "{id} activated below API 37");
+            assert!(target37.contains(&id), "{id} missing for API 37");
+        }
     }
 }

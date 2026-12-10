@@ -6,7 +6,7 @@ abstract: >-
   VM, KVM or a guest kernel. Parses APK/AXML/ARSC/DEX, runs Dalvik bytecode in a
   Rust VM, implements android.* APIs natively, renders headless, and exposes an
   MCP control plane built for AI agents. Calibrated against a Moto E5 floor
-  (API 26→36).
+  (Android API surface 26–36, targetSdk behavior through 37).
 type: software
 license:
   - MIT

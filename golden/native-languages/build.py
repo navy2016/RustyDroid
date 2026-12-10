@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Build three real, debug-signed Android APKs with C/C++/Rust native cores.
+"""Build signed C/C++/Rust ABI matrices and an ARM64 source-JS demo APK.
 SDK/NDK/D8 inputs are SHA-256 pinned. Generated keys/binaries stay outside Git.
 """
 from pathlib import Path
@@ -41,7 +41,18 @@ for ident,label,tag in [('c','C',1),('cpp','C++',2),('rust','Rust',3)]:
  w=WORK/ident
  if w.exists():shutil.rmtree(w)
  for n in ('src/org/rustydroid/nativeworkbench','generated','classes','dex','lib'): (w/n).mkdir(parents=True,exist_ok=True)
- for src in (SRC/'java').glob('*.java'):(w/'src/org/rustydroid/nativeworkbench'/src.name).write_text(src.read_text().replace('@LANG@',label))
+ for src in (SRC/'java').glob('*.java'):
+  if src.name=='ReactNativeBridge.java':continue
+  text=src.read_text().replace('@LANG@',label).replace('import io.rustydroid.reactnative.ReactNativeBridge;\n','')
+  text=text.replace('''        int boot;
+        if("React Native".equals(LANGUAGE)) {
+            int js=ReactNativeBridge.evaluate("index.android.bundle");
+            boot=digest(js,0);
+        } else {
+            boot=digest(7,5);
+        }''','''        int boot=digest(7,5);''')
+  text=text.replace('        if("React Native".equals(LANGUAGE))System.out.println("Native result="+boot);\n','')
+  (w/'src/org/rustydroid/nativeworkbench'/src.name).write_text(text)
  (w/'AndroidManifest.xml').write_text((SRC/'AndroidManifest.xml').read_text().replace('@ID@',ident).replace('@LANG@',label))
  run('aapt','package','-f','-M',w/'AndroidManifest.xml','-S',SRC/'res','-I',android,'-F',w/'base.apk','-J',w/'generated','--custom-package','org.rustydroid.nativeworkbench')
  java=list((w/'src').rglob('*.java'))+list((w/'generated').rglob('*.java'))
@@ -84,5 +95,38 @@ for ident,label,tag in [('c','C',1),('cpp','C++',2),('rust','Rust',3)]:
  if arm64_libs != ['lib/arm64-v8a/librdcalc.so']:
   raise RuntimeError(f'{arm64_apk.name} must contain only its arm64-v8a library: {arm64_libs}')
  manifest['apks'].append({'language':label,'id':ident,'engine':{'c':'c-ndk','cpp':'cpp-ndk','rust':'rust-ndk'}[ident],'tag':tag,'package':f'org.rustydroid.demo.{ident}','apk':arm64_apk.name,'sha256':sha(arm64_apk),'supported_abis':['arm64-v8a'],'libraries':{'arm64-v8a':libs['arm64-v8a']},'signing':'debug-only generated certificate; never use for production'})
+
+# Project-owned source-bundle bridge demo: Boa result crosses DEX into ARM64 JNI.
+ident='react-native';label='React Native';tag=1;w=WORK/ident
+if w.exists():shutil.rmtree(w)
+for n in ('src/io/rustydroid/reactnative','src/org/rustydroid/nativeworkbench','generated','classes','dex','lib/arm64-v8a'):(w/n).mkdir(parents=True,exist_ok=True)
+for src in (SRC/'java').glob('*.java'):
+ if src.name=='ReactNativeBridge.java':
+  (w/'src/io/rustydroid/reactnative'/src.name).write_text(src.read_text())
+ else:
+  (w/'src/org/rustydroid/nativeworkbench'/src.name).write_text(src.read_text().replace('@LANG@',label))
+(w/'AndroidManifest.xml').write_text((SRC/'AndroidManifest.xml').read_text().replace('@ID@','reactnative').replace('@LANG@',label))
+run('aapt','package','-f','-M',w/'AndroidManifest.xml','-S',SRC/'res','-I',android,'-F',w/'base.apk','-J',w/'generated','--custom-package','org.rustydroid.nativeworkbench')
+java=list((w/'src').rglob('*.java'))+list((w/'generated').rglob('*.java'))
+run('javac','--release','8','-cp',android,'-d',w/'classes',*java)
+run('java','-cp',CACHE/'r8.jar','com.android.tools.r8.D8','--lib',android,'--min-api','26','--output',w/'dex',*list((w/'classes').rglob('*.class')))
+triple=abis['arm64-v8a'][0];compiler=ndk/'bin'/(triple+'-clang');lib=w/'lib/arm64-v8a/librdcalc.so'
+run(compiler,'-shared','-fPIC','-O2','-Wl,--build-id=none','-Wl,-soname,librdcalc.so','-std=c11',SRC/'native/c/calc.c','-o',lib)
+lib_e_machine=int.from_bytes(lib.read_bytes()[18:20],'little')
+if lib_e_machine != 183:raise RuntimeError(f'{lib} is not an AArch64 ELF (e_machine={lib_e_machine})')
+unsigned=w/'unsigned.apk';shutil.copy2(w/'base.apk',unsigned)
+with zipfile.ZipFile(unsigned,'a',compression=zipfile.ZIP_DEFLATED) as z:
+ z.write(w/'dex/classes.dex','classes.dex')
+ z.write(lib,'lib/arm64-v8a/librdcalc.so')
+ z.write(Path(__file__).resolve().parents[2]/'tools/rn-js-spike/fixtures/index.android.bundle','assets/index.android.bundle')
+run('zipalign','-f','4',unsigned,w/'aligned.apk')
+react_native_apk=OUT/'react-native-arm64.apk'
+run('apksigner','sign','--ks',key,'--ks-pass','pass:android','--key-pass','pass:android','--out',react_native_apk,w/'aligned.apk')
+run('apksigner','verify','--verbose',react_native_apk)
+with zipfile.ZipFile(react_native_apk) as z:
+ rn_libs=sorted(n for n in z.namelist() if n.startswith('lib/'))
+ if rn_libs != ['lib/arm64-v8a/librdcalc.so'] or z.read('assets/index.android.bundle') != (Path(__file__).resolve().parents[2]/'tools/rn-js-spike/fixtures/index.android.bundle').read_bytes():
+  raise RuntimeError('React Native fixture APK contents do not match the source bundle and single ARM64 library')
+manifest['apks'].append({'language':label,'id':ident,'engine':'react-native','tag':tag,'package':'org.rustydroid.demo.reactnative','apk':react_native_apk.name,'sha256':sha(react_native_apk),'bundle_sha256':sha(Path(__file__).resolve().parents[2]/'tools/rn-js-spike/fixtures/index.android.bundle'),'supported_abis':['arm64-v8a'],'libraries':{'arm64-v8a':{'sha256':sha(lib),'bytes':lib.stat().st_size,'elf_machine':lib_e_machine}},'signing':'debug-only generated certificate; never use for production','limitations':'project-owned source bundle bridge demo; not the React Native framework or Hermes'})
 (OUT/'provenance.json').write_text(json.dumps(manifest,indent=2)+'\n')
-print('Six signed APK variants and compiler/source/library provenance:',OUT)
+print(f'{len(manifest["apks"])} signed APK variants and compiler/source/library provenance:',OUT)

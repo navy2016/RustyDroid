@@ -4,7 +4,7 @@
 //! - `rd inspect <apk>`      — componentes/permissões/features/assinatura (DoD do M0)
 //! - `rd perm list|info|audit` — motor de permissões consultável via CLI
 //! - `rd device list|show`   — perfis de device (piso: moto-e5)
-//! - `rd behavior`           — comutadores por targetSdk 26→36
+//! - `rd behavior`           — comutadores por targetSdk 26→37
 //! - `rd dex summary|disasm` — parser DEX 100% + disassembler smali (DoD do M1)
 //! - `rd vm exec`            — interpretador Dalvik mínimo (DoD do M2: métodos puros)
 //! - `rd engine list|detect|check` — registro/detecção do Apêndice G (não execução)
@@ -91,7 +91,7 @@ enum Cmd {
         #[command(subcommand)]
         sub: DeviceSub,
     },
-    /// Behavior changes por targetSdk 26→36 (PRF-07)
+    /// Behavior changes por targetSdk 26→37 (PRF-07)
     Behavior {
         /// targetSdk do app (default: 36 — teto)
         #[arg(long)]
@@ -430,6 +430,17 @@ enum DeviceSub {
 }
 
 fn main() {
+    #[cfg(feature = "react-native-engine")]
+    if std::env::args_os().nth(1).as_deref() == Some(std::ffi::OsStr::new("__react-native-worker")) {
+        let code = match rd_engine_react_native::worker_main() {
+            Ok(()) => 0,
+            Err(error) => {
+                eprintln!("{error}");
+                1
+            }
+        };
+        std::process::exit(code);
+    }
     // Toda a CLI roda numa thread de 32 MiB (mesma razão de `APP_RUNTIME_STACK_BYTES`):
     // `shot`, `tap`, `dump` e o servidor MCP também executam a pilha do Compose.
     // Na thread principal de 8 MiB o orçamento de pilha nativa corta a recursão em

@@ -8,6 +8,8 @@ mod contract;
 mod detect;
 #[cfg(feature = "native-execution")]
 mod native_execution;
+#[cfg(feature = "react-native-execution")]
+mod react_native_execution;
 mod report;
 #[cfg(feature = "wasm-execution")]
 mod wasm_execution;
@@ -16,6 +18,8 @@ pub use contract::{
     Adapter, AdapterProcess, Artifact, EngineAdapter, EngineEvent, EngineSyscall,
     UnavailableAdapter,
 };
+#[cfg(feature = "react-native-execution")]
+pub use react_native_execution::ReactNativeProcess;
 #[cfg(feature = "native-execution")]
 pub use native_execution::NativeProcess;
 #[cfg(feature = "wasm-execution")]
@@ -26,15 +30,26 @@ pub fn native_execution_available(id: &str) -> bool {
 }
 
 /// M11 S1c: `wasm` (#28) executes an APK through the VM + `WasmBridge` only when
-/// `wasm-execution` is enabled. Other IDs never gain an adapter here.
+/// `wasm-execution` is enabled.
 pub fn wasm_execution_available(id: &str) -> bool {
     cfg!(feature = "wasm-execution") && id == "wasm"
 }
 
-/// Any registry adapter that really executes (native or wasm). Detection-only IDs
-/// stay `NOT_IMPLEMENTED`.
+/// M11 S2 bounded source-JS/ARM64 demo route. It does not implement the RN framework.
+#[cfg(feature = "react-native-execution")]
+pub fn react_native_execution_available(id: &str) -> bool {
+    id == "react-native"
+}
+#[cfg(not(feature = "react-native-execution"))]
+pub fn react_native_execution_available(_id: &str) -> bool {
+    false
+}
+
+/// Detection-only IDs stay `NOT_IMPLEMENTED`.
 pub fn execution_available(id: &str) -> bool {
-    native_execution_available(id) || wasm_execution_available(id)
+    native_execution_available(id)
+        || wasm_execution_available(id)
+        || react_native_execution_available(id)
 }
 
 pub use detect::{
@@ -99,6 +114,7 @@ pub enum RuntimeStatus {
     PartialNative,
     /// M11 S1c: WebAssembly hospedado pelo RustyDroid via `WasmBridge` (ADR 013).
     PartialWasm,
+    PartialReactNative,
     NotImplemented,
 }
 
@@ -111,6 +127,9 @@ impl RuntimeStatus {
             }
             Self::PartialWasm => {
                 "WASM hospedado pelo RustyDroid via bridge documentada (WasmBridge, i32 MVP); adaptador depende da feature wasm-execution"
+            }
+            Self::PartialReactNative => {
+                "RN hospedado pelo RustyDroid via bridge documentada; demo source-JS/ARM64, sem framework RN ou Hermes; adapter depende de react-native-execution"
             }
             Self::NotImplemented => "NOT_IMPLEMENTED",
         }
@@ -295,13 +314,14 @@ impl Registry {
                     return Err(invalid("empty engine metadata"));
                 }
             }
-            // Runtime status describes the existing VM only, never a new engine.
+            // Runtime status records bounded support, not complete framework compatibility.
             let expected = match e.id.as_str() {
                 "java" | "kotlin" | "jvm-dynamic" | "generated-java" => RuntimeStatus::PartialDex,
                 "c-ndk" | "cpp-ndk" | "rust-ndk" | "objective-c-ndk" | "zig-llvm" => {
                     RuntimeStatus::PartialNative
                 }
                 "wasm" => RuntimeStatus::PartialWasm,
+                "react-native" => RuntimeStatus::PartialReactNative,
                 _ => RuntimeStatus::NotImplemented,
             };
             if e.runtime_status != expected {

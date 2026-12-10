@@ -376,6 +376,7 @@ const CRATE_STATUS: &[(&str, &str, &str)] = &[
     ),
     ("rd-engine-registry", "Apêndice G", "registro/detecção dos 28 itens; features/contratos; NÃO executa engines"),
     ("rd-engine-wasm", "M11 S1", "interpretador WASM MVP i32/i64 (ADR 013): parser + validador + interpretador com fuel e limites; bridge WasmBridge atrás da feature wasm-engine (golden de VM); golden de APK em golden/engines/wasm/ (rd test) + adaptador `wasm` do registro atrás da feature wasm-execution (M11 S1c, `rd engine run wasm`, AVAILABLE_BOUNDED)"),
+    ("rd-engine-react-native", "M11 S2", "Boa source-JS em worker Linux com limites de recurso; aceita somente bundle byte-idêntico do demo e bridge DEX/JNI ARM64; não implementa o framework RN ou Hermes"),
 ];
 
 fn compat_report(root: &Path, out: &Path) -> Result<()> {
@@ -522,7 +523,7 @@ fn compat_report(root: &Path, out: &Path) -> Result<()> {
         "- devices.toml: **{device_count}** perfis (piso: `moto-e5`)\n"
     ));
     md.push_str(&format!(
-        "- behavior-switches.toml: **{switch_count}** comutadores targetSdk 26→36 (PRF-07)\n"
+        "- behavior-switches.toml: **{switch_count}** comutadores targetSdk 26→37 (PRF-07)\n"
     ));
     md.push_str(&format!(
         "- api-coverage.toml: **{}** superfícies android.* em {} domínios (Apêndice C)\n",

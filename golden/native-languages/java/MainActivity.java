@@ -1,4 +1,5 @@
 package org.rustydroid.nativeworkbench;
+import io.rustydroid.reactnative.ReactNativeBridge;
 import android.app.*;
 import android.content.*;
 import android.content.pm.*;
@@ -23,16 +24,24 @@ public final class MainActivity extends Activity implements View.OnClickListener
         super.onCreate(state);preferences=getSharedPreferences("proof",0);
         LinearLayout root=new LinearLayout(this);root.setOrientation(1);root.setPadding(24,24,24,24);root.setBackgroundColor(Color.WHITE);
         TextView heading=new TextView(this);heading.setText(LANGUAGE+" native workbench");heading.setTextSize(24);heading.setTextColor(Color.BLACK);root.addView(heading);
+        int boot;
+        if("React Native".equals(LANGUAGE)) {
+            int js=ReactNativeBridge.evaluate("index.android.bundle");
+            boot=digest(js,0);
+        } else {
+            boot=digest(7,5);
+        }
         left=new EditText(this);left.setId(R.id.left);left.setInputType(2);left.setText("7");root.addView(left,new LinearLayout.LayoutParams(-1,-2));
         right=new EditText(this);right.setId(R.id.right);right.setInputType(2);right.setText("5");root.addView(right,new LinearLayout.LayoutParams(-1,-2));
         compute=button("Compute "+LANGUAGE,R.id.compute,root);
         result=new TextView(this);result.setId(R.id.result);result.setTextColor(Color.BLACK);result.setTextSize(20);
-        int boot=digest(7,5);result.setText("Result: "+preferences.getInt("last",boot));root.addView(result);
+        result.setText("Result: "+preferences.getInt("last",boot));root.addView(result);
         notifyButton=button("Notify "+LANGUAGE,R.id.notify,root);
         shortcut=button("Pin shortcut "+LANGUAGE,R.id.shortcut,root);
         details=button("Open details "+LANGUAGE,R.id.details,root);
         finishButton=button("Finish "+LANGUAGE,R.id.finish,root);
         setContentView(root);System.out.println("Native "+LANGUAGE+" flavor="+nativeFlavor()+" boot="+boot);
+        if("React Native".equals(LANGUAGE))System.out.println("Native result="+boot);
     }
     public void onClick(View v) {
         if(v==compute) {

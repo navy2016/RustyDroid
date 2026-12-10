@@ -124,6 +124,8 @@ pub(crate) mod view_layout;
 pub(crate) mod view_props;
 pub(crate) mod view_scale_gesture;
 pub(crate) mod vto;
+#[cfg(feature = "react-native-engine")]
+pub mod react_native_bridge;
 #[cfg(feature = "wasm-engine")]
 pub mod wasm_bridge;
 pub(crate) mod webkit_cookies;

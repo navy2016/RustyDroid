@@ -28,7 +28,7 @@ que revisa uma anterior entra como ADR novo que a referencia.
 | [017](017-host-thread-local-state-engine-boundary.md) | Estado host thread-local: fronteira de `Engine`, pacote e sessão | 2026-10-25 | proposto |
 | [018](018-restore-rd-sentinel-after-accidental-deletion.md) | Restaurar o RD Sentinel após exclusão acidental (`4489813`) | — | histórico |
 | [019](019-renderer-tiny-skia-pendente.md) | Renderer M4: tiny-skia + shaping (spec) vs. rasterizador próprio atual | — | Aceito |
-| [020](020-m11-s2-react-native.md) | M11 S2: React Native (LANG-05) — estratégia de execução | 2026-11-01 | proposto |
+| [020](020-m11-s2-react-native.md) | M11 S2: React Native (LANG-05) — estratégia de execução | 2026-11-01 | proposta de estratégia supersedida em parte pelo ADR 039 |
 | [021](021-apk-layering.md) | Layering: executar dois APKs ao mesmo tempo (um por cima do outro) | 2026-11-02 | proposto |
 | [022](022-xapk-bundles.md) | Suporte a XAPK (bundle de splits) | — | aceito |
 | [023](023-revisa-adr-001-multiplas-sessoes.md) | Revisão do ADR 001: múltiplas sessões por processo (etapa 1 do layering) | 2026-11-02 | aceito |
@@ -47,4 +47,4 @@ que revisa uma anterior entra como ADR novo que a referencia.
 | [036](036-excecao-fixture-dex-rxjava.md) | Exceção datada: fixture DEX reduzido do RxJava 3 | 2026-11-05 | proposta. Não há gate ativo: o RD Sentinel foi retirado |
 | [037](037-stubs-android-dirigidos-por-tabela.md) | Stubs Android dirigidos por tabela, sem relocação e com erro delgado | 2026-11-10 | implementado |
 | [038](038-gate-de-benchmark-invariante-ao-runner.md) | Gate de benchmark por contagem de instruções (não por tempo de parede) | 2026-11-10 | implementado |
-| [039](039-m11-s2-boa-spike.md) | M11 S2: Boa spike isolado para bundle JavaScript de React Native | 2026-12-09 | spike aprovado e implementado; execução de APKs reais co… |
+| [039](039-m11-s2-boa-spike.md) | M11 S2: Boa spike isolado para bundle JavaScript de React Native | 2026-12-09 | spike aprovado e validado; opt-in demo runtime integrado… |

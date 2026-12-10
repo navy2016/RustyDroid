@@ -5,7 +5,7 @@
 > Objetivo: **cobertura total do ecossistema Android** — todas as permissões, todas as APIs,
 > todos os componentes e todas as linguagens — com compatibilidade medida, não prometida.
 >
-> **Piso de API:** `minSdkVersion 9` (Android 2.3 Gingerbread; APIs 9–25 em modo best-effort, tier T0 — ADR 016) · `targetSdkVersion` = última estável no build (36 hoje).
+> **Piso de API:** `minSdkVersion 9` (Android 2.3 Gingerbread; APIs 9–25 em modo best-effort, tier T0 — ADR 016) · `targetSdkVersion` = última estável no build (37 — Android 17).
 > **Piso de hardware:** Motorola Moto E5 (Snapdragon 425, Adreno 308, 2 GB RAM) — **todos os budgets de performance são calibrados nele, não em emuladores modernos.**
 
 **Versão do documento:** 2.2 (piso API 9, ADR 016 + piso hardware Moto E5) · **Data:** 2026-10 · **Licença alvo:** MIT OR Apache-2.0
@@ -170,7 +170,7 @@
 - [ ] **PRF-04** Determinismo total: seed global, relógio virtual, scheduler reproduzível (replay exato)
 - [ ] **PRF-05** Multi-app: 2+ apps simultâneos com IPC entre eles (intents/providers reais entre instâncias)
 - [ ] **PRF-06** **Piso de performance Moto E5** (Apêndice A2): profile `moto-e5` com budgets de CPU/RAM/fill-rate/storage, throttling de agendador e **gate de release obrigatório**
-- [ ] **PRF-07** **Comutadores de comportamento por targetSdk** (behavior changes 26→36): matriz `data/behavior-switches.toml` — o mesmo APK com target 26 vs 36 tem comportamentos distintos validados
+- [ ] **PRF-07** **Comutadores de comportamento por targetSdk** (behavior changes 26→37): matriz `data/behavior-switches.toml` — o mesmo APK com target 26, 36 e 37 tem comportamentos distintos validados
 
 ## 0.10 DISTRIBUIÇÃO & PROJETO (GitHub)
 
@@ -223,7 +223,7 @@ Dado um APK real, o RustyDroid deve:
 - Formatos: source.android.com (dex-format, apk signature scheme, arsc)
 - APIs: developer.android.com/reference (pacote android.* — Apêndice C)
 - Permissões: tabela integral do Apêndice B (é DATA no projeto: permissions.toml)
-- Comportamento: developer.android.com/behavior-changes por targetSdk 26→36 (Apêndice A — behavior-switches.toml)
+- Comportamento: developer.android.com/behavior-changes por targetSdk 26→37 (Apêndice A — behavior-switches.toml)
 - Piso de hardware: profile `moto-e5` em data/devices.toml (Apêndice A2 — contrato de budgets)
 - Compatibilidade: docs/compat-matrix.md é o placar oficial do projeto
 
@@ -239,8 +239,9 @@ Dado um APK real, o RustyDroid deve:
 - SEM SO convidado; exceção única: interpretador ARM p/ libs .so (se LANG-02)
 - Processo: < 800 MB RAM apps médios (modo normal); binário+deps < 200 MB
 - App trivial: instalar+iniciar < 5 s; UI ≥ 20 FPS telas simples
-- **Piso de API:** executa APKs com minSdk 9–36 (9–25 best-effort, tier T0 —
-  ADR 016); APK com minSdk < 9 é parseado e inspecionado, mas a execução
+- **Piso de execução:** APKs com minSdk 9–36 são aceitos (9–25 best-effort, tier T0 —
+  ADR 016); APIs públicas têm inventário completo em 26–36, e API 37 conta
+  apenas com switches de targetSdk e permission gates parciais. APK com minSdk < 9 é parseado e inspecionado, mas a execução
   responde `BELOW_FLOOR(minSdk=xx)` estruturado
 - **Modo piso E5 (PRF-06):** processo ≤ 1024 MB ([ADR 015](docs/adr/015-moto-e5-process-rss-1gb.md); heap do app ≤ 256 MB, equiv.
   dalvik.vm.heapgrowthlimit de um device de 2 GB); telas simples ≥ 60 FPS / médias
@@ -265,7 +266,7 @@ rustydroid/
 │   ├── permissions.toml      # Apêndice B inteiro como dado versionado
 │   ├── api-coverage.toml     # prefixos android.* → domínio/status/módulo (Apêndice C)
 │   ├── devices.toml          # profiles de device (phone/tablet/foldable/tv/wear) — INCLUI piso: moto-e5 (Apêndice A2)
-│   └── behavior-switches.toml # behavior changes por targetSdk 26→36 (PRF-07)
+│   └── behavior-switches.toml # behavior changes por targetSdk 26→37 (PRF-07)
 ├── golden-apks/       # script de download de APKs OSS por feature-tier (GH-05)
 ├── docs/              # ROADMAP.md, compat-matrix.md, ADRs/, guide/ (mdBook)
 ├── xtask/             # bench, compat-report, golden-run, mcp-doc-gen
@@ -288,7 +289,7 @@ rustydroid/
 8. **Piso E5 é contrato:** todo recurso precisa caber nos budgets do profile `moto-e5`
    (Apêndice A2); estourar budget = bug bloqueante de release, não otimização futura
 9. **targetSdk comuta comportamento:** runtime aplica behavior changes por targetSdk
-   (26→36) a partir de behavior-switches.toml — nunca "comportamento único fixo"
+   (26→37) a partir de behavior-switches.toml — nunca "comportamento único fixo"
 
 ## ROADMAP POR FASES (código funcional a cada fase, nunca só teoria)
 - M0 Fundação: workspace+CI(GH-01); rd-apk inspect completo; permissions.toml +
@@ -345,7 +346,7 @@ Pergunte SOMENTE se um bloqueio físico impedir o progresso.
 ## Apêndice A — Versões Android suportadas (piso API 9 → teto 36)
 
 **Piso de compatibilidade: `minSdkVersion 9` (Android 2.3 Gingerbread — ADR 016). O piso de HARDWARE continua sendo o Motorola Moto E5 (Android 8.0/API 26 de fábrica): são contratos distintos.**
-**Teto: `targetSdkVersion` = última estável no momento do build (hoje: 36 — Android 16).**
+**Teto: `targetSdkVersion` = última estável no momento do build (hoje: 37 — Android 17).**
 
 | Tier | API levels | Android | Status no RustyDroid |
 |---|---|---|---|
@@ -357,7 +358,7 @@ Pergunte SOMENTE se um bloqueio físico impedir o progresso.
 > APKs com **minSdk < 9**: são parseados e inspecionados normalmente (M0),
 > mas a execução responde `BELOW_FLOOR(minSdk=xx)` estruturado — nunca crash.
 > Google Play exige **target API 36** a partir de 31/08/2026 — o parser normaliza
-> targetSdk 26→36 e aplica **comutadores de comportamento por targetSdk** (behavior
+> targetSdk 26→37 e aplica **comutadores de comportamento por targetSdk** (behavior
 > changes): scoped storage @29, roles @29, notifications runtime @33, exact alarms
 > @31/33/34, foreground-service types @34, edge-to-edge @35, Health Connect @34…
 > Matriz em `data/behavior-switches.toml` — consultável pelo agente (PRF-07).
@@ -536,7 +537,7 @@ A fonte executável deste apêndice é [`data/gms.toml`](data/gms.toml), validad
 | 9 | Objective-C/C (cross via NDK) | lib/<abi>/*.so | LANG-02 | ELF + JNI; runtime ObjC se necessário | Registro ✅; runtime ELF/JNI parcial (native) |
 | 10 | Zig / outras linguagens LLVM | lib/<abi>/*.so | LANG-02 | ELF + JNI | Registro ✅; runtime ELF/JNI parcial (native) |
 | 11 | Dart / Flutter | libapp.so; libflutter.so; flutter_assets | LANG-04 | Dart AOT + engine Flutter headless futuros | Registro ✅; runtime NOT_IMPLEMENTED |
-| 12 | JS/TS (React Native / Expo) | bundle JS; Hermes bytecode/JSC; libs RN | LANG-05 | Engine JS + RN/Expo bridge futuros | Registro ✅; runtime NOT_IMPLEMENTED |
+| 12 | JS/TS (React Native / Expo) | bundle JS; Hermes bytecode/JSC; libs RN | LANG-05 | Boa source-JS demo → DEX bridge → ARM64 JNI; framework RN/Expo pendente | Registro ✅; runtime source-JS bridge demo (Boa + ARM64; RN pendente) |
 | 13 | HTML/JS (Cordova / Capacitor / Ionic) | assets/www/ ou assets/public/; configs bridge | LANG-06 | WebView headless + bridges futuros | Registro ✅; runtime NOT_IMPLEMENTED |
 | 14 | HTML/JS (TWA / PWA) | Manifest/URL; pode não haver payload web local | LANG-06 | WebView/TWA futuro; rede não consultada | Registro ✅; runtime NOT_IMPLEMENTED |
 | 15 | JS/TS (NativeScript) | assets/app/; libNativeScript.so | LANG-05+LANG-02 | Engine JS + JNI + views futuros | Registro ✅; runtime NOT_IMPLEMENTED |

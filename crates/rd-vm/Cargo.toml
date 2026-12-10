@@ -25,6 +25,7 @@ aes-gcm = "0.11"
 # workspace (nível 0), logo rd-vm → rd-apk segue apontando para baixo (sem ciclo).
 rd-apk = { workspace = true }
 rd-engine-wasm = { path = "../rd-engine-wasm", optional = true }
+rd-engine-react-native = { path = "../rd-engine-react-native", optional = true }
 regex = { workspace = true }
 
 rd-ndk = { path = "../rd-ndk", optional = true }
@@ -45,6 +46,7 @@ advanced-components = ["virtual-devices"]
 virtual-devices = []
 # M11 S1b: bridge io.rustydroid.wasm.WasmBridge (ADR 013). Off by default.
 wasm-engine = ["dep:rd-engine-wasm"]
+react-native-engine = ["dep:rd-engine-react-native", "rd-engine-react-native/worker", "native"]
 native = ["dep:rd-ndk", "dep:rd-jni", "rd-ndk/native"]
 
 jit = ["dep:rd-jni", "rd-jni/jit"]

@@ -18,6 +18,7 @@ workspace = true
 
 [dependencies]
 rd-engine-registry.workspace = true
+rd-engine-react-native = { path = "../rd-engine-react-native", version = "0.9.0", optional = true }
 rd-apk = { workspace = true }
 rd-dex = { workspace = true }
 rd-vm = { workspace = true }
@@ -53,5 +54,6 @@ advanced-components = ["rd-vm/advanced-components"]
 virtual-devices = ["advanced-components", "rd-vm/virtual-devices", "rd-agent/virtual-devices"]
 native = ["rd-vm/native", "rd-agent/native"]
 native-engines = ["native", "rd-engine-registry/native-execution", "rd-agent/native-engines"]
+react-native-engine = ["native-engines", "dep:rd-engine-react-native", "rd-engine-react-native/worker", "rd-engine-registry/react-native-execution", "rd-agent/react-native-engine"]
 
 jit = ["rd-vm/jit", "rd-agent/jit"]

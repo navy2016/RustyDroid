@@ -2,12 +2,23 @@ name: M11 React Native JavaScript spike
 
 on:
   push:
-    branches: [feat/m11-rn-js-spike]
+    branches: [feat/m11-rn-js-spike, feat/m11-arm64-rn-runtime]
     paths:
       - ".github/workflows/rn-js-spike.yml"
       - "docs/adr/039-m11-s2-boa-spike.md"
       - "crates/rd-apk/**"
+      - "crates/rd-engine-react-native/**"
+      - "crates/rd-engine-registry/**"
+      - "crates/rd-vm/**"
+      - "crates/rd-agent/**"
+      - "crates/rd-cli/**"
+      - "golden/native-languages/**"
+      - "scripts/react-native-*.py"
+      - "scripts/native-languages-mcp.py"
+      - "Cargo.lock"
       - "Cargo.toml"
+      - "docs/adr/020-m11-s2-react-native.md"
+      - "scripts/native-languages-negative.py"
       - "golden/engines/wasm/wasm-demo.apk"
       - "golden/engines/react-native/**"
       - "tools/rn-js-spike/**"
@@ -16,7 +27,18 @@ on:
       - ".github/workflows/rn-js-spike.yml"
       - "docs/adr/039-m11-s2-boa-spike.md"
       - "crates/rd-apk/**"
+      - "crates/rd-engine-react-native/**"
+      - "crates/rd-engine-registry/**"
+      - "crates/rd-vm/**"
+      - "crates/rd-agent/**"
+      - "crates/rd-cli/**"
+      - "golden/native-languages/**"
+      - "scripts/react-native-*.py"
+      - "scripts/native-languages-mcp.py"
+      - "Cargo.lock"
       - "Cargo.toml"
+      - "docs/adr/020-m11-s2-react-native.md"
+      - "scripts/native-languages-negative.py"
       - "golden/engines/wasm/wasm-demo.apk"
       - "golden/engines/react-native/**"
       - "tools/rn-js-spike/**"

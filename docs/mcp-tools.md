@@ -202,7 +202,7 @@ Perfil de device corrente (piso contratual moto-e5, budgets e snapshot de perif�
 
 ### `behavior_switches`
 
-Comutadores de comportamento targetSdk 26→36 ativos para o app instalado (PRF-07).
+Comutadores de comportamento targetSdk 26→37 ativos para o app instalado (PRF-07).
 
 - Parâmetros: nenhum
 
@@ -274,7 +274,7 @@ M9: list current dynamic/pinned shortcuts or launch an enabled shortcut by id.
 
 ### `native_state`
 
-M9: native feature availability, ABI, loaded ELF libraries and guest instruction/memory accounting. Never claims a library ran merely because it was loaded.
+Native execution state: feature availability, ABI, ELF libraries, guest instruction/memory accounting, and (for the selected react-native demo) Boa instruction and host-call counters. Loading a library alone is not proof of execution.
 
 - Parâmetros: nenhum
 

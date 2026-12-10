@@ -402,11 +402,26 @@ fn ensure(vm: &mut Engine) -> std::result::Result<(), VmExit> {
     }
     if vm.native.is_none() {
         let apk = vm.resources()?;
-        // RD_NATIVE_ABI (x86_64 | arm64-v8a | armeabi-v7a) pins the ABI, e.g.
-        // to run an APK's ARM libraries; default preference is x86_64 first.
-        let wanted = std::env::var("RD_NATIVE_ABI")
+        let env_wanted = std::env::var("RD_NATIVE_ABI")
             .ok()
             .filter(|w| !w.is_empty());
+        #[cfg(feature = "react-native-engine")]
+        let wanted = if vm.react_native.enabled {
+            if env_wanted
+                .as_deref()
+                .is_some_and(|abi| abi != "arm64-v8a")
+            {
+                return Err(vmerr(RdError::new(
+                    "UNSUPPORTED_ABI",
+                    "RD_NATIVE_ABI selects a non-ARM64 guest for the ARM64-only React Native demo",
+                )));
+            }
+            Some("arm64-v8a".to_string())
+        } else {
+            env_wanted
+        };
+        #[cfg(not(feature = "react-native-engine"))]
+        let wanted = env_wanted;
         let abi = [Abi::X86_64, Abi::Arm64, Abi::Arm]
             .into_iter()
             .filter(|a| wanted.as_deref().is_none_or(|w| w == a.android_name()))

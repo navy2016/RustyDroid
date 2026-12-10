@@ -2,7 +2,7 @@ name: CI
 
 on:
   push:
-    branches: [main]
+    branches: [main, feat/m11-arm64-rn-runtime]
   pull_request:
 
 # Least privilege (issue #6): GITHUB_TOKEN is read-only for every job.
@@ -124,6 +124,10 @@ jobs:
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - uses: dtolnay/rust-toolchain@683b588c487a69d01f6c6ddf40f036ff682cc2c8 # master
+        with:
+          toolchain: stable
+          components: clippy
       - uses: taiki-e/install-action@ab49d3c64680143e184118bed66a46419fc15519 # v2
         with:
           tool: cargo-deny@0.20.2
@@ -406,8 +410,34 @@ jobs:
       - run: cargo test -p rd-vm --features jit --test jit --test jit_fuzz
       - run: cargo clippy --workspace --all-targets --features rd-cli/jit -- -D warnings
 
+  alpine-musl-arm64:
+    name: Alpine musl ARM64 runtime
+    runs-on: ubuntu-24.04-arm
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - name: Test native Alpine ARM64 worker and API 37 gates
+        run: |
+          docker run --rm -i \
+            --volume "$GITHUB_WORKSPACE:/workspace" \
+            --workdir /workspace \
+            rust:1.100.1-alpine3.21 \
+            sh -s <<'ALPINE'
+          set -eu
+          export CARGO_BUILD_JOBS=2 CARGO_INCREMENTAL=0 CARGO_PROFILE_DEV_DEBUG=0
+          test "$(apk --print-arch)" = aarch64
+          rustc -vV
+          cargo test -p rd-framework --locked
+          cargo test -p rd-engine-react-native --features worker --locked
+          cargo build -p rd-cli --no-default-features --features react-native-engine --locked
+          result="$(busybox timeout -s KILL -k 1 5 /bin/sh -c 'ulimit -v 524288 -t 3 -s 8192 -n 32 -c 0 || exit 125; exec "$@"' rustydroid-js-worker target/debug/rd __react-native-worker < tools/rn-js-spike/fixtures/index.android.bundle)"
+          printf '%s' "$result"
+          case "$result" in *'"value":5'*) ;; *) exit 1 ;; esac
+          case "$result" in *'"host_calls":1'*) ;; *) exit 1 ;; esac
+          ALPINE
+
   native-languages:
-    name: C/C++/Rust signed APKs, 3 ABIs, JIT off/on, all registered tools
+    name: C/C++/Rust signed APKs, 3 ABIs, Boa/ARM64 demo, and all registered tools
     runs-on: ubuntu-latest
     timeout-minutes: 25
     steps:
@@ -415,6 +445,7 @@ jobs:
       - uses: dtolnay/rust-toolchain@683b588c487a69d01f6c6ddf40f036ff682cc2c8 # master
         with:
           toolchain: stable
+          components: rustfmt, clippy
           targets: x86_64-linux-android,aarch64-linux-android,armv7-linux-androideabi
       - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
         with:
@@ -428,6 +459,16 @@ jobs:
         with:
           distribution: temurin
           java-version: '21'
+      - uses: taiki-e/install-action@ab49d3c64680143e184118bed66a46419fc15519 # v2
+        with:
+          tool: cargo-deny@0.20.2
+      - name: Validate optional Boa dependency and runtime crate
+        run: |
+          cargo metadata --locked --format-version 1 > "$RUNNER_TEMP/native-metadata.json"
+          python3 -c 'import json,sys; packages=json.load(open(sys.argv[1]))["packages"]; p=next(p for p in packages if p["name"]=="rd-engine-react-native"); boa=[d for d in p["dependencies"] if d["name"]=="boa_engine"]; assert len(boa)==1 and boa[0]["optional"],boa; assert any(p["name"]=="boa_engine" and p["version"]=="0.22.0" for p in packages)' "$RUNNER_TEMP/native-metadata.json"
+          cargo test -p rd-engine-react-native --features worker --locked
+          cargo clippy -p rd-engine-react-native --all-targets --features worker --locked -- -D warnings
+          cargo deny --locked check advisories bans licenses sources
       - name: Android packaging and isolated guest execution prerequisites
         run: |
           sudo apt-get update -qq

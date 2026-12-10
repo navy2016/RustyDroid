@@ -2,7 +2,7 @@
 """Auditable 52-tool end-to-end matrix for genuine C/C++/Rust Android APKs."""
 import argparse,base64,hashlib,json,os,selectors,signal,subprocess,time
 from pathlib import Path
-p=argparse.ArgumentParser();p.add_argument('--rd',type=Path,required=True);p.add_argument('--apks',type=Path,required=True);p.add_argument('--out',type=Path,required=True);p.add_argument('--abi',default='x86_64');p.add_argument('--auto-abi',action='store_true');p.add_argument('--only',choices=['c','cpp','rust']);p.add_argument('--smoke',action='store_true');p.add_argument('--jit',choices=['on','off'],default='off');a=p.parse_args();a.rd=a.rd.resolve();a.apks=a.apks.resolve();a.out=a.out.resolve();a.out.mkdir(parents=True,exist_ok=True)
+p=argparse.ArgumentParser();p.add_argument('--rd',type=Path,required=True);p.add_argument('--apks',type=Path,required=True);p.add_argument('--out',type=Path,required=True);p.add_argument('--abi',default='x86_64');p.add_argument('--auto-abi',action='store_true');p.add_argument('--only',choices=['c','cpp','rust','react-native']);p.add_argument('--smoke',action='store_true');p.add_argument('--react-native-demo',action='store_true');p.add_argument('--jit',choices=['on','off'],default='off');a=p.parse_args();a.rd=a.rd.resolve();a.apks=a.apks.resolve();a.out=a.out.resolve();a.out.mkdir(parents=True,exist_ok=True);a.react_native_demo=a.react_native_demo or a.only=='react-native'
 def digest(tag,left,right):
  h=2166136261^tag
  for n in (left,right):
@@ -13,6 +13,7 @@ class Session:
   self.folder=folder;folder.mkdir(parents=True,exist_ok=True);self.seq=0;self.pending=b'';self.coverage={};self.calls=0;self.schemas={}
   env=dict(os.environ,RD_NATIVE_ABI=a.abi,RD_NATIVE_PYTHON=os.environ.get('RD_NATIVE_PYTHON','python'),RD_GC='on',RD_JIT=a.jit,RD_MCP_SANDBOX=os.pathsep.join([str(a.apks),str(folder)]))
   if a.auto_abi:env.pop('RD_NATIVE_ABI',None)
+  env.pop('RD_JS_WORKER',None)
   self.proc=subprocess.Popen([str(a.rd),'mcp'],stdin=subprocess.PIPE,stdout=subprocess.PIPE,stderr=(folder/'stderr.log').open('wb'),bufsize=0,env=env,start_new_session=True)
   self.sel=selectors.DefaultSelector();self.sel.register(self.proc.stdout,selectors.EVENT_READ);self.log=(folder/'transcript.jsonl').open('w')
  def rpc(self,method,params=None):
@@ -60,30 +61,39 @@ class Session:
  def image(self,name,args,path):
   _,res,_=self.call(name,args);image=next(c for c in res['content'] if c['type']=='image');data=base64.b64decode(image['data']);assert data.startswith(b'\x89PNG\r\n\x1a\n');path.write_bytes(data)
 all_results=[]
-for ident,label,tag in [('c','C',1),('cpp','C++',2),('rust','Rust',3)]:
+for ident,label,tag in ([('react-native','React Native',1)] if a.react_native_demo else [('c','C',1),('cpp','C++',2),('rust','Rust',3)]):
  if a.only and a.only!=ident:continue
- folder=a.out/(ident+'-'+a.abi);s=Session(folder);apk_name=f'native-{ident}-arm64.apk' if a.auto_abi else f'native-{ident}.apk';summary={'language':label,'id':ident,'abi':a.abi,'auto_abi':a.auto_abi,'jit_requested':a.jit,'success':False,'apk_sha256':hashlib.sha256((a.apks/apk_name).read_bytes()).hexdigest()};start=time.monotonic();pkg='org.rustydroid.demo.'+ident;cls='Lorg/rustydroid/nativeworkbench/MainActivity;'
+ folder=a.out/(ident+'-'+a.abi);s=Session(folder);apk_name='react-native-arm64.apk' if a.react_native_demo else (f'native-{ident}-arm64.apk' if a.auto_abi else f'native-{ident}.apk');summary={'language':label,'id':ident,'abi':a.abi,'auto_abi':a.auto_abi,'jit_requested':a.jit,'success':False,'apk_sha256':hashlib.sha256((a.apks/apk_name).read_bytes()).hexdigest()};start=time.monotonic();pkg='org.rustydroid.demo.reactnative' if a.react_native_demo else 'org.rustydroid.demo.'+ident;cls='Lorg/rustydroid/nativeworkbench/MainActivity;'
  try:
   init=s.rpc('initialize',{'protocolVersion':'2024-11-05','capabilities':{},'clientInfo':{'name':'native-language-gate','version':'1'}});assert 'result' in init
   s.notify('notifications/initialized')
   tools=s.rpc('tools/list')['result']['tools'];s.schemas={t['name']:t['inputSchema'] for t in tools};names={t['name'] for t in tools};assert len(names)==52
   s.call('install',{'apk':str(a.apks/apk_name)})
-  info,_,_=s.call('app_info');assert info['package']==pkg
+  info,_,_=s.call('app_info');assert info['package']==pkg and info['target_sdk']==37,info
   assert info['engines']['execution_claimed'] is False
-  assert {e['id'] for e in info['engines']['engines'] if e['registry_adapter_status']=='AVAILABLE_BOUNDED'}=={'c-ndk','cpp-ndk','rust-ndk'}
+  adapters={e['id'] for e in info['engines']['engines'] if e['registry_adapter_status']=='AVAILABLE_BOUNDED'}
+  if a.react_native_demo:
+   assert 'react-native' in adapters
+  else:
+   assert adapters=={'c-ndk','cpp-ndk','rust-ndk'}
   health,_,_=s.call('runtime_health');assert health['running'] is False
   s.call('permissions_grant',{'permission':'android.permission.POST_NOTIFICATIONS'})
-  s.call('launch',{'engine':{'c':'c-ndk','cpp':'cpp-ndk','rust':'rust-ndk'}[ident]})
+  s.call('launch',{'engine':'react-native' if a.react_native_demo else {'c':'c-ndk','cpp':'cpp-ndk','rust':'rust-ndk'}[ident]})
   # ADR 023 etapa 1: as tools de sessão têm cobertura positiva em toda execução.
   opened,_,_=s.call('session_open');sid=opened['engine_id']
   listed,_,_=s.call('session_list');assert listed['sessions'][0]['default'] and sid in {x['engine_id'] for x in listed['sessions']},listed
   s.call('session_close',{'engine_id':sid});s.call('session_close',{'engine_id':sid},error='SESSION_NOT_FOUND')
   if a.jit=='on':
    health,_,_=s.call('runtime_health');assert 'jit' in health,'JIT-on replay requires a JIT-enabled binary'
-  native,_,_=s.call('native_state');assert native['selected_engine']=={'c':'c-ndk','cpp':'cpp-ndk','rust':'rust-ndk'}[ident] and native['enabled'] and native['instructions']>0 and not native['missing_imports'],native
-  assert native['abi']=={'x86_64':'X86_64','arm64-v8a':'Arm64','armeabi-v7a':'Arm'}[a.abi],native
+  native,_,_=s.call('native_state')
+  if a.react_native_demo:
+   js=native['react_native'];assert native['selected_engine']=='react-native' and native['abi']=='Arm64' and native['instructions']>0 and not native['missing_imports'],native
+   assert js['js_instructions_used']>0 and js['host_calls']==1 and js['last']['value']==5,js
+  else:
+   assert native['selected_engine']=={'c':'c-ndk','cpp':'cpp-ndk','rust':'rust-ndk'}[ident] and native['enabled'] and native['instructions']>0 and not native['missing_imports'],native
+   assert native['abi']=={'x86_64':'X86_64','arm64-v8a':'Arm64','armeabi-v7a':'Arm'}[a.abi],native
   initial_instructions=native['instructions'];summary['native_initial']=native
-  if not a.smoke:
+  if not a.smoke and not a.react_native_demo:
    views,_,_=s.call('find_views',{'resource_id':pkg+':id/compute','enabled':True});assert views['total']==1 and not views['truncated'],views
    selected,_,_=s.call('tap_view',{'resource_id':pkg+':id/compute','expected_token':views['tree_token']});assert selected['listener_acionado'],selected
    waited,_,_=s.call('wait_for_view',{'resource_id':pkg+':id/result','timeout_ms':0});assert waited['condition_met'] and waited['waited_ms']==0,waited
@@ -91,13 +101,29 @@ for ident,label,tag in [('c','C',1),('cpp','C++',2),('rust','Rust',3)]:
    failure,_,_=s.call('last_error');assert failure['error']['tool']=='tap_view' and failure['error']['code']=='STALE_VIEW',failure
    info,_,_=s.call('session_info');assert info['tool_count']==52 and info['running_package']==pkg and info['running'],info
    tail,_,_=s.call('logs_tail',{'max_bytes':31});assert len(base64.b64decode(tail['data_b64']))==tail['bytes']<=31,tail
-  s.call('assert_text',{'resource_id':pkg+':id/result','expected':'Result: '+str(digest(tag,7,5))})
+  s.call('assert_text',{'resource_id':pkg+':id/result','expected':'Result: '+str(digest(1,5,0) if a.react_native_demo else digest(tag,7,5))})
+  if a.react_native_demo:
+   assert native['react_native']['evaluations']==1 and native['react_native']['js_instructions_used'] > 0 and native['react_native']['host_calls']==1
+   s.call('assert_text',{'resource_id':pkg+':id/result','expected':'Result: '+str(digest(1,5,0))})
+   logs,_,_=s.call('logs');assert 'Native result=' in logs['logs']
+   result,_,_=s.call('invoke',{'class':cls,'method':'digest','sig':'(II)I','args':[js['last']['value'],0]});assert result['value']==digest(1,5,0),result
+   final,_,_=s.call('native_state');assert final['react_native']['evaluations']==1 and final['native']['instructions'] > native['instructions']
+   observed,_,texts=s.call('observe',{'format':'text'});assert 'React Native native workbench' in '\n'.join(texts)
+   s.call('ui_tree',{'format':'xml'})
+   s.call('assert_activity',{'activity':'org.rustydroid.nativeworkbench.MainActivity'})
+   s.call('assert_view',{'resource_id':pkg+':id/result'})
+   s.call('package_clear',{'package':pkg});s.call('package_remove',{'package':pkg})
+   remaining,_,_=s.call('package_list');assert pkg not in json.dumps(remaining)
+   summary.update(success=True,tools_registered=len(names),positive_tools=len(s.coverage),react_native_result=5,js_instructions=native['react_native']['js_instructions_used'],host_calls=native['react_native']['host_calls'],native_abi=native['abi'],native_instructions=native['instructions'],missing_imports=native['missing_imports'],mode='source bundle → Boa → DEX bridge → ARM64 JNI → UI')
+   continue
   # The result oracle is Python, independent of Java/native implementations.
   for x,y in [(42,9),(-17,3),(2147483647,-2147483648),(0,0)]:
    result,_,_=s.call('invoke',{'class':cls,'method':'digest','sig':'(II)I','args':[x,y]});assert result["value"]==digest(tag,x,y),result
   flavor,_,_=s.call('invoke',{'class':cls,'method':'nativeFlavor','sig':'()I','args':[]});assert flavor['value']==tag,flavor
   if a.smoke:
-   after,_,_=s.call('native_state');assert after['instructions']>initial_instructions;summary.update(native_final=after,success=True,mode='native APK launch and four JNI arithmetic oracles')
+   after,_,_=s.call('native_state')
+   assert after['instructions']>initial_instructions
+   summary.update(native_final=after,success=True,mode='native APK launch and four JNI arithmetic oracles')
   else:
    s.call('package_list');s.call('permissions_list');s.call('permissions_audit');s.call('device_profile');s.call('behavior_switches');s.call('compat_gaps');s.call('get_api_usage')
    observed,_,texts=s.call('observe',{'format':'text'});assert label+' native workbench' in '\n'.join(texts)
@@ -176,5 +202,6 @@ for ident,label,tag in [('c','C',1),('cpp','C++',2),('rust','Rust',3)]:
  finally:
   summary.update(calls=s.calls,coverage=s.coverage,elapsed_seconds=round(time.monotonic()-start,3));(folder/'summary.json').write_text(json.dumps(summary,indent=2)+'\n');s.close();all_results.append(summary)
  if not summary['success']:break
-(a.out/'matrix-summary.json').write_text(json.dumps({'success':all(s['success'] for s in all_results) and (len(all_results)==1 if a.only else len(all_results)==3),'abi':a.abi,'runs':all_results},indent=2)+'\n')
-raise SystemExit(0 if all(s['success'] for s in all_results) and (len(all_results)==1 if a.only else len(all_results)==3) else 1)
+expected_runs=1 if a.react_native_demo or a.only else 3
+(a.out/'matrix-summary.json').write_text(json.dumps({'success':all(s['success'] for s in all_results) and len(all_results)==expected_runs,'abi':a.abi,'runs':all_results},indent=2)+'\n')
+raise SystemExit(0 if all(s['success'] for s in all_results) and len(all_results)==expected_runs else 1)

@@ -47,7 +47,8 @@ for language,engine in [('c','c-ndk'),('cpp','cpp-ndk'),('rust','rust-ndk')]:
   env=dict(os.environ);env.pop('RD_NATIVE_ABI',None)
   if forced_abi:env['RD_NATIVE_ABI']=forced_abi
   name=f'{language}-arm64-{mode}'
-  result=subprocess.run([str(a.rd.resolve()),'engine','run',engine,str(broken.resolve()),'--json'],env=env,capture_output=True,text=True,timeout=60)
+  fixture=source if forced_abi else broken
+  result=subprocess.run([str(a.rd.resolve()),'engine','run',engine,str(fixture.resolve()),'--json'],env=env,capture_output=True,text=True,timeout=60)
   (a.out/(name+'.stdout')).write_text(result.stdout);(a.out/(name+'.stderr')).write_text(result.stderr)
   errors=[]
   try:
@@ -62,5 +63,5 @@ for language,engine in [('c','c-ndk'),('cpp','cpp-ndk'),('rust','rust-ndk')]:
   if expected:assert error['code']==expected,(name,error)
   else:assert error['code'] not in ('NOT_IMPLEMENTED','UNKNOWN_ENGINE','MISSING_ENTRY'),(name,error)
   assert any(x in (error['cause']+' '+error['code']).lower() for x in ('elf','native','abi','librdcalc')),(name,error)
-  entry={'language':language,'engine':engine,'abi':'arm64-v8a','mode':mode,'success':True,'negative_fixture_sha256':hashlib.sha256(broken.read_bytes()).hexdigest(),'source_apk_sha256':hashlib.sha256(source.read_bytes()).hexdigest(),'exit_code':result.returncode,'typed_error':error,'success_stdout_absent':True};results.append(entry);print(name,error['code'],'FAIL-CLOSED OK',flush=True)
+  entry={'language':language,'engine':engine,'abi':'arm64-v8a','mode':mode,'success':True,'negative_fixture_sha256':hashlib.sha256(fixture.read_bytes()).hexdigest(),'source_apk_sha256':hashlib.sha256(source.read_bytes()).hexdigest(),'exit_code':result.returncode,'typed_error':error,'success_stdout_absent':True};results.append(entry);print(name,error['code'],'FAIL-CLOSED OK',flush=True)
 (a.out/'summary.json').write_text(json.dumps({'success':len(results)==15,'negative_cases':results},indent=2)+'\n')

@@ -17,6 +17,7 @@ default = []
 native-execution = ["lang-03", "dep:rd-vm", "rd-vm/native", "dep:rd-dex", "dep:serde_json"]
 # M11 S1c: adapter `wasm` (#28) sobre a VM + WasmBridge (ADR 013).
 wasm-execution = ["lang-12", "dep:rd-vm", "rd-vm/wasm-engine", "dep:rd-dex", "dep:serde_json"]
+react-native-execution = ["lang-05", "native-execution", "rd-vm/react-native-engine", "dep:rd-engine-react-native", "rd-engine-react-native/worker"]
 lang-01 = []
 lang-02 = ["lang-01"]
 lang-03 = ["lang-02"]
@@ -32,6 +33,7 @@ lang-12 = ["lang-01"]
 
 [dependencies]
 rd-vm = { workspace = true, optional = true }
+rd-engine-react-native = { path = "../rd-engine-react-native", version = "0.9.0", optional = true }
 rd-dex = { workspace = true, optional = true }
 serde_json = { workspace = true, optional = true }
 rd-apk.workspace = true

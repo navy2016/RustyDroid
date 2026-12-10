@@ -1724,6 +1724,16 @@ fn resolve_or_run_host_invoke(
 
     // static: intrínsecos de plataforma primeiro
     if is_static {
+        #[cfg(feature = "react-native-engine")]
+        if let Some(value) = crate::react_native_bridge::call_static(
+            vm,
+            &mref.class,
+            &mref.name,
+            &mref.proto,
+            slots,
+        )? {
+            return Ok(InvokeTarget::Value(value));
+        }
         if let Some(v) =
             intrinsics::call_native_loader(vm, &mref.class, &mref.name, &mref.proto, slots)?
         {

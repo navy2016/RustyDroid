@@ -38,6 +38,7 @@
 | `rd-ndk` | M9 | parser ELF32/64 limitado (x86_64/AArch64/ARM) + runtime `native` em worker Unicorn isolado (ADR 004) |
 | `rd-engine-registry` | Apêndice G | registro/detecção dos 28 itens; features/contratos; NÃO executa engines |
 | `rd-engine-wasm` | M11 S1 | interpretador WASM MVP i32/i64 (ADR 013): parser + validador + interpretador com fuel e limites; bridge WasmBridge atrás da feature wasm-engine (golden de VM); golden de APK em golden/engines/wasm/ (rd test) + adaptador `wasm` do registro atrás da feature wasm-execution (M11 S1c, `rd engine run wasm`, AVAILABLE_BOUNDED) |
+| `rd-engine-react-native` | M11 S2 | Boa source-JS em worker Linux com limites de recurso; aceita somente bundle byte-idêntico do demo e bridge DEX/JNI ARM64; não implementa o framework RN ou Hermes |
 
 ## Suítes automatizadas (`rd test`, M6)
 
@@ -66,7 +67,7 @@ Executar: `rd test tests/suites/<arquivo>.json --junit <saida>.xml` (formato em 
 | 9 | Objective-C/C (cross via NDK) | lib/<abi>/*.so | LANG-02 | ELF + JNI; runtime ObjC se necessário | Registro ✅; runtime ELF/JNI parcial (native) |
 | 10 | Zig / outras linguagens LLVM | lib/<abi>/*.so | LANG-02 | ELF + JNI | Registro ✅; runtime ELF/JNI parcial (native) |
 | 11 | Dart / Flutter | libapp.so; libflutter.so; flutter_assets | LANG-04 | Dart AOT + engine Flutter headless futuros | Registro ✅; runtime NOT_IMPLEMENTED |
-| 12 | JS/TS (React Native / Expo) | bundle JS; Hermes bytecode/JSC; libs RN | LANG-05 | Engine JS + RN/Expo bridge futuros | Registro ✅; runtime NOT_IMPLEMENTED |
+| 12 | JS/TS (React Native / Expo) | bundle JS; Hermes bytecode/JSC; libs RN | LANG-05 | Boa source-JS demo → DEX bridge → ARM64 JNI; framework RN/Expo pendente | Registro ✅; runtime source-JS bridge demo (Boa + ARM64; RN pendente) |
 | 13 | HTML/JS (Cordova / Capacitor / Ionic) | assets/www/ ou assets/public/; configs bridge | LANG-06 | WebView headless + bridges futuros | Registro ✅; runtime NOT_IMPLEMENTED |
 | 14 | HTML/JS (TWA / PWA) | Manifest/URL; pode não haver payload web local | LANG-06 | WebView/TWA futuro; rede não consultada | Registro ✅; runtime NOT_IMPLEMENTED |
 | 15 | JS/TS (NativeScript) | assets/app/; libNativeScript.so | LANG-05+LANG-02 | Engine JS + JNI + views futuros | Registro ✅; runtime NOT_IMPLEMENTED |
@@ -137,7 +138,7 @@ Regras, dependências e limites em [engine-registry.md](engine-registry.md); fon
 
 - permissions.toml: **175** permissões + 13 roles (Apêndice B)
 - devices.toml: **6** perfis (piso: `moto-e5`)
-- behavior-switches.toml: **25** comutadores targetSdk 26→36 (PRF-07)
+- behavior-switches.toml: **42** comutadores targetSdk 26→37 (PRF-07)
 - api-coverage.toml: **106** superfícies android.* em 17 domínios (Apêndice C)
 - jetpack.toml: **46** bibliotecas AndroidX/3rd-party em 6 categorias (Apêndice D)
 - gms.toml: **21** serviços GMS/Firebase em 3 categorias (Apêndice E, sem GMS honesto)

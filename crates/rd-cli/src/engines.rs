@@ -130,6 +130,14 @@ pub(super) fn run(sub: &EngineSub, dd: &DataDir) -> RdResult<()> {
                 #[cfg(feature = "native-engines")]
                 {
                     let mut report = process.report()?;
+                    #[cfg(feature = "react-native-engine")]
+                    if id == "react-native" && report["execution_claimed"] != true {
+                        return Err(rd_apk::RdError::new(
+                            "EXECUTION_NOT_VERIFIED",
+                            "React Native demo did not complete the JS bridge and ARM64 guest execution",
+                            "rd-engine-react-native",
+                        ));
+                    }
                     let buf = logs.lock().unwrap_or_else(|e| e.into_inner());
                     let text = String::from_utf8_lossy(&buf).into_owned();
                     report["logs"] = serde_json::json!(text);

@@ -1,6 +1,6 @@
 # ADR 020 — M11 S2: React Native (LANG-05) — estratégia de execução
 
-- **Status:** proposto (aceito quando o dono mergear — precedente do ADR 008 e do ADR 013); nenhuma linha de execução de RN é entregue por este ADR
+- **Status:** proposta de estratégia supersedida em parte pelo ADR 039 (worker/bridge demo implementados); full React Native/Hermes continua não implementado
 - **Data:** 2026-11-01 · **Escopo:** M11 S2 (Apêndice G, LANG-05, entrada #12 `react-native`), crate futuro `rd-engine-react-native`, `data/engines.toml`, `golden/engines/react-native/`
 - **Relacionados:** ADR 003 (registro ≠ execução), ADR 004 (isolamento e evidência golden), ADR 008 (piso moto-e5, orçamentos e Leis 1/2/4), ADR 013 (ordem WASM → RN → Mono → Flutter e fatiamento S1–S4)
 - **Divergência da spec:** a PARTE 4 descreve LANG-05 como "engine JS embutida + ponte RN/Expo→views (experimental)". Este ADR só propõe como fatiar isso; não diverge do alvo.
@@ -15,9 +15,9 @@ APKs release, compilado para Hermes bytecode (HBC) ou exportado como JSC/JS puro
 
 Fatos que o registro já usa, sem executar nada:
 
-- o bundle fica em `assets/index.android.bundle`;
+- o bundle típico fica em `assets/index.android.bundle`;
 - a lib nativa típica é `libreactnativejni.so` (ou `libreactnative.so`), e Hermes aparece como `libhermes.so`;
-- `data/engines.toml` marca `react-native` como `not_implemented` e diz que Hermes sozinho não prova RN.
+- o demo RustyDroid da opção A usa o mesmo asset path e JNI C ARM64, mas não contém o reconciler/framework RN; Hermes sozinho não prova React Native.
 
 ## Opções
 
@@ -34,9 +34,10 @@ medidos no spike. **C** fica rejeitado enquanto o caminho nativo for limitado. S
 mostrar conformidade ou orçamento inaceitáveis no moto-e5, o dono decide entre B e D.
 
 **Decisão do dono (2026-12-09):** opção A. O spike e a avaliação da dependência Boa estão em
-[ADR 039](039-m11-s2-boa-spike.md). O fixture sintético e o teste Boa comprovam apenas a fronteira
-JS/host; não constituem um app React Native nem satisfazem o DoD de S2. A execução de bundles de
-APKs reais permanece bloqueada até haver worker isolado com limites do sistema operacional.
+[ADR 039](039-m11-s2-boa-spike.md). O spike sintético comprovava só a fronteira JS/host. O
+seguimento aprovado usa worker Linux `timeout` + limites de recurso via shell (Alpine-compatible) e uma APK source-JS ARM64 própria para
+validar bundle → Boa → DEX bridge → JNI ARM64 → UI. Isso demonstra somente o demo documentado: não
+contém o React reconciler, e não habilita bundles arbitrários de terceiros.
 
 ## Critério de "rodar" (proposto, espelha ADR 013 §10)
 
@@ -51,7 +52,8 @@ Um golden de RN só conta como execução se mostrar, com evidência:
 
 ## Limites que este ADR não resolve
 
-- A decisão de usar Boa 0.22.0 no spike encontra-se em [ADR 039](039-m11-s2-boa-spike.md); o runtime de S2 ainda requer decisão própria após medir e resolver isolamento de memória.
+- O worker usa `RLIMIT_AS` de 512 MiB (um limite de espaço de endereços, não um teto de RSS), CPU 3 s, wall 5 s, stack 8 MiB, 32 descritores e sem core dump, com `timeout` e `ulimit` do shell; isso não é seccomp/cgroup/namespace nem um sandbox de segurança geral.
+- O runtime aceita só o bundle source-fonte byte-idêntico do demo RustyDroid; Hermes HBC, reconciler RN, Expo, TurboModules/Fabric e bundles arbitrários permanecem fora do escopo.
 - Não há medição no moto-e5. Qualquer número de tempo ou memória do spike é de host de desenvolvimento
   até ser medido no aparelho ou em emulação calibrada (ADR 008).
 
@@ -59,4 +61,4 @@ Um golden de RN só conta como execução se mostrar, com evidência:
 
 1. ~~Dono escolhe A, B ou D.~~ A escolhida em 2026-12-09.
 2. Spike isolado de Boa e golden sintético: [ADR 039](039-m11-s2-boa-spike.md).
-3. Próxima etapa da opção A: propor worker isolado com limites de memória e watchdog do sistema operacional, depois avaliar um bundle React Native genuíno. A opção B (Hermes bytecode) continua uma decisão separada, condicionada às evidências do spike.
+3. O gate opt-in do demo source-JS/ARM64 e worker Linux com rlimits está integrado em ADR 039 e `golden/native-languages/gate.sh`; o worker e os contratos de registry já têm testes locais, mas a execução completa com APK/Unicorn/MCP e a CI ainda precisam ser verificadas. A opção B (Hermes bytecode) continua decisão separada, condicionada a evidência real.

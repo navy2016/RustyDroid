@@ -25,7 +25,16 @@ impl AgentSession {
             let selected=self.running.native_engine.clone();
             let e=self.require_engine()?;
             #[cfg(feature="native")]
-            {let mut report=e.native_report();report["selected_engine"]=serde_json::json!(selected);return Ok(ToolResult::json(&report));}
+            {
+                let mut report=e.native_report();
+                report["selected_engine"]=serde_json::json!(selected);
+                #[cfg(feature="react-native-engine")]
+                if selected.as_deref()==Some("react-native") {
+                    report["react_native"]=e.react_native_report();
+                    report["native"]=e.native_report();
+                }
+                return Ok(ToolResult::json(&report));
+            }
             #[cfg(not(feature="native"))]
             {let _=(e,selected);return Ok(ToolResult::json(&serde_json::json!({"enabled":false,"hint":"build rd-cli with --features native; install unicorn==2.1.4"})));}
         }

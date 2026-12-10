@@ -30,7 +30,7 @@ notes = "Flutter: Dart AOT e engine/render próprio pendentes."
 id = "LANG-05"
 feature = "lang-05"
 depends_on = ["LANG-02"]
-notes = "JS/RN/NativeScript: engine JS e bridges pendentes."
+notes = "React Native: demo source-JS/ARM64 próprio via Boa com bridge limitada; reconciler, Hermes e APKs arbitrários pendentes. NativeScript: engine JS/bridge pendentes."
 
 [[module]]
 id = "LANG-06"
@@ -285,10 +285,10 @@ id = "react-native"
 name = "JS/TS (React Native / Expo)"
 artifact = "bundle JS; Hermes bytecode/JSC; libs RN"
 modules = ["LANG-05"]
-strategy = "Engine JS + RN/Expo bridge futuros"
+strategy = "Boa source-JS demo → DEX bridge → ARM64 JNI; framework RN/Expo pendente"
 adapter_crate = "rd-engine-react-native"
-runtime_status = "not_implemented"
-notes = "Hermes sozinho não prova React Native; não valida bytecode."
+runtime_status = "partial_react_native"
+notes = "Somente bundle-fonte próprio byte-idêntico; worker Linux limitado; sem reconciler RN, Hermes, Expo, Fabric ou TurboModules. Hermes sozinho não prova React Native."
 
 [[engine.rule]]
 state = "signature"

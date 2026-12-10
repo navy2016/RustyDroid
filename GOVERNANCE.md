@@ -44,8 +44,10 @@ Every design and pull request is bound by the project laws in
    documented conceptually only, and `cargo deny` enforces dependency licenses.
 4. **Law 4 — Determinism:** Fixed fuel budgets, virtual clocks, deterministic
    GC, and byte-reproducible rendering/PNG outputs.
-5. **Hardware & API Floor Contract:** Android `minSdkVersion 26` through
-   `targetSdk 36`, validated against the **Motorola Moto E5** hardware floor
+5. **Hardware & API Floor Contract:** APK compatibility targets begin at
+   `minSdkVersion 26`; the public Android API inventory covers 26–36 and target
+   behavior switches extend through API 37, with API 37 runtime support partial.
+   Performance budgets are calibrated against the **Motorola Moto E5** hardware floor
    (`data/devices.toml`: 1024 MB process RSS cap (ADR 015), 256 MB app heap cap, 0.25×
    single-thread CPU factor).
 
@@ -130,7 +132,9 @@ tomadas no **RustyDroid**, refletindo a PARTE 3 (§3.3) da especificação mestr
    fontes incompatíveis, auditado via `cargo deny`.
 4. **Lei 4 — Determinismo:** Fuel fixo, relógio virtual, GC determinístico e
    rasterização PNG reprodutível byte-a-byte.
-5. **Piso de API e Hardware:** `minSdkVersion 26` → `targetSdk 36`, contrato de
+5. **Piso de API e Hardware:** APKs têm piso `minSdkVersion 26`; o inventário
+   público de APIs cobre 26–36 e os switches de comportamento por target chegam
+   à API 37, cuja execução permanece parcial. Os budgets são calibrados no
    hardware **Motorola Moto E5** (`data/devices.toml`: RSS ≤ 1024 MB, heap ≤ 256 MB).
 
 ## 3. ADRs, Gates de Merge e Versionamento

@@ -3,6 +3,8 @@
 > **GERADO** por `cargo xtask engine-report` a partir de `data/engines.toml`.
 > Escopo: **registro/detecção dos 28 itens**, não implementação de runtimes.
 
+`react-native` expõe `partial_react_native`: somente o demo source-JS/ARM64 do ADR 039, via worker limitado em Linux; não é compatibilidade com o framework React Native/Hermes nem com APKs arbitrários.
+
 DEX/ELF não identificam a linguagem de origem. `signature` é uma
 heurística de nomes/manifest, não validação binária; `candidate` é
 compatibilidade de formato; `not_detected` não exclui um framework.
@@ -18,7 +20,8 @@ cargo build -p rd-cli
 ./target/debug/rd inspect app.apk --json     # campo engines
 ```
 
-A tool MCP `app_info` expõe o mesmo relatório em `engines`; não há
+A tool MCP `app_info` expõe o mesmo relatório em `engines`; `native_state`
+também inclui contadores Boa/JNI quando o adapter demo está selecionado. Não há
 nova tool. O catálogo/relatório funciona no build mínimo, sem features
 opcionais. `--data` / `RD_DATA_DIR` explícitos exigem `engines.toml`;
 arquivo ausente, inválido ou schema desconhecido retorna erro tipado,
@@ -40,7 +43,7 @@ distribuir o binário sozinho. MCP usa o catálogo embutido.
 | 9 | Objective-C/C (cross via NDK) | lib/<abi>/*.so | LANG-02 | ELF + JNI; runtime ObjC se necessário | Registro ✅; runtime ELF/JNI parcial (native) |
 | 10 | Zig / outras linguagens LLVM | lib/<abi>/*.so | LANG-02 | ELF + JNI | Registro ✅; runtime ELF/JNI parcial (native) |
 | 11 | Dart / Flutter | libapp.so; libflutter.so; flutter_assets | LANG-04 | Dart AOT + engine Flutter headless futuros | Registro ✅; runtime NOT_IMPLEMENTED |
-| 12 | JS/TS (React Native / Expo) | bundle JS; Hermes bytecode/JSC; libs RN | LANG-05 | Engine JS + RN/Expo bridge futuros | Registro ✅; runtime NOT_IMPLEMENTED |
+| 12 | JS/TS (React Native / Expo) | bundle JS; Hermes bytecode/JSC; libs RN | LANG-05 | Boa source-JS demo → DEX bridge → ARM64 JNI; framework RN/Expo pendente | Registro ✅; runtime source-JS bridge demo (Boa + ARM64; RN pendente) |
 | 13 | HTML/JS (Cordova / Capacitor / Ionic) | assets/www/ ou assets/public/; configs bridge | LANG-06 | WebView headless + bridges futuros | Registro ✅; runtime NOT_IMPLEMENTED |
 | 14 | HTML/JS (TWA / PWA) | Manifest/URL; pode não haver payload web local | LANG-06 | WebView/TWA futuro; rede não consultada | Registro ✅; runtime NOT_IMPLEMENTED |
 | 15 | JS/TS (NativeScript) | assets/app/; libNativeScript.so | LANG-05+LANG-02 | Engine JS + JNI + views futuros | Registro ✅; runtime NOT_IMPLEMENTED |
@@ -60,7 +63,7 @@ distribuir o binário sozinho. MCP usa o catálogo embutido.
 
 ## Features e dependências
 
-Features LANG selecionam contratos. `native-engines` habilita adapters reais e limitados de C/C++/Rust, sem baixar engines automaticamente. Os contratos LANG são
+Features LANG selecionam contratos. `native-engines` habilita adapters reais e limitados de C/C++/Rust; `react-native-engine` opt-in habilita o demo Boa source-JS/ARM64 do ADR 039, sem reconciler RN ou Hermes. Engines e toolchains não são baixados automaticamente. Os contratos LANG são
 opt-in; o registro não possui features default. CLI/agente preservam
 advanced-components como default e native/jit continuam opt-in. Dependências são transitivas e propagadas
 pelo `rd-cli`/`rd-agent`; o catálogo permanece completo em qualquer build.
@@ -72,7 +75,7 @@ O MCP aceita seleção explícita `launch.engine`; consulte [C/C++/Rust](native-
 | LANG-02 | `lang-02` | LANG-01 | ELF/JNI parcial via feature native (x86_64/ARM64/ARMv7); não é NDK/Android completo nem adaptador do registro. |
 | LANG-03 | `lang-03` | LANG-02 | Rust NDK reutiliza a fronteira ELF/JNI. |
 | LANG-04 | `lang-04` | LANG-02 | Flutter: Dart AOT e engine/render próprio pendentes. |
-| LANG-05 | `lang-05` | LANG-02 | JS/RN/NativeScript: engine JS e bridges pendentes. |
+| LANG-05 | `lang-05` | LANG-02 | React Native: demo source-JS/ARM64 próprio via Boa com bridge limitada; reconciler, Hermes e APKs arbitrários pendentes. NativeScript: engine JS/bridge pendentes. |
 | LANG-06 | `lang-06` | LANG-01 | WebView/bridges Android; não baixa páginas na detecção. |
 | LANG-07 | `lang-07` | LANG-02 | Mono/IL e render de MAUI/Avalonia pendentes. |
 | LANG-08 | `lang-08` | LANG-07 | União das rotas Unity Mono e IL2CPP; não implica suporte gráfico. |
@@ -185,8 +188,8 @@ Nenhum asset/lib é descomprimido, extraído, carregado ou executado.
 ### 12 — `react-native`
 
 - **Rota existente/futura:** `rd-engine-react-native`
-- **Runtime:** NOT_IMPLEMENTED
-- **Limite:** Hermes sozinho não prova React Native; não valida bytecode.
+- **Runtime:** RN hospedado pelo RustyDroid via bridge documentada; demo source-JS/ARM64, sem framework RN ou Hermes; adapter depende de react-native-execution
+- **Limite:** Somente bundle-fonte próprio byte-idêntico; worker Linux limitado; sem reconciler RN, Hermes, Expo, Fabric ou TurboModules. Hermes sozinho não prova React Native.
 - **signature:** all=[`path:assets/index.android.bundle`]; any=[`native:libreactnativejni.so`, `native:libreactnative.so`] — Lib React Native acompanhada de bundle.
 - **candidate:** all=[`path:assets/index.android.bundle`]; any=[] — Bundle convencional isolado é apenas candidato.
 - **candidate:** all=[`native:libhermes.so`]; any=[] — Hermes pode ser usado fora de React Native.
@@ -373,5 +376,6 @@ determinísticas. `execution_claimed: false` e
 **Registro/detecção concluídos ≠ runtime concluído.** Uma engine só pode
 mudar de `NOT_IMPLEMENTED` após crate/adaptador real feature-gated, ADR,
 parse/event/syscall funcionais, golden flow com APK OSS e gate Moto E5.
-As capacidades parciais de M9 já existentes não equivalem às engines de M11. Veja [ADR 003](adr/003-appendix-g-engine-registry.md)
+`react-native` usa status `partial_react_native` e está limitado ao demo próprio source-JS/ARM64; não inclui o framework RN nem Hermes e não é suporte genérico a APKs.
+As capacidades parciais de M9 já existentes não equivalem às engines de M11. Veja [ADR 003](adr/003-appendix-g-engine-registry.md), [ADR 039](adr/039-m11-s2-boa-spike.md)
 e [ROADMAP](ROADMAP.md).

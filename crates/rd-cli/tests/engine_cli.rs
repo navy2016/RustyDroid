@@ -4,6 +4,7 @@ use rd_testsupport::apkfix::{build_manifest_axml_sdk, ZipFix};
 use std::path::PathBuf;
 use std::process::{Command, Output};
 
+#[cfg(feature = "native-engines")]
 fn digest(tag: u32, left: i32, right: i32) -> i32 {
     let mut hash = 2166136261u32 ^ tag;
     for byte in left.to_le_bytes().into_iter().chain(right.to_le_bytes()) {

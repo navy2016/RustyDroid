@@ -18,6 +18,7 @@ impl Registry {
                 RuntimeStatus::PartialDex => "DEX parcial",
                 RuntimeStatus::PartialNative => "ELF/JNI parcial (native)",
                 RuntimeStatus::PartialWasm => "WASM parcial (WasmBridge)",
+                RuntimeStatus::PartialReactNative => "source-JS bridge demo (Boa + ARM64; RN pendente)",
                 RuntimeStatus::NotImplemented => "NOT_IMPLEMENTED",
             };
             out.push_str(&format!(
@@ -38,6 +39,7 @@ impl Registry {
             "# Registro de engines — Apêndice G\n\n\
              > **GERADO** por `cargo xtask engine-report` a partir de `data/engines.toml`.\n\
              > Escopo: **registro/detecção dos 28 itens**, não implementação de runtimes.\n\n\
+             `react-native` expõe `partial_react_native`: somente o demo source-JS/ARM64 do ADR 039, via worker limitado em Linux; não é compatibilidade com o framework React Native/Hermes nem com APKs arbitrários.\n\n\
              DEX/ELF não identificam a linguagem de origem. `signature` é uma\n\
              heurística de nomes/manifest, não validação binária; `candidate` é\n\
              compatibilidade de formato; `not_detected` não exclui um framework.\n\
@@ -50,7 +52,8 @@ impl Registry {
              ./target/debug/rd engine check flutter --json # exit 2, NOT_IMPLEMENTED\n\
              ./target/debug/rd inspect app.apk --json     # campo engines\n\
              ```\n\n\
-             A tool MCP `app_info` expõe o mesmo relatório em `engines`; não há\n\
+             A tool MCP `app_info` expõe o mesmo relatório em `engines`; `native_state`\n\
+             também inclui contadores Boa/JNI quando o adapter demo está selecionado. Não há\n\
              nova tool. O catálogo/relatório funciona no build mínimo, sem features\n\
              opcionais. `--data` / `RD_DATA_DIR` explícitos exigem `engines.toml`;\n\
              arquivo ausente, inválido ou schema desconhecido retorna erro tipado,\n\
@@ -60,7 +63,7 @@ impl Registry {
         );
         out.push_str(&self.appendix_table());
         out.push_str("\n## Features e dependências\n\n");
-        out.push_str("Features LANG selecionam contratos. `native-engines` habilita adapters reais e limitados de C/C++/Rust, sem baixar engines automaticamente. Os contratos LANG são\nopt-in; o registro não possui features default. CLI/agente preservam\nadvanced-components como default e native/jit continuam opt-in. Dependências são transitivas e propagadas\npelo `rd-cli`/`rd-agent`; o catálogo permanece completo em qualquer build.\nO MCP aceita seleção explícita `launch.engine`; consulte [C/C++/Rust](native-languages.md).\n\n");
+        out.push_str("Features LANG selecionam contratos. `native-engines` habilita adapters reais e limitados de C/C++/Rust; `react-native-engine` opt-in habilita o demo Boa source-JS/ARM64 do ADR 039, sem reconciler RN ou Hermes. Engines e toolchains não são baixados automaticamente. Os contratos LANG são\nopt-in; o registro não possui features default. CLI/agente preservam\nadvanced-components como default e native/jit continuam opt-in. Dependências são transitivas e propagadas\npelo `rd-cli`/`rd-agent`; o catálogo permanece completo em qualquer build.\nO MCP aceita seleção explícita `launch.engine`; consulte [C/C++/Rust](native-languages.md).\n\n");
         out.push_str(
             "| Módulo | Cargo feature | Dependências diretas | Nota |\n|---|---|---|---|\n",
         );
@@ -113,7 +116,7 @@ impl Registry {
         out.push_str("Ao exceder o limite de entradas, `rd engine detect` continua falhando\ncom `DETECTION_LIMIT`. `inspect --json` e MCP `app_info` preservam os dados\nbásicos; `engines` contém `analysis_status: not_analyzed` e `error` tipado,\nnão uma lista vazia que fingiria ausência de assinaturas. Catálogo explícito\ninválido continua sendo erro, nunca fallback silencioso.\n\nDiagnósticos do relatório: `DUPLICATE_ZIP_ENTRY`,\n`NON_CANONICAL_ARTIFACT_PATH`, `UNKNOWN_ABI`, `AMBIGUOUS_SOURCE_LANGUAGE`.\nNomes duplicados contam uma vez. Evidências/diagnósticos contêm no máximo\n4 amostras por predicado/diagnóstico, mantendo a contagem total.\nTodos os 28 IDs aparecem, inclusive `not_detected`; ordem e amostras são\ndeterminísticas. `execution_claimed: false` e\n`artifact_validation: not-performed` são contratos explícitos.\n\n");
         out.push_str("## Testes e definição de conclusão\n\n");
         out.push_str("- `tests/engines/signatures.json`: exatamente 28 casos golden de DETECÇÃO,\n  um por ID. Fixtures APK/AXML/ZIP são geradas em memória; nenhum binário\n  é commitado. Testes cobrem híbridos, pistas incompletas, ambiguidades,\n  paths hostis, duplicatas, teto de entradas e amostragem.\n- Tests de contrato exercitam parse/event/syscall para os 28 itens: sempre\n  erro tipado. Builds mínimo, features individuais e todas são independentes.\n- `cargo xtask engine-report` regenera este arquivo;\n  `cargo xtask engine-spec` regenera apenas a tabela marcada no Apêndice G;\n  `cargo xtask compat-report` atualiza o placar oficial. Testes barram drift.\n- Integração OSS explícita: baixe um APK com `golden-apks/fetch.sh` e rode\n  `RD_TEST_APK=/caminho/app.apk cargo test -p rd-engine-registry --test registry\n  real_oss_apk_inventory -- --ignored`. Sem a variável/arquivo, o teste falha;\n  não há falso sucesso por pular a fixture. No teste normal ele é `ignored`.\n\n");
-        out.push_str("**Registro/detecção concluídos ≠ runtime concluído.** Uma engine só pode\nmudar de `NOT_IMPLEMENTED` após crate/adaptador real feature-gated, ADR,\nparse/event/syscall funcionais, golden flow com APK OSS e gate Moto E5.\nAs capacidades parciais de M9 já existentes não equivalem às engines de M11. Veja [ADR 003](adr/003-appendix-g-engine-registry.md)\ne [ROADMAP](ROADMAP.md).\n");
+        out.push_str("**Registro/detecção concluídos ≠ runtime concluído.** Uma engine só pode\nmudar de `NOT_IMPLEMENTED` após crate/adaptador real feature-gated, ADR,\nparse/event/syscall funcionais, golden flow com APK OSS e gate Moto E5.\n`react-native` usa status `partial_react_native` e está limitado ao demo próprio source-JS/ARM64; não inclui o framework RN nem Hermes e não é suporte genérico a APKs.\nAs capacidades parciais de M9 já existentes não equivalem às engines de M11. Veja [ADR 003](adr/003-appendix-g-engine-registry.md), [ADR 039](adr/039-m11-s2-boa-spike.md)\ne [ROADMAP](ROADMAP.md).\n");
         out
     }
 }

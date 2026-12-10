@@ -298,6 +298,8 @@ impl LaunchTrace {
 /// Motor interpretador. O heap é coletado por mark-sweep em safe points
 /// (`Engine::gc` / `maybe_gc`, ver `gc.rs`) e descartado quando o Engine cai.
 pub struct Engine {
+    #[cfg(feature = "react-native-engine")]
+    pub(crate) react_native: crate::react_native_bridge::BridgeState,
     #[cfg(feature = "jit")]
     pub(crate) jit: crate::jit::JitState,
     #[cfg(feature = "native")]
@@ -466,6 +468,8 @@ impl Engine {
         // `HostState`, então um engine novo já nasce com tabelas vazias.
         let budget = config.heap_budget;
         Engine {
+            #[cfg(feature = "react-native-engine")]
+            react_native: Default::default(),
             #[cfg(feature = "native")]
             native: None,
             #[cfg(feature = "native")]
@@ -753,10 +757,15 @@ impl Engine {
                 other => Ok(other.clone()),
             })
             .collect::<Result<Vec<_>, VmExit>>()?;
+        #[cfg(feature = "react-native-engine")]
+        if let Some(v) = crate::react_native_bridge::call_static(self, class, method, sig, &args)? {
+            return Ok(v);
+        }
         if let Some(v) = crate::intrinsics::call_native_loader(self, class, method, sig, &args)? {
             return Ok(v);
         }
         #[cfg(feature = "advanced-components")]
+
         if let Some(v) = crate::m9::call_static(self, class, method, sig, &args)? {
             return Ok(v);
         }

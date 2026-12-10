@@ -221,3 +221,141 @@ title = "16 KB page sizes"
 impact = "lifecycle"
 default_state = "enforced"
 summary = "NDK exige bibliotecas nativas alinhadas a páginas de 16 KB; .so legados (4 KB) não carregam — afeta libs nativas do APK."
+
+# ==================== Android 17 / API 37 ====================
+# Source: https://developer.android.com/about/versions/17/behavior-changes-17
+[[switch]]
+id = "remoteviews-bitmap-memory-limit"
+api = 37
+title = "RemoteViews bitmap memory limit"
+impact = "ui"
+default_state = "enforced"
+summary = "Widget image payloads que excedem o orçamento são rejeitados com IllegalArgumentException; budget aproximado = 6 × largura × altura em pixels."
+
+[[switch]]
+id = "static-final-fields-unmodifiable"
+api = 37
+title = "Static final fields are unmodifiable"
+impact = "security"
+default_state = "enforced"
+summary = "Em Android 17 com target 37+, reflexão que altera static final lança IllegalAccessException; JNI SetStatic*Field pode encerrar o app."
+
+[[switch]]
+id = "messagequeue-lock-free"
+api = 37
+title = "Lock-free MessageQueue implementation"
+impact = "lifecycle"
+default_state = "enforced"
+summary = "Target 37+ recebe a implementação lock-free de MessageQueue; reflexão sobre campos/métodos privados pode deixar de funcionar."
+
+[[switch]]
+id = "cjk-ime-accessibility-change-types"
+api = 37
+title = "CJK IME accessibility text-change types"
+impact = "ui"
+default_state = "info"
+summary = "TextView transmite tipos de alteração de texto relacionados à composição/commit para feedback acessível de IME CJKV."
+
+[[switch]]
+id = "encrypted-client-hello-default"
+api = 37
+title = "Encrypted Client Hello"
+impact = "network"
+default_state = "enforced"
+summary = "ECH é usado para conexões TLS quando a biblioteca e o servidor suportam; Network Security Config pode ajustar o modo por domínio."
+
+[[switch]]
+id = "local-network-runtime-permission"
+api = 37
+title = "ACCESS_LOCAL_NETWORK runtime permission"
+impact = "security"
+default_state = "enforced"
+summary = "Acesso LAN bloqueado por padrão para target 37+; INTERNET mantém LAN implicitamente liberada até target 36, enquanto API 37 exige ACCESS_LOCAL_NETWORK em NEARBY_DEVICES."
+
+[[switch]]
+id = "physical-keyboard-password-masking"
+api = 37
+title = "Hide password input from physical devices"
+impact = "security"
+default_state = "enforced"
+summary = "Com teclado físico, show_passwords_physical controla máscara e por padrão oculta caracteres do campo de senha para target 37+."
+
+[[switch]]
+id = "standard-sms-otp-delay"
+api = 37
+title = "Standard SMS OTP protection delay"
+impact = "security"
+default_state = "enforced"
+summary = "Para a maioria dos apps target 37+, SMS OTP padrão não WebOTP/SMS Retriever fica indisponível por 3 horas; apps isentos seguem as regras da plataforma."
+
+[[switch]]
+id = "activity-launch-security-hardening"
+api = 37
+title = "Background Activity Launch hardening"
+impact = "security"
+default_state = "enforced"
+summary = "Restrições BAL são estendidas a IntentSender; use modos granulares de opt-in em vez de MODE_BACKGROUND_ACTIVITY_START_ALLOWED."
+
+[[switch]]
+id = "certificate-transparency-default"
+api = 37
+title = "Certificate Transparency enabled by default"
+impact = "security"
+default_state = "enforced"
+summary = "Certificate Transparency passa a ficar ativa por padrão para apps target 37+."
+
+[[switch]]
+id = "native-dynamic-code-readonly"
+api = 37
+title = "Safer native dynamic code loading"
+impact = "security"
+default_state = "enforced"
+summary = "System.load de bibliotecas nativas exige arquivos read-only para apps target 37+; caso contrário lança UnsatisfiedLinkError."
+
+[[switch]]
+id = "contacts-data-pii-restriction"
+api = 37
+title = "Contacts Provider PII columns restricted"
+impact = "security"
+default_state = "enforced"
+summary = "ContactsContract.Data deixa de expor ACCOUNT_NAME, ACCOUNT_TYPE e ACCOUNT_TYPE_AND_DATA_SET; consulte RawContacts por RAW_CONTACT_ID."
+
+[[switch]]
+id = "contacts-data-strict-sql"
+api = 37
+title = "Contacts Provider strict SQL validation"
+impact = "security"
+default_state = "enforced"
+summary = "Consultas ContactsContract.Data sem READ_CONTACTS usam validação StrictColumns e StrictGrammar e podem lançar erro."
+
+[[switch]]
+id = "content-capture-secure-window"
+api = 37
+title = "Content Capture disable API deprecated"
+impact = "security"
+default_state = "enforced"
+summary = "setContentCaptureEnabled(false) deixa de desabilitar captura para target 37+; FLAG_SECURE é a proteção indicada para conteúdo sensível."
+
+[[switch]]
+id = "background-audio-foreground-service"
+api = 37
+title = "Background audio hardening"
+impact = "media"
+default_state = "enforced"
+summary = "Áudio iniciado em background requer foreground service e capacidade while-in-use ou exact-alarm com stream USAGE_ALARM."
+
+[[switch]]
+id = "large-screen-orientation-resize-enforcement"
+api = 37
+title = "Large-screen orientation and resize constraints ignored"
+impact = "ui"
+default_state = "enforced"
+summary = "Em sw >= 600 dp, target 37+ não pode usar o opt-out de orientação, redimensionamento e aspect ratio introduzido para API 36."
+
+[[switch]]
+id = "bluetooth-rfcomm-eof"
+api = 37
+title = "Bluetooth RFCOMM read returns EOF"
+impact = "network"
+default_state = "enforced"
+summary = "InputStream.read() de BluetoothSocket RFCOMM retorna -1 quando conexão cai ou socket fecha, alinhado ao contrato Java."

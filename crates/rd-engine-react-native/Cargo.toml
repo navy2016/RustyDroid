@@ -1,0 +1,22 @@
+[package]
+name = "rd-engine-react-native"
+description = "RustyDroid: bounded source-JavaScript bridge and isolated Boa worker"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+authors.workspace = true
+
+[lints]
+workspace = true
+
+[features]
+default = []
+worker = ["dep:boa_engine"]
+
+[dependencies]
+boa_engine = { workspace = true, optional = true }
+serde.workspace = true
+serde_json.workspace = true
+rd-apk.workspace = true

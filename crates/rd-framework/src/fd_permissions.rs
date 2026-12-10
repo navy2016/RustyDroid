@@ -1405,8 +1405,8 @@ mod gating_tests {
         let table = PermissionTable::embedded().unwrap();
         let lvl = |l: ProtectionLevel| table.permission.iter().filter(|p| p.level == l).count();
         assert_eq!(table.len(), 175, "total publicado em README/ROADMAP");
-        assert_eq!(lvl(ProtectionLevel::Dangerous), 43);
-        assert_eq!(lvl(ProtectionLevel::Normal), 93);
+        assert_eq!(lvl(ProtectionLevel::Dangerous), 44);
+        assert_eq!(lvl(ProtectionLevel::Normal), 92);
         assert_eq!(lvl(ProtectionLevel::Signature), 36);
         assert_eq!(lvl(ProtectionLevel::Internal), 3);
         assert_eq!(table.specials().count(), 15);
@@ -1950,6 +1950,21 @@ description = "teste"
     }
 
     const CAM: &str = "android.permission.CAMERA";
+    const LOCAL_NETWORK: &str = "android.permission.ACCESS_LOCAL_NETWORK";
+
+    #[test]
+    fn local_network_permission_is_not_requested_until_target_37() {
+        let old = engine(36, &["INTERNET", "ACCESS_LOCAL_NETWORK"]);
+        assert_eq!(old.state(LOCAL_NETWORK), Some(GrantState::NotRequested));
+
+        let mut current = engine(37, &["INTERNET", "ACCESS_LOCAL_NETWORK"]);
+        assert_eq!(current.state(LOCAL_NETWORK), Some(GrantState::RuntimePending));
+        assert_eq!(current.groups()["NEARBY_DEVICES"], vec![LOCAL_NETWORK.to_string()]);
+        assert_eq!(current.deny(LOCAL_NETWORK).unwrap(), GrantState::Denied);
+
+        let mut granted = engine(37, &["INTERNET", "ACCESS_LOCAL_NETWORK"]);
+        assert_eq!(granted.grant(LOCAL_NETWORK).unwrap(), GrantState::Granted);
+    }
 
     #[test]
     fn first_denial_shows_rationale_second_is_dont_ask_again() {
