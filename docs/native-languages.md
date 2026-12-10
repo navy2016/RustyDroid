@@ -201,8 +201,9 @@ this host, not on a physical Android phone. Task history is single-task and does
 not implement all Android launch modes, tasks, process restoration, or services.
 Actual hardware installation and device testing are separate from this gate.
 The explicit native adapter launcher currently rejects activity aliases; use the
-generic MCP route for those APKs. The GitHub Actions job is added here; local
-execution is not evidence that remote CI has run or passed.
+generic MCP route for those APKs. The M11 source-JS/ARM64 gate passed in GitHub
+Actions run `48599901214` (commit `87cd3aa`, 2026-12-10), including the RN
+APK/JNI/MCP positive path and fail-closed bundle/ABI negatives.
 
 Source attribution comes from the committed source/build provenance, **not**
 from guessing a language from ELF. A successful demonstration APK does not
