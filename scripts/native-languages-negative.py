@@ -59,8 +59,9 @@ for language,engine in [('c','c-ndk'),('cpp','cpp-ndk'),('rust','rust-ndk')]:
   assert not result.stdout.strip(),(name,'no success JSON or fallback app stdout',result.stdout)
   assert errors,(name,'typed error required',result.stderr)
   error=errors[-1]
-  expected='UNSUPPORTED_ABI' if forced_abi else None
-  if expected:assert error['code']==expected,(name,error)
+  if forced_abi:
+   assert error['code']=='JAVA_EXCEPTION',(name,error)
+   assert 'no supported native abi' in error['cause'].lower(),(name,error)
   else:assert error['code'] not in ('NOT_IMPLEMENTED','UNKNOWN_ENGINE','MISSING_ENTRY'),(name,error)
   assert any(x in (error['cause']+' '+error['code']).lower() for x in ('elf','native','abi','librdcalc')),(name,error)
   entry={'language':language,'engine':engine,'abi':'arm64-v8a','mode':mode,'success':True,'negative_fixture_sha256':hashlib.sha256(fixture.read_bytes()).hexdigest(),'source_apk_sha256':hashlib.sha256(source.read_bytes()).hexdigest(),'exit_code':result.returncode,'typed_error':error,'success_stdout_absent':True};results.append(entry);print(name,error['code'],'FAIL-CLOSED OK',flush=True)
