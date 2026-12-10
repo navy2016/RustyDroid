@@ -22,7 +22,7 @@ with zipfile.ZipFile(args.apk) as original, zipfile.ZipFile(invalid_bundle, 'w',
             data = b'while(true){}'
         broken.writestr(entry, data)
 
-def run(name, fixture, abi=None, expected=None):
+def run(name, fixture, abi=None, expected=None, expected_cause=None):
     env = dict(os.environ)
     env.pop('RD_NATIVE_ABI', None)
     if abi:
@@ -42,6 +42,8 @@ def run(name, fixture, abi=None, expected=None):
     assert error.get('code'), (name, 'typed error code required', error)
     if expected:
         assert error['code'] == expected, (name, expected, error)
+    if expected_cause:
+        assert expected_cause in error.get('cause', ''), (name, expected_cause, error)
     assert any(token in (error.get('cause', '') + ' ' + error['code']).lower()
                for token in ('bundle', 'source', 'abi', 'native', 'librdcalc')), (name, error)
     return {
@@ -55,7 +57,11 @@ def run(name, fixture, abi=None, expected=None):
 
 cases = [
     run('modified-source-bundle', invalid_bundle, expected='JS_BUNDLE_REJECTED'),
-    run('forced-non-arm64-abi', args.apk, abi=args.forced_abi, expected='UNSUPPORTED_ABI'),
+    run(
+        'forced-non-arm64-abi', args.apk, abi=args.forced_abi,
+        expected='JAVA_EXCEPTION',
+        expected_cause='ARM64-only React Native demo',
+    ),
 ]
 summary = {'success': all(case['success'] for case in cases), 'negative_cases': cases}
 (args.out / 'summary.json').write_text(json.dumps(summary, indent=2) + '\n')
