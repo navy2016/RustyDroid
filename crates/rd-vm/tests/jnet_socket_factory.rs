@@ -16,7 +16,6 @@ use rd_vm::{Engine, VmConfig};
 const SOCKET_FACTORY: &str = "Ljavax/net/SocketFactory;";
 const SSL_SOCKET_FACTORY: &str = "Ljavax/net/ssl/SSLSocketFactory;";
 const INTERNET: &str = "android.permission.INTERNET";
-const ACCESS_LOCAL_NETWORK: &str = "android.permission.ACCESS_LOCAL_NETWORK";
 
 fn engine(target_sdk: u32, permissions: &[&str]) -> Engine {
     let mut engine = Engine::new(vec![], VmConfig::default());

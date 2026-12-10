@@ -1004,10 +1004,7 @@ pub(crate) fn instance_intrinsic(
                 if count == 0 {
                     return Ok(Some(Value::Int(-1)));
                 }
-                let elems = vm
-                    .heap
-                    .array_elems_mut(array)
-                    .map_err(illegal_argument)?;
+                let elems = vm.heap.array_elems_mut(array).map_err(illegal_argument)?;
                 for (slot, byte) in elems[offset..offset + count].iter_mut().zip(bytes.iter()) {
                     *slot = Value::Int(*byte as i8 as i32);
                 }
