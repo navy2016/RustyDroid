@@ -5933,6 +5933,80 @@ mod tests {
             .is_some_and(|a| a.perms.is_instant()));
     }
 
+    #[test]
+    fn local_network_permission_state_reaches_runtime_permission_checks() {
+        use rd_framework::fd_permissions::GrantState;
+        let _guard = SESSION_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+        const PERMISSION: &str = "android.permission.ACCESS_LOCAL_NETWORK";
+        let apk_for = |target: i32| {
+            let (arsc, layout, dex) = fixture_parts();
+            fixture_apk_write(rd_testsupport::apkfix::build_apk_sdk_perms(
+                "com.test.mcp",
+                "com.test.mcp.Main",
+                arsc,
+                vec![
+                    ("res/layout/activity_main.xml", layout),
+                    ("classes.dex", dex),
+                ],
+                26,
+                target,
+                &["android.permission.INTERNET", PERMISSION],
+            ))
+        };
+        let check_permission = |session: &mut AgentSession, permission: &str| {
+            let engine = session.require_engine().expect("running VM");
+            let activity = engine.fw.current_activity.expect("launched activity");
+            engine
+                .invoke_instance(
+                    activity,
+                    "checkSelfPermission",
+                    "(Ljava/lang/String;)I",
+                    &[Value::StrPlaceholder(Box::new(permission.to_string()))],
+                )
+                .expect("checkSelfPermission")
+        };
+        let state = |session: &AgentSession| {
+            session
+                .find_installed("com.test.mcp")
+                .and_then(|app| app.perms.state(PERMISSION))
+        };
+
+        let mut target36 = AgentSession::new();
+        install_ok(&mut target36, &apk_for(36));
+        let (v, err) = call(&mut target36, "launch", serde_json::json!({}));
+        assert!(!err, "launch target 36: {v}");
+        assert_eq!(state(&target36), Some(GrantState::NotRequested));
+        assert_eq!(
+            check_permission(&mut target36, "android.permission.INTERNET"),
+            Value::Int(0)
+        );
+
+        let mut target37 = AgentSession::new();
+        install_ok(&mut target37, &apk_for(37));
+        let (v, err) = call(&mut target37, "launch", serde_json::json!({}));
+        assert!(!err, "launch target 37: {v}");
+        assert_eq!(state(&target37), Some(GrantState::RuntimePending));
+        assert_eq!(check_permission(&mut target37, PERMISSION), Value::Int(-1));
+
+        let (v, err) = call(
+            &mut target37,
+            "permissions_grant",
+            serde_json::json!({"permission": PERMISSION}),
+        );
+        assert!(!err, "grant local network: {v}");
+        assert_eq!(state(&target37), Some(GrantState::Granted));
+        assert_eq!(check_permission(&mut target37, PERMISSION), Value::Int(0));
+
+        let (v, err) = call(
+            &mut target37,
+            "permissions_revoke",
+            serde_json::json!({"permission": PERMISSION}),
+        );
+        assert!(!err, "revoke local network: {v}");
+        assert_eq!(state(&target37), Some(GrantState::RuntimePending));
+        assert_eq!(check_permission(&mut target37, PERMISSION), Value::Int(-1));
+    }
+
     /// Apêndice B `softRestriction` (2a) via MCP: WRITE_EXTERNAL_STORAGE é soft
     /// restricted. Sem allowlist, abaixo de Q (target < 29) o grant é recusado;
     /// com targetSdk 29 a forma completa vale e o grant é concedido.
