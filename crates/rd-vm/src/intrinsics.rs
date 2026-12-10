@@ -688,7 +688,7 @@ fn call_static_intrinsic_rooted(
         return Ok(Some(v));
     }
     // javax.net socket factories (jnet.rs).
-    if let Some(v) = crate::jnet::static_intrinsic(vm, class, name, sig)? {
+    if let Some(v) = crate::jnet::static_intrinsic(vm, class, name, sig, args)? {
         return Ok(Some(v));
     }
     // java.util.Collections extras (collections.rs)
@@ -6082,8 +6082,8 @@ fn instance_intrinsic_dispatch_full(
             _ => {}
         }
     }
-    // javax.net socket factories (jnet.rs): construction only.
-    if let Some(v) = crate::jnet::instance_intrinsic(vm, recv_class, name, sig)? {
+    // javax.net factories and TCP sockets (jnet.rs); TLS remains a typed gap.
+    if let Some(v) = crate::jnet::instance_intrinsic(vm, recv_class, name, sig, recv, args)? {
         return Ok(Some(v));
     }
     // java.util.Collections reverse comparators (collections.rs).

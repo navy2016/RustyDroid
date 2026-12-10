@@ -343,6 +343,9 @@ pub struct Engine {
     pub(crate) monitors: crate::monitors::Monitors,
     /// Session permission grant set (perms.rs); None = all granted.
     pub granted_permissions: Option<HashSet<String>>,
+    pub(crate) target_sdk: u32,
+    pub(crate) runtime_sdk: u32,
+    pub(crate) tcp_sockets: HashMap<ObjRef, crate::jnet::TcpSocketState>,
     /// Apêndice B `instant`: o app roda instalado como instantâneo.
     /// `PackageManager.isInstantApp()` responde este valor. Falso por padrão.
     pub instant_app: bool,
@@ -498,6 +501,9 @@ impl Engine {
             threads: Default::default(),
             monitors: Default::default(),
             granted_permissions: None,
+            target_sdk: 26,
+            runtime_sdk: crate::android_build::sdk_int() as u32,
+            tcp_sockets: HashMap::new(),
             instant_app: false,
             permission_rationale: HashSet::new(),
             pending_permission_results: Vec::new(),

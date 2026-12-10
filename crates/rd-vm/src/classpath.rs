@@ -1212,9 +1212,8 @@ pub(crate) fn builtin_hierarchy(class: &str) -> Option<&'static [&'static str]> 
         | "Ljava/util/concurrent/ExecutionException;"
         | "Ljava/util/MissingResourceException;"
         | "Landroid/util/AndroidException;" => Some(EXC),
-        // javax.net: as fábricas de socket existem para que a CONSTRUÇÃO de
-        // clientes HTTP termine (okhttp/HttpsURLConnection); a primeira
-        // operação de I/O responde o gap estruturado (jnet.rs).
+        // javax.net/Socket: jnet.rs supplies bounded host TCP for socket clients;
+        // TLS, UDP, and unsupported Java socket overloads remain explicit gaps.
         // java.util.ResourceBundle: `PrettyTime` (NewPipe) carrega as unidades
         // localizadas por *class-based bundle*; sem a hierarquia o
         // `checkcast`/assign de `Resources extends ListResourceBundle` falha.
@@ -1222,6 +1221,40 @@ pub(crate) fn builtin_hierarchy(class: &str) -> Option<&'static [&'static str]> 
         "Ljava/util/ListResourceBundle;" => {
             Some(&["Ljava/util/ResourceBundle;", "Ljava/lang/Object;"])
         }
+        "Ljava/net/SocketAddress;" => Some(OBJECT),
+        "Ljava/net/Socket;" => Some(&["Ljava/io/Closeable;", "Ljava/lang/Object;"]),
+        "Ljava/net/InetSocketAddress;" => Some(&["Ljava/net/SocketAddress;", "Ljava/lang/Object;"]),
+        "Ljavax/net/ssl/SSLSocket;" => Some(&[
+            "Ljava/net/Socket;",
+            "Ljava/io/Closeable;",
+            "Ljava/lang/Object;",
+        ]),
+        "Ljava/net/SocketException;" => Some(&[
+            "Ljava/io/IOException;",
+            "Ljava/lang/Exception;",
+            "Ljava/lang/Throwable;",
+            "Ljava/lang/Object;",
+        ]),
+        "Ljava/net/ConnectException;" => Some(&[
+            "Ljava/net/SocketException;",
+            "Ljava/io/IOException;",
+            "Ljava/lang/Exception;",
+            "Ljava/lang/Throwable;",
+            "Ljava/lang/Object;",
+        ]),
+        "Ljava/net/UnknownHostException;" | "Ljava/io/InterruptedIOException;" => Some(&[
+            "Ljava/io/IOException;",
+            "Ljava/lang/Exception;",
+            "Ljava/lang/Throwable;",
+            "Ljava/lang/Object;",
+        ]),
+        "Ljava/net/SocketTimeoutException;" => Some(&[
+            "Ljava/io/InterruptedIOException;",
+            "Ljava/io/IOException;",
+            "Ljava/lang/Exception;",
+            "Ljava/lang/Throwable;",
+            "Ljava/lang/Object;",
+        ]),
         "Ljavax/net/SocketFactory;" => Some(OBJECT),
         "Ljavax/net/ssl/SSLSocketFactory;" => {
             Some(&["Ljavax/net/SocketFactory;", "Ljava/lang/Object;"])

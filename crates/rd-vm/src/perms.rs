@@ -34,6 +34,14 @@ impl Engine {
         self.granted_permissions = Some(granted.into_iter().collect());
     }
 
+    pub fn set_target_sdk(&mut self, target_sdk: u32) {
+        self.target_sdk = target_sdk;
+    }
+
+    pub fn set_runtime_sdk(&mut self, runtime_sdk: u32) {
+        self.runtime_sdk = runtime_sdk;
+    }
+
     /// Apêndice B `instant`: marca o app em execução como instantâneo (`isInstantApp`).
     pub fn set_instant_app(&mut self, instant: bool) {
         self.instant_app = instant;

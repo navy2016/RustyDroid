@@ -1197,6 +1197,7 @@ impl Engine {
 
     /// ADR 008 Stage 1: O(1) launch injection — no deep `Apk` clone.
     pub fn set_resources_arc(&mut self, apk: std::sync::Arc<rd_apk::Apk>) {
+        self.target_sdk = apk.manifest.target_sdk;
         #[cfg(feature = "advanced-components")]
         {
             self.fw.m9.target_sdk = apk.manifest.target_sdk;
