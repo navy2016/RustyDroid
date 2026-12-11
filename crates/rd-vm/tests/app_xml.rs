@@ -290,6 +290,45 @@ fn inflation_supports_custom_layout_params_with_noarg_constructor() {
 }
 
 #[test]
+fn checked_textview_shorthand_inflates_as_a_host_textview() {
+    let layout = AxNode::new("CheckedTextView", vec![], vec![]);
+    let apk_bytes = build_fixture(vec![("checked", layout)]);
+    let mut vm = engine_of(&DexBuilder::new());
+    vm.set_resources(rd_apk::Apk::from_bytes(apk_bytes).expect("APK sintético parseia"));
+
+    let view = rd_vm::inflate::inflate_resource(&mut vm, LAYOUT_MAIN as u32)
+        .expect("<CheckedTextView> deve inflar");
+    assert_eq!(
+        vm.heap.class_of(view).unwrap(),
+        "Landroid/widget/CheckedTextView;"
+    );
+    assert!(matches!(vm.fw.get(view), Some(HostObj::View { .. })));
+    assert!(vm.cp.is_subtype(
+        "Landroid/widget/CheckedTextView;",
+        "Landroid/widget/TextView;"
+    ));
+}
+
+#[test]
+fn checked_textview_shorthand_inflates_as_a_host_textview() {
+    let layout = AxNode::new("CheckedTextView", vec![], vec![]);
+    let apk_bytes = build_fixture(vec![("checked", layout)]);
+    let mut vm = engine_of(&DexBuilder::new());
+    vm.set_resources(rd_apk::Apk::from_bytes(apk_bytes).expect("APK sintético parseia"));
+
+    let view = rd_vm::inflate::inflate_resource(&mut vm, LAYOUT_MAIN as u32)
+        .expect("<CheckedTextView> deve inflar");
+    assert_eq!(
+        vm.heap.class_of(view).unwrap(),
+        "Landroid/widget/CheckedTextView;"
+    );
+    assert!(matches!(vm.fw.get(view), Some(HostObj::View { .. })));
+    assert!(vm
+        .cp
+        .is_subtype("Landroid/widget/CheckedTextView;", "Landroid/widget/TextView;"));
+}
+
+#[test]
 fn scroll_progress_and_radio_shorthands_inflate_as_host_views() {
     let radio_group = AxNode::new(
         "RadioGroup",

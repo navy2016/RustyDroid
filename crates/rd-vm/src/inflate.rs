@@ -687,6 +687,7 @@ fn view_desc_of(name: &str) -> Result<String, VmExit> {
     let known = match name {
         "View" => framework::VIEW,
         "TextView" => framework::TEXTVIEW,
+        "CheckedTextView" => "Landroid/widget/CheckedTextView;",
         "ImageView" => "Landroid/widget/ImageView;",
         "EditText" => "Landroid/widget/EditText;",
         "Button" => framework::BUTTON,

@@ -999,6 +999,12 @@ pub(crate) fn builtin_hierarchy(class: &str) -> Option<&'static [&'static str]> 
         "Landroid/view/View;",
         "Ljava/lang/Object;",
     ];
+    const CHECKED_TEXTVIEW: &[&str] = &[
+        "Landroid/widget/CheckedTextView;",
+        "Landroid/widget/TextView;",
+        "Landroid/view/View;",
+        "Ljava/lang/Object;",
+    ];
     const SURFACEVIEW: &[&str] = &[
         "Landroid/view/SurfaceView;",
         "Landroid/view/View;",
@@ -1977,6 +1983,7 @@ pub(crate) fn builtin_hierarchy(class: &str) -> Option<&'static [&'static str]> 
         "Landroid/view/View;" => Some(VIEW),
         "Landroid/view/ViewGroup;" => Some(VIEWGROUP),
         "Landroid/widget/TextView;" => Some(TEXTVIEW),
+        "Landroid/widget/CheckedTextView;" => Some(CHECKED_TEXTVIEW),
         "Landroid/widget/ImageView;" => Some(IMAGEVIEW),
         "Landroid/view/SurfaceView;" => Some(SURFACEVIEW),
         "Landroid/widget/ImageButton;" => Some(IMAGEBUTTON),
@@ -3078,9 +3085,7 @@ fn builtin_interfaces(class: &str) -> Option<&'static [&'static str]> {
         "Landroid/window/OnBackAnimationCallback;" => {
             Some(&["Landroid/window/OnBackInvokedCallback;"])
         }
-        "Landroid/view/animation/Interpolator;" => {
-            Some(&["Landroid/animation/TimeInterpolator;"])
-        }
+        "Landroid/view/animation/Interpolator;" => Some(&["Landroid/animation/TimeInterpolator;"]),
         "Landroid/view/animation/PathInterpolator;" => Some(&[
             "Landroid/view/animation/Interpolator;",
             "Landroid/animation/TimeInterpolator;",

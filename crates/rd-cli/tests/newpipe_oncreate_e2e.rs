@@ -116,12 +116,10 @@ fn newpipe_attach_base_context_does_not_regress_preferences_and_arrays() {
         "javax.net.SocketFactory.getDefault voltou a faltar: {combined}"
     );
     assert!(
-        !combined.contains(
-            "Landroid/view/animation/PathInterpolator;-><init>(FFFF)V não resolvido"
-        ),
-        "PathInterpolator cubic constructor resolution regressed: {combined}"
+        !combined.contains("tag <CheckedTextView> sem mapeamento no framework host M3"),
+        "CheckedTextView host inflation regressed: {combined}"
     );
     // These are regression markers, not proof of a successful launch. The last
-    // run passed the toolbar and drawer layout parameters, then stopped in
-    // NavigationView construction on PathInterpolator.<init>(FFFF).
+    // run passed PathInterpolator and stopped in NavigationMenuItemView while
+    // inflating the CheckedTextView shorthand.
 }

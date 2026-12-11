@@ -1325,15 +1325,29 @@ fn interpolator_instance(
             "Landroid/view/animation/PathInterpolator;" if sig == "(FFFF)V" => {
                 let control = [farg(args, 0), farg(args, 1), farg(args, 2), farg(args, 3)];
                 let [x1, _, x2, _] = control;
-                if control.iter().any(|value| !value.is_finite())
-                    || !(0.0..=1.0).contains(&x1)
-                    || !(0.0..=1.0).contains(&x2)
-                    || x1 > x2
-                {
+                let (a, b, c) = (
+                    3.0 * (1.0 + 3.0 * x1 - 3.0 * x2),
+                    6.0 * (x2 - 2.0 * x1),
+                    3.0 * x1,
+                );
+                let slope = |t: f32| (a * t + b) * t + c;
+                let mut minimum_slope = slope(0.0).min(slope(1.0));
+                if a > 0.0 {
+                    let vertex = -b / (2.0 * a);
+                    if (0.0..1.0).contains(&vertex) {
+                        minimum_slope = minimum_slope.min(slope(vertex));
+                    }
+                }
+                if control.iter().any(|value| !value.is_finite()) || minimum_slope < 0.0 {
                     return Err(iae("The Path cannot loop back on itself."));
                 }
                 for (index, value) in control.into_iter().enumerate() {
-                    put(vm, recv, ["mX1", "mY1", "mX2", "mY2"][index], Value::Float(value))?;
+                    put(
+                        vm,
+                        recv,
+                        ["mX1", "mY1", "mX2", "mY2"][index],
+                        Value::Float(value),
+                    )?;
                 }
             }
             _ => {}

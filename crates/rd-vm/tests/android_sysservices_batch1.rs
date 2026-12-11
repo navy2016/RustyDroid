@@ -682,9 +682,9 @@ fn path_interpolator_solves_cubic_bezier_and_rejects_non_monotonic_control_point
         "<init>",
         "(FFFF)V",
         &[
-            Value::Float(0.8),
+            Value::Float(-0.2),
             Value::Float(0.0),
-            Value::Float(0.2),
+            Value::Float(0.8),
             Value::Float(1.0),
         ],
     ) {
