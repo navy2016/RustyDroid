@@ -116,10 +116,12 @@ fn newpipe_attach_base_context_does_not_regress_preferences_and_arrays() {
         "javax.net.SocketFactory.getDefault voltou a faltar: {combined}"
     );
     assert!(
-        !combined.contains("Landroid/text/Editable$Factory;-><init>()V não resolvido"),
-        "Editable.Factory superclass constructor resolution regressed: {combined}"
+        !combined.contains(
+            "Landroid/widget/TextView;->getKeyListener()Landroid/text/method/KeyListener; não resolvido"
+        ),
+        "TextView.getKeyListener resolution regressed: {combined}"
     );
     // These are regression markers, not proof of a successful launch. The last
-    // run passed the vector drawable and then stopped in MainActivity.onCreate
-    // at Editable.Factory.<init>(); keep the full trace visible for the next gap.
+    // run passed the Editable.Factory constructor and stopped in AppCompatEditText
+    // initialization at TextView.getKeyListener(); keep the trace visible.
 }

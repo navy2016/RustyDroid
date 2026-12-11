@@ -4712,9 +4712,7 @@ fn call_host_instance_rooted(
         }
 
         // ── TextView/Button ─────────────────────────────────────────────────
-        ("Landroid/text/Editable$Factory;", "<init>") if sig == "()V" => {
-            Ok(Some(Value::Null))
-        }
+        ("Landroid/text/Editable$Factory;", "<init>") if sig == "()V" => Ok(Some(Value::Null)),
         (TEXTVIEW, "<init>") | (BUTTON, "<init>") if is_view(vm) => Ok(Some(Value::Null)),
         (TEXTVIEW, "setText") | (BUTTON, "setText") if is_view(vm) => {
             let text = match sig {
@@ -4757,6 +4755,25 @@ fn call_host_instance_rooted(
         (TEXTVIEW, "getText") | (BUTTON, "getText") if is_view(vm) => {
             let s = vm.view_text(recv)?;
             Ok(Some(Value::Obj(intrinsics::alloc_string(vm, s)?)))
+        }
+        (TEXTVIEW, "getKeyListener")
+            if sig == "()Landroid/text/method/KeyListener;" && is_view(vm) =>
+        {
+            Ok(Some(
+                vm.heap
+                    .get_field(recv, "keyListener")
+                    .unwrap_or(Value::Null),
+            ))
+        }
+        (TEXTVIEW, "setKeyListener")
+            if sig == "(Landroid/text/method/KeyListener;)V" && is_view(vm) =>
+        {
+            let listener = match args.first() {
+                Some(Value::Null | Value::Int(0)) | None => Value::Null,
+                Some(value) => value.clone(),
+            };
+            crate::err::put_field_result(vm.heap.put_field(recv, "keyListener", listener))?;
+            Ok(Some(Value::Null))
         }
         (TEXTVIEW, "setMovementMethod")
             if sig == "(Landroid/text/method/MovementMethod;)V" && is_view(vm) =>

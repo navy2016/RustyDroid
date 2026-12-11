@@ -401,6 +401,68 @@ fn broadcast_receiver_subclass_calls_platform_super_constructor() {
 }
 
 #[test]
+fn inherited_textview_key_listener_round_trips_for_dex_subclass() {
+    let mut b = DexBuilder::new();
+    b.class("LCustomEdit;", "Landroid/widget/EditText;");
+    b.class("LKeyListenerProbe;", "Ljava/lang/Object;");
+    let mut vm = engine_of(&b);
+    let edit = vm
+        .heap
+        .alloc_instance("LCustomEdit;".into(), vec![])
+        .unwrap();
+    vm.attach_host_state("LCustomEdit;", edit).unwrap();
+
+    assert_eq!(
+        vm.invoke_instance(
+            edit,
+            "getKeyListener",
+            "()Landroid/text/method/KeyListener;",
+            &[],
+        )
+        .unwrap(),
+        Value::Null
+    );
+    let listener = vm
+        .heap
+        .alloc_instance("LKeyListenerProbe;".into(), vec![])
+        .unwrap();
+    vm.invoke_instance(
+        edit,
+        "setKeyListener",
+        "(Landroid/text/method/KeyListener;)V",
+        &[Value::Obj(listener)],
+    )
+    .unwrap();
+    assert_eq!(
+        vm.invoke_instance(
+            edit,
+            "getKeyListener",
+            "()Landroid/text/method/KeyListener;",
+            &[],
+        )
+        .unwrap(),
+        Value::Obj(listener)
+    );
+    vm.invoke_instance(
+        edit,
+        "setKeyListener",
+        "(Landroid/text/method/KeyListener;)V",
+        &[Value::Null],
+    )
+    .unwrap();
+    assert_eq!(
+        vm.invoke_instance(
+            edit,
+            "getKeyListener",
+            "()Landroid/text/method/KeyListener;",
+            &[],
+        )
+        .unwrap(),
+        Value::Null
+    );
+}
+
+#[test]
 fn editable_factory_subclass_calls_platform_super_constructor() {
     let mut b = DexBuilder::new();
     let factory = b.class("LEmojiEditableFactory;", "Landroid/text/Editable$Factory;");
