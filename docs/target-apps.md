@@ -4,9 +4,9 @@
 > no RustyDroid. Este documento registra escopo e status com base em evidência
 > reproduzível: Comprix tem um fluxo MCP parcial em [comprix-e2e.md](comprix-e2e.md);
 > NewPipe v0.29.3 tem uma execução parcial com APK upstream verificado por SHA-256.
-> A última execução chegou a `MainActivity.onCreate`, passou por `AppCompatEditText`
-> e pelo `Toolbar` e parou em `DrawerLayout.LayoutParams.<init>(II)V`; ainda não alcança
-> o primeiro frame, e o modelo generalizado aguarda validação no CI.
+> A última execução chegou a `MainActivity.onCreate`, passou por `AppCompatEditText`,
+> `Toolbar` e `DrawerLayout` e parou em `PathInterpolator.<init>(FFFF)V` durante a criação
+> do `NavigationView`; ainda não chega ao primeiro frame, e o modelo aguarda validação no CI.
 > Os demais itens mantêm os estados abaixo.
 > Nenhum status parcial significa compatibilidade completa.
 

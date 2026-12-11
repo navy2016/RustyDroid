@@ -117,11 +117,11 @@ fn newpipe_attach_base_context_does_not_regress_preferences_and_arrays() {
     );
     assert!(
         !combined.contains(
-            "Landroidx/drawerlayout/widget/DrawerLayout$LayoutParams;-><init>(II)V não resolvido"
+            "Landroid/view/animation/PathInterpolator;-><init>(FFFF)V não resolvido"
         ),
-        "DrawerLayout.LayoutParams constructor resolution regressed: {combined}"
+        "PathInterpolator cubic constructor resolution regressed: {combined}"
     );
     // These are regression markers, not proof of a successful launch. The last
-    // run passed Toolbar setup and stopped in MainActivity.onCreate at
-    // DrawerLayout.LayoutParams.<init>(II); keep the trace visible.
+    // run passed the toolbar and drawer layout parameters, then stopped in
+    // NavigationView construction on PathInterpolator.<init>(FFFF).
 }

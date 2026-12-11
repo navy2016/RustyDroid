@@ -58,6 +58,7 @@ const INTERPOLATORS: &[&str] = &[
     "Landroid/view/animation/AnticipateOvershootInterpolator;",
     "Landroid/view/animation/BounceInterpolator;",
     "Landroid/view/animation/CycleInterpolator;",
+    "Landroid/view/animation/PathInterpolator;",
 ];
 
 #[cold]
@@ -1282,6 +1283,9 @@ fn interpolator_instance(
     args: &[Value],
 ) -> Result<Option<Value>, VmExit> {
     if name == "<init>" {
+        if class == "Landroid/view/animation/PathInterpolator;" && sig != "(FFFF)V" {
+            return Ok(None);
+        }
         // AttributeSet constructors use the same defaults in the host model;
         // there is no styled attribute array behind them in these tests.
         let first_float = if sig.contains('F') {
@@ -1317,6 +1321,20 @@ fn interpolator_instance(
                 }
                 let cycles = if sig.contains('F') { first_float } else { 1.0 };
                 put(vm, recv, "mCycles", Value::Float(cycles))?;
+            }
+            "Landroid/view/animation/PathInterpolator;" if sig == "(FFFF)V" => {
+                let control = [farg(args, 0), farg(args, 1), farg(args, 2), farg(args, 3)];
+                let [x1, _, x2, _] = control;
+                if control.iter().any(|value| !value.is_finite())
+                    || !(0.0..=1.0).contains(&x1)
+                    || !(0.0..=1.0).contains(&x2)
+                    || x1 > x2
+                {
+                    return Err(iae("The Path cannot loop back on itself."));
+                }
+                for (index, value) in control.into_iter().enumerate() {
+                    put(vm, recv, ["mX1", "mY1", "mX2", "mY2"][index], Value::Float(value))?;
+                }
             }
             _ => {}
         }
@@ -1384,6 +1402,38 @@ fn interpolator_instance(
         "Landroid/view/animation/CycleInterpolator;" => {
             let cycles = ffield(vm, recv, "mCycles", 1.0);
             (2.0 * cycles as f64 * std::f64::consts::PI * input as f64).sin() as f32
+        }
+        "Landroid/view/animation/PathInterpolator;" => {
+            if input <= 0.0 {
+                return Ok(Some(Value::Float(0.0)));
+            }
+            if input >= 1.0 {
+                return Ok(Some(Value::Float(1.0)));
+            }
+            let (x1, y1, x2, y2) = (
+                ffield(vm, recv, "mX1", 0.0),
+                ffield(vm, recv, "mY1", 0.0),
+                ffield(vm, recv, "mX2", 1.0),
+                ffield(vm, recv, "mY2", 1.0),
+            );
+            let cubic = |t: f32, p1: f32, p2: f32| {
+                let one_minus_t = 1.0 - t;
+                3.0 * one_minus_t * one_minus_t * t * p1
+                    + 3.0 * one_minus_t * t * t * p2
+                    + t * t * t
+            };
+            let (mut low, mut high) = (0.0, 1.0);
+            let mut t = 0.5;
+            while high - low > 0.002 {
+                let x = cubic(t, x1, x2);
+                if x < input {
+                    low = t;
+                } else {
+                    high = t;
+                }
+                t = (low + high) * 0.5;
+            }
+            cubic(t, y1, y2)
         }
         _ => return Ok(None),
     };

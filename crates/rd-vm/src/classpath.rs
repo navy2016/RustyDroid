@@ -3078,6 +3078,13 @@ fn builtin_interfaces(class: &str) -> Option<&'static [&'static str]> {
         "Landroid/window/OnBackAnimationCallback;" => {
             Some(&["Landroid/window/OnBackInvokedCallback;"])
         }
+        "Landroid/view/animation/Interpolator;" => {
+            Some(&["Landroid/animation/TimeInterpolator;"])
+        }
+        "Landroid/view/animation/PathInterpolator;" => Some(&[
+            "Landroid/view/animation/Interpolator;",
+            "Landroid/animation/TimeInterpolator;",
+        ]),
         "Ljava/text/Format;"
         | "Ljava/text/NumberFormat;"
         | "Ljava/text/DecimalFormat;"

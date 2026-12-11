@@ -620,6 +620,81 @@ fn view_animation_interpolators_match_aosp_formulas() {
     assert_eq!(exact.to_bits(), 0x3e15_f61a);
 }
 
+#[test]
+fn path_interpolator_solves_cubic_bezier_and_rejects_non_monotonic_control_points() {
+    let mut engine = engine_of(&DexBuilder::new());
+    let class = "Landroid/view/animation/PathInterpolator;";
+    assert!(engine
+        .cp
+        .is_subtype(class, "Landroid/view/animation/Interpolator;"));
+    assert!(engine
+        .cp
+        .is_subtype(class, "Landroid/animation/TimeInterpolator;"));
+    assert_close(
+        interpolation(
+            &mut engine,
+            class,
+            "(FFFF)V",
+            &[
+                Value::Float(0.4),
+                Value::Float(0.0),
+                Value::Float(0.2),
+                Value::Float(1.0),
+            ],
+            0.0,
+        ),
+        0.0,
+    );
+    assert_close(
+        interpolation(
+            &mut engine,
+            class,
+            "(FFFF)V",
+            &[
+                Value::Float(0.4),
+                Value::Float(0.0),
+                Value::Float(0.2),
+                Value::Float(1.0),
+            ],
+            0.5,
+        ),
+        0.7756,
+    );
+    assert_close(
+        interpolation(
+            &mut engine,
+            class,
+            "(FFFF)V",
+            &[
+                Value::Float(0.4),
+                Value::Float(0.0),
+                Value::Float(0.2),
+                Value::Float(1.0),
+            ],
+            1.0,
+        ),
+        1.0,
+    );
+
+    let invalid = instance(&mut engine, class);
+    match engine.invoke_instance(
+        invalid,
+        "<init>",
+        "(FFFF)V",
+        &[
+            Value::Float(0.8),
+            Value::Float(0.0),
+            Value::Float(0.2),
+            Value::Float(1.0),
+        ],
+    ) {
+        Err(VmExit::Exception(t)) => {
+            assert_eq!(t.class, "Ljava/lang/IllegalArgumentException;")
+        }
+        other => panic!("expected IllegalArgumentException, got {other:?}"),
+    }
+}
+
 fn account(engine: &mut Engine, name: &str, ty: &str) -> ObjRef {
     let account = instance(engine, ACCOUNT);
     let name = text(engine, name);
