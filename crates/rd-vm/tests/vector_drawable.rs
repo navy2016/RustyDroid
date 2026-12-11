@@ -31,7 +31,7 @@ fn vector_axml() -> Vec<u8> {
                         "pathData",
                         AxVal::Str("M0,0 L24,0 L24,24 Z".to_string()),
                     ),
-                    apkfix::a(true, "fillColor", AxVal::Int(0xFF00_FF00u32 as i32)),
+                    apkfix::a(true, "fillColor", AxVal::Ref(0x0106_000c)),
                 ],
                 vec![],
             ),
@@ -46,7 +46,7 @@ fn vector_axml() -> Vec<u8> {
                     "path",
                     vec![
                         apkfix::a(true, "pathData", AxVal::Str("M1,1 L2,1 L2,2 Z".to_string())),
-                        apkfix::a(true, "fillColor", AxVal::Int(0xFFFF_0000u32 as i32)),
+                        apkfix::a(true, "fillColor", AxVal::Ref(0x0106_000c)),
                     ],
                     vec![],
                 )],

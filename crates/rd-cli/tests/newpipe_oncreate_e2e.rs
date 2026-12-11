@@ -25,7 +25,7 @@ fn repo_root() -> PathBuf {
 }
 
 #[test]
-fn newpipe_app_oncreate_gets_past_preferences_and_array_resources() {
+fn newpipe_attach_base_context_does_not_regress_preferences_and_arrays() {
     let override_apk = std::env::var_os("RD_NEWPIPE_GOLDEN_APK").map(PathBuf::from);
     let apk = override_apk
         .clone()
@@ -57,7 +57,14 @@ fn newpipe_app_oncreate_gets_past_preferences_and_array_resources() {
         String::from_utf8_lossy(&out.stderr)
     );
     eprintln!("NewPipe rd app run exit status: {}", out.status);
-    for line in combined.lines().rev().take(20).collect::<Vec<_>>().into_iter().rev() {
+    for line in combined
+        .lines()
+        .rev()
+        .take(20)
+        .collect::<Vec<_>>()
+        .into_iter()
+        .rev()
+    {
         eprintln!("{line}");
     }
 
@@ -108,7 +115,11 @@ fn newpipe_app_oncreate_gets_past_preferences_and_array_resources() {
         !combined.contains("SocketFactory;->getDefault"),
         "javax.net.SocketFactory.getDefault voltou a faltar: {combined}"
     );
-    // These are regression markers, not proof of a successful launch: with
-    // NewPipe 0.29.3 the current first blocker is java.lang.reflect.Proxy in
-    // ACRA during attachBaseContext, before Application.onCreate.
+    assert!(
+        !combined.contains("res/hq.xml) não é rasterizado"),
+        "framework color reference in NewPipe's vector drawable regressed: {combined}"
+    );
+    // These are regression markers, not proof of a successful launch. The
+    // last run reached MainActivity.onCreate, then stopped on a framework color
+    // reference in res/hq.xml; keep the full trace visible to identify the next gap.
 }

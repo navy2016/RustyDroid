@@ -1,10 +1,11 @@
 # Target apps: must run end-to-end on RustyDroid
 
 > Requisito do dono (2026-11-01). Lista de apps que **devem rodar de ponta a ponta**
-> no RustyDroid. Este documento é o registro de escopo e de status. Status significa
-> apenas o que tem evidência reproduzível: Comprix tem um fluxo MCP parcial registrado
-> em [comprix-e2e.md](comprix-e2e.md); os demais itens continuam nos estados indicados
-> abaixo. Nenhum status parcial significa compatibilidade completa.
+> no RustyDroid. Este documento registra escopo e status com base em evidência
+> reproduzível: Comprix tem um fluxo MCP parcial em [comprix-e2e.md](comprix-e2e.md);
+> NewPipe v0.29.3 tem uma execução parcial com APK upstream verificado por SHA-256,
+> mas ainda não alcança o primeiro frame. Os demais itens mantêm os estados abaixo.
+> Nenhum status parcial significa compatibilidade completa.
 
 ## O que "ponta a ponta" significa (critério proposto)
 

@@ -538,7 +538,7 @@ fn vector_drawable_for(vm: &mut Engine, path: &str) -> Result<Option<Value>, VmE
         match c {
             RawColor::Literal(v) => Some(v),
             RawColor::Ref(id) => match value_of(vm, id as i32) {
-                Ok(ResolvedValue::Integer(v)) => Some(v as u32),
+                Ok(ResolvedValue::Integer(v) | ResolvedValue::Color(v)) => Some(v as u32),
                 _ => None,
             },
         }

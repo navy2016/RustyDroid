@@ -70,7 +70,7 @@ jobs:
             https://github.com/TeamNewPipe/NewPipe/releases/download/v0.29.3/NewPipe_v0.29.3.apk
           echo '0ab2b9b5103bd3173cb4540f9a2fe660d93a44ac17254e7d13b26d1d8f012192  '"$RD_NEWPIPE_GOLDEN_APK" | sha256sum --check --strict
           cargo test --locked -p rd-cli --test newpipe_oncreate_e2e \
-            newpipe_app_oncreate_gets_past_preferences_and_array_resources -- \
+            newpipe_attach_base_context_does_not_regress_preferences_and_arrays -- \
             --exact --nocapture
 
       - name: List what we actually have
