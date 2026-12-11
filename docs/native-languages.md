@@ -190,6 +190,34 @@ MCP `native_state` includes JS/host-call metrics, and modified bundles or a
 forced non-ARM64 ABI fail closed. Evidence is written under
 `target/native-languages/evidence/react-native/`.
 
+## Source-built network APK gate
+
+The same pinned Android build emits `network-open.apk`, `network-no-internet.apk`
+and `network-strict.apk` from [the network probe source](../golden/network/java/MainActivity.java).
+They share compiled Java/D8 bytecode but differ in manifest network permissions
+and cleartext policy. They are signed project-owned APKs, not third-party apps.
+
+```sh
+python3 scripts/http-mcp-smoke.py --rd target/debug/rd \
+  --apks target/native-languages/apks --out target/network-evidence
+```
+
+The MCP stdio client installs and launches the app, edits its URL/payload fields,
+taps its buttons, waits for the guest Thread/Handler result and checks the visible
+text and PNG. A loopback server supplies a fresh random response and records
+actual GET/POST bytes. The test includes chunked responses, same-origin redirects,
+404 error bodies, missing `INTERNET`, manifest cleartext denial, and API 37 local
+permission grant/revoke against a server on the host's private interface. An
+untrusted HTTPS peer must receive no HTTP plaintext; trusted TLS/hostname checks
+remain in the Rust unit tests. It does not claim successful HTTPS to arbitrary
+production hosts or complete `networkSecurityConfig` support.
+
+Each runtime SDK 26–37 is queried from the app's DEX and exercised with targetSdk
+37. This is a transport/permission matrix, not complete Android API coverage.
+The CI repeats the signed APKs on native Alpine musl ARM64; only Python/OpenSSL
+test-server tools are added inside that ephemeral CI container. Transcript,
+request records, APK hashes and screenshots accompany the gate result.
+
 ## Explicit limits
 
 This demonstrates **bounded real execution**, not universal C/C++/Rust Android

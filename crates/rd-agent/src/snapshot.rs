@@ -139,12 +139,17 @@ pub struct PendingSnapshot {
     pub loaded: LoadedSnapshot,
 }
 
-fn snapshot_dir(key: &str) -> PathBuf {
-    snapshot_root().join(key)
-}
-
 fn load_snapshot(key: &str) -> Option<LoadedSnapshot> {
-    let dir = snapshot_dir(key);
+    let root = snapshot_root();
+    let lock = std::fs::OpenOptions::new()
+        .read(true)
+        .write(true)
+        .create(true)
+        .truncate(false)
+        .open(root.join(format!(".{key}.lock")))
+        .ok()?;
+    lock.lock_shared().ok()?;
+    let dir = root.join(key);
     let meta: serde_json::Value =
         serde_json::from_str(&std::fs::read_to_string(dir.join("meta.json")).ok()?).ok()?;
     if meta.get("format").and_then(|v| v.as_u64()) != Some(1) {
@@ -167,8 +172,6 @@ fn load_snapshot(key: &str) -> Option<LoadedSnapshot> {
     })
 }
 
-/// Store race-safely: stage into a thread-unique temp sibling dir, then swap
-/// into place without creating an empty window for concurrent readers/writers.
 fn store_snapshot(
     key: &str,
     meta: &serde_json::Value,
@@ -196,32 +199,35 @@ fn store_snapshot(
         let _ = std::fs::remove_dir_all(&tmp);
         return Err(io(e));
     }
-    let dir = snapshot_dir(key);
-    if std::fs::rename(&tmp, &dir).is_ok() {
-        return Ok(());
-    }
-    // Target already exists (non-empty dir rename fails on POSIX/Windows):
-    // move the previous directory aside, swap the new one in, then clean up.
-    let old = root.join(format!(".{key}.old-{pid}-{seq}"));
-    let _ = std::fs::remove_dir_all(&old);
-    if std::fs::rename(&dir, &old).is_ok() {
-        let swapped = std::fs::rename(&tmp, &dir);
-        let _ = std::fs::remove_dir_all(&old);
-        if swapped.is_ok() {
-            return Ok(());
+    // Keep the lock inode outside the swapped directory, shared with readers
+    // and other processes so no caller sees a gap or a mixed generation.
+    let commit = (|| -> std::io::Result<()> {
+        let lock = std::fs::OpenOptions::new()
+            .read(true)
+            .write(true)
+            .create(true)
+            .truncate(false)
+            .open(root.join(format!(".{key}.lock")))?;
+        lock.lock()?;
+        let dir = root.join(key);
+        match std::fs::rename(&tmp, &dir) {
+            Ok(()) => return Ok(()),
+            Err(error) if !dir.is_dir() => return Err(error),
+            Err(_) => {}
         }
+        let old = root.join(format!(".{key}.old-{pid}-{seq}"));
+        std::fs::rename(&dir, &old)?;
+        if let Err(error) = std::fs::rename(&tmp, &dir) {
+            std::fs::rename(&old, &dir)?;
+            return Err(error);
+        }
+        let _ = std::fs::remove_dir_all(&old);
+        Ok(())
+    })();
+    if commit.is_err() {
+        let _ = std::fs::remove_dir_all(&tmp);
     }
-    // If another writer concurrently populated `dir` with the same content key,
-    // clean up our staged copy instead of failing.
-    let _ = std::fs::remove_dir_all(&tmp);
-    if dir.join("meta.json").is_file() {
-        return Ok(());
-    }
-    Err(RdError::new(
-        "IO_ERROR",
-        format!("snapshot store: failed to commit {}", dir.display()),
-        MODULE_ID,
-    ))
+    commit.map_err(io)
 }
 
 impl AgentSession {

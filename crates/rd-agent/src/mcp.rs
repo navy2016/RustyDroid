@@ -7192,28 +7192,49 @@ mod tests {
             "package": "com.example.race",
             "activity": ".Main",
         });
-        let png = b"\x89PNG\r\n\x1a\nfake".to_vec();
-        std::thread::scope(|scope| {
+        let initial = b"\x89PNG\r\n\x1a\n.Main";
+        store_snapshot(key, &meta, initial, ".Main", ".Main").unwrap();
+        let barrier = std::sync::Barrier::new(12);
+        let outcomes = std::thread::scope(|scope| {
             let mut handles = Vec::new();
-            for _ in 0..8 {
+            for worker in 0..12 {
+                let barrier = &barrier;
                 let meta = meta.clone();
-                let png = png.clone();
                 handles.push(scope.spawn(move || {
-                    store_snapshot(key, &meta, &png, "screen", "{}").expect("store ok");
+                    barrier.wait();
+                    for generation in 0..32 {
+                        if worker < 8 {
+                            let label = format!("{worker}:{generation}");
+                            let mut meta = meta.clone();
+                            meta["activity"] = serde_json::json!(label);
+                            let mut png = b"\x89PNG\r\n\x1a\n".to_vec();
+                            png.extend_from_slice(label.as_bytes());
+                            store_snapshot(key, &meta, &png, &label, &label)
+                                .expect("concurrent snapshot commit");
+                        }
+                        let loaded = load_snapshot(key).expect("no reader-visible gap");
+                        assert_eq!(loaded.package, "com.example.race");
+                        assert_eq!(loaded.observe_text, loaded.activity);
+                        assert_eq!(loaded.observe_json, loaded.activity);
+                        assert_eq!(&loaded.png[8..], loaded.activity.as_bytes());
+                    }
                 }));
             }
-            for h in handles {
-                h.join().unwrap();
-            }
+            handles.into_iter().map(|h| h.join()).collect::<Vec<_>>()
         });
-        let loaded = load_snapshot(key).expect("snapshot loadable after concurrent writes");
-        assert_eq!(loaded.package, "com.example.race");
-
         match prev {
             Some(v) => std::env::set_var("RD_SNAPSHOT_DIR", v),
             None => std::env::remove_var("RD_SNAPSHOT_DIR"),
         }
+        let entries: Vec<_> = std::fs::read_dir(&dir)
+            .unwrap()
+            .map(|entry| entry.unwrap().file_name())
+            .collect();
         let _ = std::fs::remove_dir_all(&dir);
+        for outcome in outcomes {
+            outcome.unwrap();
+        }
+        assert_eq!(entries.len(), 2, "only snapshot and persistent lock remain");
     }
     include!("ui_tools_tests.rs");
     include!("runtime_tools_tests.rs");

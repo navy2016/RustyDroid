@@ -128,5 +128,29 @@ with zipfile.ZipFile(react_native_apk) as z:
  if rn_libs != ['lib/arm64-v8a/librdcalc.so'] or z.read('assets/index.android.bundle') != (Path(__file__).resolve().parents[2]/'tools/rn-js-spike/fixtures/index.android.bundle').read_bytes():
   raise RuntimeError('React Native fixture APK contents do not match the source bundle and single ARM64 library')
 manifest['apks'].append({'language':label,'id':ident,'engine':'react-native','tag':tag,'package':'org.rustydroid.demo.reactnative','apk':react_native_apk.name,'sha256':sha(react_native_apk),'bundle_sha256':sha(Path(__file__).resolve().parents[2]/'tools/rn-js-spike/fixtures/index.android.bundle'),'supported_abis':['arm64-v8a'],'libraries':{'arm64-v8a':{'sha256':sha(lib),'bytes':lib.stat().st_size,'elf_machine':lib_e_machine}},'signing':'debug-only generated certificate; never use for production','limitations':'project-owned source bundle bridge demo; not the React Native framework or Hermes'})
+network = ROOT / 'golden/network'
+w = WORK / 'network'
+for directory in ('generated', 'classes', 'dex'):
+ (w / directory).mkdir(parents=True, exist_ok=True)
+network_sources = {str(path.relative_to(ROOT)): sha(path) for path in network.rglob('*') if path.is_file()}
+for variant, internet, cleartext in [('open', True, True), ('no-internet', False, True), ('strict', True, False)]:
+ text = (network / 'AndroidManifest.xml').read_text()
+ text = text.replace('@INTERNET@', '<uses-permission android:name="android.permission.INTERNET"/>' if internet else '')
+ text = text.replace('@CLEARTEXT@', 'true' if cleartext else 'false')
+ (w / 'AndroidManifest.xml').write_text(text)
+ run('aapt', 'package', '-f', '-M', w / 'AndroidManifest.xml', '-S', network / 'res', '-I', android, '-F', w / 'base.apk', '-J', w / 'generated')
+ if variant == 'open':
+  run('javac', '--release', '8', '-cp', android, '-d', w / 'classes', *list((network / 'java').glob('*.java')), *list((w / 'generated').rglob('*.java')))
+  run('java', '-cp', CACHE / 'r8.jar', 'com.android.tools.r8.D8', '--lib', android, '--min-api', '26', '--output', w / 'dex', *list((w / 'classes').rglob('*.class')))
+ unsigned = w / f'{variant}-unsigned.apk'
+ shutil.copy2(w / 'base.apk', unsigned)
+ with zipfile.ZipFile(unsigned, 'a', compression=zipfile.ZIP_DEFLATED) as archive:
+  archive.write(w / 'dex/classes.dex', 'classes.dex')
+ aligned = w / f'{variant}-aligned.apk'
+ run('zipalign', '-f', '4', unsigned, aligned)
+ apk = OUT / f'network-{variant}.apk'
+ run('apksigner', 'sign', '--ks', key, '--ks-pass', 'pass:android', '--key-pass', 'pass:android', '--out', apk, aligned)
+ run('apksigner', 'verify', '--verbose', apk)
+ manifest['apks'].append({'id': f'network-{variant}', 'language': 'Java', 'package': 'org.rustydroid.demo.network', 'apk': apk.name, 'sha256': sha(apk), 'dex_sha256': sha(w / 'dex/classes.dex'), 'source_sha256': network_sources, 'internet': internet, 'cleartext': cleartext, 'min_sdk': 26, 'target_sdk': 37, 'signing': 'debug-only generated certificate; never use for production', 'limitations': 'project-owned URLConnection probe; not third-party APK compatibility'})
 (OUT/'provenance.json').write_text(json.dumps(manifest,indent=2)+'\n')
 print(f'{len(manifest["apks"])} signed APK variants and compiler/source/library provenance:',OUT)

@@ -1,0 +1,7 @@
+<resources>
+    <item type="id" name="endpoint"/>
+    <item type="id" name="payload"/>
+    <item type="id" name="get"/>
+    <item type="id" name="post"/>
+    <item type="id" name="result"/>
+</resources>

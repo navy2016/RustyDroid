@@ -1,0 +1,13 @@
+<manifest xmlns:android="http://schemas.android.com/apk/res/android" package="org.rustydroid.demo.network" android:versionCode="1" android:versionName="1.0">
+    <uses-sdk android:minSdkVersion="26" android:targetSdkVersion="37"/>
+    @INTERNET@
+    <uses-permission android:name="android.permission.ACCESS_LOCAL_NETWORK"/>
+    <application android:label="Network workbench" android:theme="@android:style/Theme.Material.Light.NoActionBar" android:usesCleartextTraffic="@CLEARTEXT@">
+        <activity android:name="org.rustydroid.demo.network.MainActivity" android:exported="true">
+            <intent-filter>
+                <action android:name="android.intent.action.MAIN"/>
+                <category android:name="android.intent.category.LAUNCHER"/>
+            </intent-filter>
+        </activity>
+    </application>
+</manifest>

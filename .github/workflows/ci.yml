@@ -412,10 +412,15 @@ jobs:
 
   alpine-musl-arm64:
     name: Alpine musl ARM64 runtime
+    needs: native-languages
     runs-on: ubuntu-24.04-arm
     timeout-minutes: 45
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - uses: actions/download-artifact@3e5f45b2cfb9172054b4087a40e8e0b5a5461e7c # v8.0.1
+        with:
+          name: native-languages-apks-and-mcp-evidence
+          path: target/network-artifact
       - name: Test native Alpine ARM64 worker and API 37 gates
         run: |
           docker run --rm -i \
@@ -427,14 +432,25 @@ jobs:
           export CARGO_BUILD_JOBS=2 CARGO_INCREMENTAL=0 CARGO_PROFILE_DEV_DEBUG=0
           test "$(apk --print-arch)" = aarch64
           rustc -vV
+          apk add --no-cache python3 openssl
           cargo test -p rd-framework --locked
+          cargo test -p rd-vm --test jhttp_url --locked
+          cargo test -p rd-agent --lib store_snapshot_handles_concurrent_writers_for_same_key --locked
           cargo test -p rd-engine-react-native --features worker --locked
           cargo build -p rd-cli --no-default-features --features react-native-engine --locked
           result="$(busybox timeout -s KILL -k 1 5 /bin/sh -c 'ulimit -v 524288 -t 3 -s 8192 -n 32 -c 0 || exit 125; exec "$@"' rustydroid-js-worker target/debug/rd __react-native-worker < tools/rn-js-spike/fixtures/index.android.bundle)"
           printf '%s' "$result"
           case "$result" in *'"value":5'*) ;; *) exit 1 ;; esac
           case "$result" in *'"host_calls":1'*) ;; *) exit 1 ;; esac
+          python3 scripts/http-mcp-smoke.py --rd target/debug/rd \
+            --apks target/network-artifact/apks --out target/network-alpine-evidence
           ALPINE
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        if: always()
+        with:
+          name: network-alpine-arm64-evidence
+          path: target/network-alpine-evidence/
+          retention-days: 7
 
   native-languages:
     name: C/C++/Rust signed APKs, 3 ABIs, Boa/ARM64 demo, and all registered tools
@@ -473,7 +489,7 @@ jobs:
       - name: Android packaging and isolated guest execution prerequisites
         run: |
           sudo apt-get update -qq
-          sudo apt-get install -y aapt apksigner zipalign unzip
+          sudo apt-get install -y aapt apksigner zipalign unzip openssl
           python -m pip install unicorn==2.1.4
       - name: Build source APKs, adapter API tests, and positive full MCP matrices
         run: |
