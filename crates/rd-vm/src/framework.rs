@@ -2382,11 +2382,6 @@ impl Engine {
         }
     }
 
-    /// M5 — digitação no "foco": o modelo host ainda não rastreia foco real
-    /// (issue #54 — focusable é honesto=false até o modelo rastrear); a
-    /// política v1 digita na PRIMEIRA EditText visível+habilitada da árvore
-    /// (padrão de telas single-input). `replace=true` substitui; default
-    /// (false) anexa — semântica de digitação. Devolve o texto final.
     pub fn type_text(&mut self, text: &str, replace: bool) -> Result<String, VmExit> {
         let Some(activity) = self.fw.current_activity else {
             return Err(crate::err::vm_error(
@@ -2417,9 +2412,13 @@ impl Engine {
             )
             .into());
         };
+        let target = self
+            .fw
+            .focused_view
+            .filter(|focused| self.find_edit_text(*focused, 0).ok().flatten() == Some(*focused))
+            .unwrap_or(target);
         #[cfg(feature = "advanced-components")]
         {
-            let target = self.fw.m9.focused.unwrap_or(target);
             self.m9_focus(target)?;
             if replace {
                 let n = self.view_text(target)?.encode_utf16().count();

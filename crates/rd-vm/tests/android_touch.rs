@@ -132,6 +132,50 @@ fn clickable_view_consumes_tap_and_performs_click_on_up() {
 }
 
 #[test]
+fn tapping_between_editors_routes_typing_to_the_selected_editor() {
+    let mut e = Engine::new(vec![], rd_vm::VmConfig::default());
+    let activity = view_of(&mut e, "Landroid/app/Activity;");
+    e.fw.current_activity = Some(activity);
+    let root = view_of(&mut e, "Landroid/widget/LinearLayout;");
+    e.invoke_instance(root, "setOrientation", "(I)V", &[Value::Int(1)])
+        .unwrap();
+    let first = view_of(&mut e, "Landroid/widget/EditText;");
+    let second = view_of(&mut e, "Landroid/widget/EditText;");
+    for editor in [first, second] {
+        e.invoke_instance(root, "addView", "(Landroid/view/View;)V", &[Value::Obj(editor)])
+            .unwrap();
+    }
+    e.invoke_instance(
+        activity,
+        "setContentView",
+        "(Landroid/view/View;)V",
+        &[Value::Obj(root)],
+    )
+    .unwrap();
+    e.ensure_laid_out().unwrap();
+    for (editor, text) in [(first, "url"), (second, "body"), (first, "next-url")] {
+        let (x, y) = match e.fw.get(editor) {
+            Some(HostObj::View { x, y, w, h, .. }) => (x + w / 2, y + h / 2),
+            _ => panic!("editor view"),
+        };
+        assert!(e.touch_app(x, y).unwrap());
+        assert_eq!(e.type_text(text, true).unwrap(), text);
+        assert_eq!(e.view_text(editor).unwrap(), text);
+    }
+    assert_eq!(e.view_text(first).unwrap(), "next-url");
+    assert_eq!(e.view_text(second).unwrap(), "body");
+    assert!(dispatch(&mut e, second, 0, 1.0, 1.0));
+    assert!(dispatch(&mut e, second, 3, 1.0, 1.0));
+    assert!(dispatch(&mut e, second, 1, 1.0, 1.0));
+    assert_eq!(e.type_text("!", false).unwrap(), "next-url!");
+    e.invoke_instance(second, "setEnabled", "(Z)V", &[Value::Int(0)])
+        .unwrap();
+    assert!(!dispatch(&mut e, second, 0, 1.0, 1.0));
+    assert!(!dispatch(&mut e, second, 1, 1.0, 1.0));
+    assert_eq!(e.view_text(second).unwrap(), "body");
+}
+
+#[test]
 fn unclickable_view_returns_false_and_never_performs_click() {
     let (b, _f) = tab_like_builder();
     let mut e = engine_of(&b);

@@ -2299,7 +2299,11 @@ pub(crate) fn view_on_touch_event_default(
             ..
         })
     );
-    if !clickable {
+    let editor = vm
+        .cp
+        .is_subtype(vm.heap.class_of(v)?, "Landroid/widget/EditText;");
+    let enabled = matches!(vm.fw.get(v), Some(HostObj::View { enabled: true, .. }));
+    if !clickable && !(editor && enabled) {
         return Ok(false);
     }
     let action = match vm.heap.get_field(ev, "rd_action") {
@@ -2314,7 +2318,12 @@ pub(crate) fn view_on_touch_event_default(
         crate::android_motion::ACTION_UP => {
             let pressed = prop(vm, v, "rd_pressed").unwrap_or(0);
             set_prop(vm, v, "rd_pressed", 0);
-            if pressed != 0 {
+            if pressed != 0 && enabled {
+                if editor {
+                    move_focus(vm, Some(v), 0)?;
+                    #[cfg(feature = "advanced-components")]
+                    vm.m9_focus(v)?;
+                }
                 // AOSP performClickInternal: the DEX `performClick` override
                 // runs first (Material TabView.select and friends); when none
                 // exists the host listener dispatch plays View.performClick
