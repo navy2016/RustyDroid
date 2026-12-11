@@ -111,8 +111,7 @@ fn local_network_timeout() -> VmExit {
 fn tls_client_config() -> Arc<ClientConfig> {
     let roots = {
         #[cfg(test)]
-        if let Some(roots) = TEST_TLS_ROOTS.with_borrow(Clone::clone)
-        {
+        if let Some(roots) = TEST_TLS_ROOTS.with_borrow(Clone::clone) {
             roots
         } else {
             RootCertStore::from_iter(webpki_roots::TLS_SERVER_ROOTS.iter().cloned())
@@ -395,7 +394,11 @@ fn resolve_addresses(host: &str, port: u16) -> Result<Vec<SocketAddr>, VmExit> {
     resolve_addresses_with_timeout(host, port, DNS_TIMEOUT)
 }
 
-fn resolve_addresses_with_timeout(host: &str, port: u16, timeout: Duration) -> Result<Vec<SocketAddr>, VmExit> {
+fn resolve_addresses_with_timeout(
+    host: &str,
+    port: u16,
+    timeout: Duration,
+) -> Result<Vec<SocketAddr>, VmExit> {
     if let Ok(address) = host.parse::<IpAddr>() {
         return Ok(vec![SocketAddr::new(address, port)]);
     }
@@ -530,12 +533,20 @@ pub(crate) fn open_http_transport(
     deadline: Instant,
 ) -> Result<(HttpTransport, SocketAddr), VmExit> {
     require_internet(vm)?;
-    if vm.runtime_sdk >= 37 && vm.target_sdk >= 37 && !granted(vm, ACCESS_LOCAL_NETWORK)
-        && host.trim_end_matches('.').to_ascii_lowercase().ends_with(".local")
+    if vm.runtime_sdk >= 37
+        && vm.target_sdk >= 37
+        && !granted(vm, ACCESS_LOCAL_NETWORK)
+        && host
+            .trim_end_matches('.')
+            .to_ascii_lowercase()
+            .ends_with(".local")
     {
         return Err(local_network_timeout());
     }
     let connect_deadline = (Instant::now() + connect_timeout).min(deadline);
+    if connect_deadline <= Instant::now() {
+        return Err(io_exception(std::io::ErrorKind::TimedOut.into()));
+    }
     let addresses = resolve_addresses_with_timeout(
         host,
         port,
@@ -550,9 +561,16 @@ pub(crate) fn open_http_transport(
         }
         let stream = match TcpStream::connect_timeout(&address, remaining) {
             Ok(stream) => stream,
-            Err(error) => { last_error = error; continue; }
+            Err(error) => {
+                last_error = error;
+                continue;
+            }
         };
-        let stream = DeadlineTcp { stream, deadline: connect_deadline, timeout: read_timeout };
+        let stream = DeadlineTcp {
+            stream,
+            deadline: connect_deadline,
+            timeout: read_timeout,
+        };
         let transport = if tls {
             let server_name = ServerName::try_from(host.to_string())
                 .map_err(|error| tls_exception(error.to_string()))?;
@@ -561,7 +579,10 @@ pub(crate) fn open_http_transport(
             let mut tls = StreamOwned::new(connection, stream);
             while tls.conn.is_handshaking() {
                 tls.conn.complete_io(&mut tls.sock).map_err(|error| {
-                    if matches!(error.kind(), std::io::ErrorKind::TimedOut | std::io::ErrorKind::WouldBlock) {
+                    if matches!(
+                        error.kind(),
+                        std::io::ErrorKind::TimedOut | std::io::ErrorKind::WouldBlock
+                    ) {
                         io_exception(error)
                     } else {
                         tls_exception(error.to_string())
@@ -575,7 +596,19 @@ pub(crate) fn open_http_transport(
         };
         return Ok((transport, address));
     }
-    Err(exception("Ljava/net/ConnectException;", last_error.to_string()))
+    if Instant::now() >= connect_deadline {
+        return Err(io_exception(std::io::ErrorKind::TimedOut.into()));
+    }
+    if matches!(
+        last_error.kind(),
+        std::io::ErrorKind::TimedOut | std::io::ErrorKind::WouldBlock
+    ) {
+        return Err(io_exception(last_error));
+    }
+    Err(exception(
+        "Ljava/net/ConnectException;",
+        last_error.to_string(),
+    ))
 }
 
 fn connect_socket(
@@ -1536,6 +1569,25 @@ mod tests {
         assert_eq!(&response, b"pong");
         close_socket(&mut engine, socket).expect("close TLS socket");
         server.join().expect("TLS server");
+    }
+
+    #[test]
+    fn http_expired_deadline_fails_before_dns_or_connect() {
+        let vm = engine(37, 37, false);
+        let result = open_http_transport(
+            &vm,
+            "not-resolved.invalid",
+            443,
+            true,
+            Duration::from_secs(5),
+            Duration::from_secs(5),
+            Instant::now(),
+        );
+        assert!(matches!(
+            result,
+            Err(VmExit::Exception(Throwable { class, .. }))
+                if class == "Ljava/net/SocketTimeoutException;"
+        ));
     }
 
     #[test]

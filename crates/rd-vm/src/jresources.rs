@@ -66,7 +66,12 @@ pub(crate) fn instance_intrinsic(
                 Ok(Some(Value::Obj(conn)))
             }
         }
-        (URL, URL, "getHost" | "getAuthority" | "getPath" | "getFile" | "getQuery" | "getRef", "()Ljava/lang/String;")
+        (
+            URL,
+            URL,
+            "getHost" | "getAuthority" | "getPath" | "getFile" | "getQuery" | "getRef",
+            "()Ljava/lang/String;",
+        )
         | (URL, URL, "getPort" | "getDefaultPort", "()I")
             if network_spec(vm, recv).is_some() =>
         {

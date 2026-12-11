@@ -1222,9 +1222,7 @@ pub(crate) fn builtin_hierarchy(class: &str) -> Option<&'static [&'static str]> 
             Some(&["Ljava/util/ResourceBundle;", "Ljava/lang/Object;"])
         }
         "Ljava/net/URL;" | "Ljava/net/URLConnection;" => Some(OBJECT),
-        "Ljava/net/HttpURLConnection;" => {
-            Some(&["Ljava/net/URLConnection;", "Ljava/lang/Object;"])
-        }
+        "Ljava/net/HttpURLConnection;" => Some(&["Ljava/net/URLConnection;", "Ljava/lang/Object;"]),
         "Ljavax/net/ssl/HttpsURLConnection;" => Some(&[
             "Ljava/net/HttpURLConnection;",
             "Ljava/net/URLConnection;",
