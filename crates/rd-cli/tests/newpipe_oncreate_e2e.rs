@@ -117,11 +117,11 @@ fn newpipe_attach_base_context_does_not_regress_preferences_and_arrays() {
     );
     assert!(
         !combined.contains(
-            "Landroidx/appcompat/widget/Toolbar$LayoutParams;-><init>(II)V não resolvido"
+            "Landroidx/drawerlayout/widget/DrawerLayout$LayoutParams;-><init>(II)V não resolvido"
         ),
-        "Toolbar.LayoutParams constructor resolution regressed: {combined}"
+        "DrawerLayout.LayoutParams constructor resolution regressed: {combined}"
     );
     // These are regression markers, not proof of a successful launch. The last
-    // run passed AppCompatEditText initialization and stopped in MainActivity.onCreate
-    // at Toolbar.LayoutParams.<init>(II); keep the trace visible.
+    // run passed Toolbar setup and stopped in MainActivity.onCreate at
+    // DrawerLayout.LayoutParams.<init>(II); keep the trace visible.
 }

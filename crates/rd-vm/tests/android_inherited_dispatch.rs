@@ -463,15 +463,15 @@ fn inherited_textview_key_listener_round_trips_for_dex_subclass() {
 }
 
 #[test]
-fn toolbar_layout_params_constructor_initializes_dimensions() {
+fn androidx_layout_params_subclass_calls_margin_layout_params_constructor() {
     let mut b = DexBuilder::new();
     let params_class = b.class(
-        "LNewPipeToolbarParams;",
-        "Landroidx/appcompat/widget/Toolbar$LayoutParams;",
+        "LNewPipeDrawerParams;",
+        "Landroidx/drawerlayout/widget/DrawerLayout$LayoutParams;",
     );
     let proto = b.proto_idx("V", vec!["I".into(), "I".into()]);
     let super_ctor = b.method_idx(
-        "Landroidx/appcompat/widget/Toolbar$LayoutParams;",
+        "Landroidx/drawerlayout/widget/DrawerLayout$LayoutParams;",
         proto,
         "<init>",
     );
@@ -489,15 +489,10 @@ fn toolbar_layout_params_constructor_initializes_dimensions() {
     let mut vm = engine_of(&b);
     let params = vm
         .heap
-        .alloc_instance("LNewPipeToolbarParams;".into(), Vec::new())
+        .alloc_instance("LNewPipeDrawerParams;".into(), Vec::new())
         .unwrap();
-    vm.invoke_instance(
-        params,
-        "<init>",
-        "(II)V",
-        &[Value::Int(32), Value::Int(48)],
-    )
-    .unwrap();
+    vm.invoke_instance(params, "<init>", "(II)V", &[Value::Int(32), Value::Int(48)])
+        .unwrap();
     assert_eq!(vm.heap.get_field(params, "width").unwrap(), Value::Int(32));
     assert_eq!(vm.heap.get_field(params, "height").unwrap(), Value::Int(48));
     assert_eq!(

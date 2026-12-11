@@ -300,8 +300,12 @@ pub(crate) fn layout_params_intrinsic(
 ) -> Result<Option<Value>, VmExit> {
     let platform_layout_params =
         mref_class.starts_with("Landroid/") && mref_class.ends_with("LayoutParams;");
-    let toolbar_layout_params = mref_class == "Landroidx/appcompat/widget/Toolbar$LayoutParams;";
-    if !platform_layout_params && !toolbar_layout_params {
+    let androidx_layout_params = mref_class.starts_with("Landroidx/")
+        && mref_class.ends_with("LayoutParams;")
+        && vm
+            .cp
+            .is_subtype(mref_class, "Landroid/view/ViewGroup$LayoutParams;");
+    if !platform_layout_params && !androidx_layout_params {
         return Ok(None);
     }
     let put = |vm: &mut Engine, f: &str, v: Value| -> Result<(), VmExit> {
