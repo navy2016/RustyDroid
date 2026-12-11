@@ -689,6 +689,7 @@ fn call_m8_instance_rooted(
     }
     if mref_class == RECYCLER_HOLDER && name == "<init>" {
         if let Some(v) = oarg(args, 0) {
+            crate::err::put_field_result(vm.heap.put_field(recv, "itemView", Value::Obj(v)))?;
             vm.fw.m8.holders.insert(recv, v);
         }
         return Ok(Some(Value::Null));

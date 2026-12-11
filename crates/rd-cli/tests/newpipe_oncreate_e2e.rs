@@ -116,10 +116,18 @@ fn newpipe_attach_base_context_does_not_regress_preferences_and_arrays() {
         "javax.net.SocketFactory.getDefault voltou a faltar: {combined}"
     );
     assert!(
+        !combined.contains("Landroid/view/animation/PathInterpolator;-><init>(FFFF)V não resolvido"),
+        "PathInterpolator constructor resolution regressed: {combined}"
+    );
+    assert!(
         !combined.contains("tag <CheckedTextView> sem mapeamento no framework host M3"),
         "CheckedTextView host inflation regressed: {combined}"
     );
+    assert!(
+        !combined.contains("invoke em receiver null: Landroid/view/View;->setOnClickListener"),
+        "RecyclerView.ViewHolder.itemView was not initialized: {combined}"
+    );
     // These are regression markers, not proof of a successful launch. The last
-    // run passed PathInterpolator and stopped in NavigationMenuItemView while
-    // inflating the CheckedTextView shorthand.
+    // run inflated CheckedTextView and then failed when Material's adapter read
+    // the DEX-visible RecyclerView.ViewHolder.itemView field.
 }

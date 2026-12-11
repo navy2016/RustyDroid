@@ -48,10 +48,7 @@ fn androidx_widgets_are_framework_subtypes() {
             "Landroidx/appcompat/widget/AppCompatCheckedTextView;",
             "Landroid/widget/CheckedTextView;",
         ),
-        (
-            "Landroid/widget/CheckedTextView;",
-            "Landroid/view/View;",
-        ),
+        ("Landroid/widget/CheckedTextView;", "Landroid/view/View;"),
         (
             "Landroidx/appcompat/widget/AppCompatEditText;",
             "Landroid/widget/EditText;",

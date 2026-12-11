@@ -1149,6 +1149,12 @@ fn m8_recyclerview_populates_from_dex_adapter() {
         }
         other => panic!("recycler não é View host: {other:?}"),
     }
+    for (holder, item_view) in &e.fw.m8.holders {
+        assert_eq!(
+            e.heap.get_field(*holder, "itemView").unwrap(),
+            Value::Obj(*item_view)
+        );
+    }
     // notifyDataSetChanged repopula e conta
     call_m8_instance(
         &mut e,
