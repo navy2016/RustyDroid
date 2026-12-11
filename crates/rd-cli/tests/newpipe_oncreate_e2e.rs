@@ -12,7 +12,8 @@
 //!    collapse into `Preference.mListener` (PR #506).
 //!
 //! The APK is not versioned (GH-05 policy), so the test skips when it is not
-//! present, like the F-Droid `onCreate` E2E and the README smoke tests.
+//! present, like the F-Droid `onCreate` E2E and the README smoke tests. CI can
+//! pass a separately hash-verified upstream release via `RD_NEWPIPE_GOLDEN_APK`.
 
 use std::path::PathBuf;
 use std::process::Command;
@@ -25,8 +26,16 @@ fn repo_root() -> PathBuf {
 
 #[test]
 fn newpipe_app_oncreate_gets_past_preferences_and_array_resources() {
-    let apk = repo_root().join("golden-apks/org.schabi.newpipe.apk");
+    let override_apk = std::env::var_os("RD_NEWPIPE_GOLDEN_APK").map(PathBuf::from);
+    let apk = override_apk
+        .clone()
+        .unwrap_or_else(|| repo_root().join("golden-apks/org.schabi.newpipe.apk"));
     if !apk.exists() {
+        assert!(
+            override_apk.is_none(),
+            "RD_NEWPIPE_GOLDEN_APK points to a missing APK: {}",
+            apk.display()
+        );
         eprintln!(
             "PULANDO: {} ausente — rode ./golden-apks/fetch.sh org.schabi.newpipe",
             apk.display()
@@ -47,6 +56,10 @@ fn newpipe_app_oncreate_gets_past_preferences_and_array_resources() {
         String::from_utf8_lossy(&out.stdout),
         String::from_utf8_lossy(&out.stderr)
     );
+    eprintln!("NewPipe rd app run exit status: {}", out.status);
+    for line in combined.lines().rev().take(20).collect::<Vec<_>>().into_iter().rev() {
+        eprintln!("{line}");
+    }
 
     // NewPipe 0.29.3 (versionCode 1017) calls super.attachBaseContext via
     // an Application method reference. A negative-only test could pass when

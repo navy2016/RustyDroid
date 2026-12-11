@@ -60,6 +60,19 @@ jobs:
         # The three golden APKs of the M1 gate (F-Droid client + two OSS apps).
         run: ./golden-apks/fetch.sh org.schabi.newpipe org.tasks
 
+      - name: Verify and run NewPipe upstream onCreate regression
+        env:
+          RD_NEWPIPE_GOLDEN_APK: ${{ runner.temp }}/NewPipe_v0.29.3.apk
+        run: |
+          set -euo pipefail
+          curl --fail --location --retry 2 --connect-timeout 20 \
+            --output "$RD_NEWPIPE_GOLDEN_APK" \
+            https://github.com/TeamNewPipe/NewPipe/releases/download/v0.29.3/NewPipe_v0.29.3.apk
+          echo '0ab2b9b5103bd3173cb4540f9a2fe660d93a44ac17254e7d13b26d1d8f012192  '"$RD_NEWPIPE_GOLDEN_APK" | sha256sum --check --strict
+          cargo test --locked -p rd-cli --test newpipe_oncreate_e2e \
+            newpipe_app_oncreate_gets_past_preferences_and_array_resources -- \
+            --exact --nocapture
+
       - name: List what we actually have
         run: |
           set -euo pipefail
