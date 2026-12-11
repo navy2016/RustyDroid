@@ -463,6 +463,50 @@ fn inherited_textview_key_listener_round_trips_for_dex_subclass() {
 }
 
 #[test]
+fn toolbar_layout_params_constructor_initializes_dimensions() {
+    let mut b = DexBuilder::new();
+    let params_class = b.class(
+        "LNewPipeToolbarParams;",
+        "Landroidx/appcompat/widget/Toolbar$LayoutParams;",
+    );
+    let proto = b.proto_idx("V", vec!["I".into(), "I".into()]);
+    let super_ctor = b.method_idx(
+        "Landroidx/appcompat/widget/Toolbar$LayoutParams;",
+        proto,
+        "<init>",
+    );
+    let mut code = op35c(0x70, 3, super_ctor, [0, 1, 2, 0, 0]);
+    code.extend(op10x(0x0e));
+    b.direct(
+        params_class,
+        "<init>",
+        "V",
+        vec!["I", "I"],
+        ACC_PUBLIC | ACC_CONSTRUCTOR,
+        Some(b.code(3, 3, 0, code)),
+    );
+
+    let mut vm = engine_of(&b);
+    let params = vm
+        .heap
+        .alloc_instance("LNewPipeToolbarParams;".into(), Vec::new())
+        .unwrap();
+    vm.invoke_instance(
+        params,
+        "<init>",
+        "(II)V",
+        &[Value::Int(32), Value::Int(48)],
+    )
+    .unwrap();
+    assert_eq!(vm.heap.get_field(params, "width").unwrap(), Value::Int(32));
+    assert_eq!(vm.heap.get_field(params, "height").unwrap(), Value::Int(48));
+    assert_eq!(
+        vm.heap.get_field(params, "leftMargin").unwrap(),
+        Value::Int(0)
+    );
+}
+
+#[test]
 fn editable_factory_subclass_calls_platform_super_constructor() {
     let mut b = DexBuilder::new();
     let factory = b.class("LEmojiEditableFactory;", "Landroid/text/Editable$Factory;");

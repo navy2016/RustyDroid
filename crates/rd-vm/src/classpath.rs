@@ -1849,7 +1849,8 @@ pub(crate) fn builtin_hierarchy(class: &str) -> Option<&'static [&'static str]> 
         "Landroidx/drawerlayout/widget/DrawerLayout$LayoutParams;" => Some(MARGIN_LAYOUT_PARAMS),
         "Landroidx/recyclerview/widget/RecyclerView$LayoutParams;" => Some(MARGIN_LAYOUT_PARAMS),
         "Landroidx/viewpager/widget/ViewPager$LayoutParams;" => Some(VIEWGROUP_LAYOUT_PARAMS),
-        "Landroidx/appcompat/widget/LinearLayoutCompat$LayoutParams;" => Some(MARGIN_LAYOUT_PARAMS),
+        "Landroidx/appcompat/widget/LinearLayoutCompat$LayoutParams;"
+        | "Landroidx/appcompat/widget/Toolbar$LayoutParams;" => Some(MARGIN_LAYOUT_PARAMS),
         // Google Material Components (cadeias colapsadas nos intermediários).
         "Lcom/google/android/material/button/MaterialButton;" => Some(&[
             "Landroidx/appcompat/widget/AppCompatButton;",

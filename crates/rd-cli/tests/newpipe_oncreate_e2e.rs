@@ -117,11 +117,11 @@ fn newpipe_attach_base_context_does_not_regress_preferences_and_arrays() {
     );
     assert!(
         !combined.contains(
-            "Landroid/widget/TextView;->getKeyListener()Landroid/text/method/KeyListener; não resolvido"
+            "Landroidx/appcompat/widget/Toolbar$LayoutParams;-><init>(II)V não resolvido"
         ),
-        "TextView.getKeyListener resolution regressed: {combined}"
+        "Toolbar.LayoutParams constructor resolution regressed: {combined}"
     );
     // These are regression markers, not proof of a successful launch. The last
-    // run passed the Editable.Factory constructor and stopped in AppCompatEditText
-    // initialization at TextView.getKeyListener(); keep the trace visible.
+    // run passed AppCompatEditText initialization and stopped in MainActivity.onCreate
+    // at Toolbar.LayoutParams.<init>(II); keep the trace visible.
 }

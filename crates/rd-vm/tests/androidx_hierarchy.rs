@@ -90,6 +90,10 @@ fn androidx_widgets_are_framework_subtypes() {
             "Landroidx/viewpager/widget/ViewPager$LayoutParams;",
             "Landroid/view/ViewGroup$LayoutParams;",
         ),
+        (
+            "Landroidx/appcompat/widget/Toolbar$LayoutParams;",
+            "Landroid/view/ViewGroup$MarginLayoutParams;",
+        ),
     ];
     for (sub, sup) in cases {
         assert!(

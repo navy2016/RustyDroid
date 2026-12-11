@@ -298,7 +298,10 @@ pub(crate) fn layout_params_intrinsic(
     recv: ObjRef,
     args: &[Value],
 ) -> Result<Option<Value>, VmExit> {
-    if !(mref_class.starts_with("Landroid/") && mref_class.ends_with("LayoutParams;")) {
+    let platform_layout_params =
+        mref_class.starts_with("Landroid/") && mref_class.ends_with("LayoutParams;");
+    let toolbar_layout_params = mref_class == "Landroidx/appcompat/widget/Toolbar$LayoutParams;";
+    if !platform_layout_params && !toolbar_layout_params {
         return Ok(None);
     }
     let put = |vm: &mut Engine, f: &str, v: Value| -> Result<(), VmExit> {

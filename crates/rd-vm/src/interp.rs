@@ -2407,6 +2407,11 @@ pub(crate) fn inherited_android_host(
             // AndroidX, Material and Guava superclasses (for example
             // `MaterialButton` under a DEX subclass) are hosted by the M2 shim
             // layers, not by `Landroid/` dispatch. Walk them the same way.
+            if let Some(value) =
+                crate::window::layout_params_intrinsic(vm, &ancestor, name, sig, recv, args)?
+            {
+                return Ok(Some(value));
+            }
             #[cfg(feature = "virtual-devices")]
             if vm.fw.vdev.virtual_hardware_enabled {
                 if let Some(value) =
