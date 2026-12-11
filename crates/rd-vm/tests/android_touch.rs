@@ -133,6 +133,21 @@ fn clickable_view_consumes_tap_and_performs_click_on_up() {
 
 #[test]
 fn tapping_between_editors_routes_typing_to_the_selected_editor() {
+    let text_of = |e: &mut Engine, editor| {
+        let text = e
+            .invoke_instance(editor, "getText", "()Ljava/lang/CharSequence;", &[])
+            .unwrap()
+            .as_ref()
+            .unwrap()
+            .unwrap();
+        let text = e
+            .invoke_instance(text, "toString", "()Ljava/lang/String;", &[])
+            .unwrap()
+            .as_ref()
+            .unwrap()
+            .unwrap();
+        e.heap.as_str(text).unwrap().to_string()
+    };
     let mut e = Engine::new(vec![], rd_vm::VmConfig::default());
     let activity = view_of(&mut e, "Landroid/app/Activity;");
     e.fw.current_activity = Some(activity);
@@ -142,8 +157,13 @@ fn tapping_between_editors_routes_typing_to_the_selected_editor() {
     let first = view_of(&mut e, "Landroid/widget/EditText;");
     let second = view_of(&mut e, "Landroid/widget/EditText;");
     for editor in [first, second] {
-        e.invoke_instance(root, "addView", "(Landroid/view/View;)V", &[Value::Obj(editor)])
-            .unwrap();
+        e.invoke_instance(
+            root,
+            "addView",
+            "(Landroid/view/View;)V",
+            &[Value::Obj(editor)],
+        )
+        .unwrap();
     }
     e.invoke_instance(
         activity,
@@ -160,10 +180,10 @@ fn tapping_between_editors_routes_typing_to_the_selected_editor() {
         };
         assert!(e.touch_app(x, y).unwrap());
         assert_eq!(e.type_text(text, true).unwrap(), text);
-        assert_eq!(e.view_text(editor).unwrap(), text);
+        assert_eq!(text_of(&mut e, editor), text);
     }
-    assert_eq!(e.view_text(first).unwrap(), "next-url");
-    assert_eq!(e.view_text(second).unwrap(), "body");
+    assert_eq!(text_of(&mut e, first), "next-url");
+    assert_eq!(text_of(&mut e, second), "body");
     assert!(dispatch(&mut e, second, 0, 1.0, 1.0));
     assert!(dispatch(&mut e, second, 3, 1.0, 1.0));
     assert!(dispatch(&mut e, second, 1, 1.0, 1.0));
@@ -172,7 +192,7 @@ fn tapping_between_editors_routes_typing_to_the_selected_editor() {
         .unwrap();
     assert!(!dispatch(&mut e, second, 0, 1.0, 1.0));
     assert!(!dispatch(&mut e, second, 1, 1.0, 1.0));
-    assert_eq!(e.view_text(second).unwrap(), "body");
+    assert_eq!(text_of(&mut e, second), "body");
 }
 
 #[test]

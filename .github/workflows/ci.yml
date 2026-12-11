@@ -210,6 +210,7 @@ jobs:
           cargo check -p rd-agent --features wasm-engine --locked
           cargo check -p rd-agent --features jit --locked
           cargo check -p rd-agent --all-features --locked
+          cargo test -p rd-vm --no-default-features --test android_touch --locked
       - name: Optional contracts are clippy clean
         run: cargo clippy --workspace --all-targets --all-features --locked -- -D warnings
       - name: Catalog, spec and generated documentation agree
@@ -434,7 +435,7 @@ jobs:
           rustc -vV
           apk add --no-cache python3 openssl
           cargo test -p rd-framework --locked
-          cargo test -p rd-vm --test jhttp_url --locked
+          cargo test -p rd-vm --test jhttp_url --test android_touch --locked
           cargo test -p rd-agent --lib store_snapshot_handles_concurrent_writers_for_same_key --locked
           cargo test -p rd-engine-react-native --features worker --locked
           cargo build -p rd-cli --no-default-features --features react-native-engine --locked
