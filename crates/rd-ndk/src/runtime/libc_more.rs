@@ -793,7 +793,13 @@ impl Runtime {
         let sockaddr_bytes = native_sockaddr_bytes(address);
         self.write(sockaddr, &sockaddr_bytes)?;
         let mut fields = Vec::with_capacity(if width == 8 { 48 } else { 32 });
-        for value in [flags, family, SOCK_STREAM, IPPROTO_TCP, sockaddr_bytes.len() as i32] {
+        for value in [
+            flags,
+            family,
+            SOCK_STREAM,
+            IPPROTO_TCP,
+            sockaddr_bytes.len() as i32,
+        ] {
             fields.extend_from_slice(&value.to_le_bytes());
         }
         if width == 8 {
@@ -832,18 +838,16 @@ impl Runtime {
             .name("rd-ndk-dns".to_string())
             .spawn(move || {
                 let _permit = permit;
-                let addresses = (hostname.as_str(), port)
-                    .to_socket_addrs()
-                    .map(|items| {
-                        items
-                            .filter(|address| {
-                                family == 0
-                                    || (family == AF_INET && address.is_ipv4())
-                                    || (family == AF_INET6 && address.is_ipv6())
-                            })
-                            .take(MAX_NATIVE_ADDRESSES)
-                            .collect::<Vec<_>>()
-                    });
+                let addresses = (hostname.as_str(), port).to_socket_addrs().map(|items| {
+                    items
+                        .filter(|address| {
+                            family == 0
+                                || (family == AF_INET && address.is_ipv4())
+                                || (family == AF_INET6 && address.is_ipv6())
+                        })
+                        .take(MAX_NATIVE_ADDRESSES)
+                        .collect::<Vec<_>>()
+                });
                 let _ = sender.send(addresses);
             })
             .map_err(|_| EAI_AGAIN)?;
@@ -859,12 +863,18 @@ impl Runtime {
 
     fn native_getaddrinfo(&mut self, a: &[u64]) -> Result<Return> {
         if a[3] == 0 {
-            return Ok(Return { bits: EAI_NONAME as u32 as u64, fp_bits: None });
+            return Ok(Return {
+                bits: EAI_NONAME as u32 as u64,
+                fp_bits: None,
+            });
         }
         self.write_word(a[3], 0)?;
         if !self.network_policy.internet {
             self.set_errno(EACCES)?;
-            return Ok(Return { bits: EAI_SYSTEM as u32 as u64, fp_bits: None });
+            return Ok(Return {
+                bits: EAI_SYSTEM as u32 as u64,
+                fp_bits: None,
+            });
         }
         let mut flags = 0i32;
         let mut family = 0i32;
@@ -872,7 +882,13 @@ impl Runtime {
         let mut protocol = 0i32;
         if a[2] != 0 {
             let hints = self.read(a[2], if self.abi.pointer_size() == 8 { 48 } else { 32 })?;
-            let get_i32 = |offset: usize| i32::from_le_bytes(hints[offset..offset + 4].try_into().expect("validated addrinfo"));
+            let get_i32 = |offset: usize| {
+                i32::from_le_bytes(
+                    hints[offset..offset + 4]
+                        .try_into()
+                        .expect("validated addrinfo"),
+                )
+            };
             flags = get_i32(0);
             family = get_i32(4);
             socktype = get_i32(8);
@@ -890,16 +906,28 @@ impl Runtime {
             ));
         }
         if flags & !AI_ALLOWED != 0 {
-            return Ok(Return { bits: EAI_BADFLAGS as u32 as u64, fp_bits: None });
+            return Ok(Return {
+                bits: EAI_BADFLAGS as u32 as u64,
+                fp_bits: None,
+            });
         }
         if !matches!(family, 0 | AF_INET | AF_INET6) {
-            return Ok(Return { bits: EAI_FAMILY as u32 as u64, fp_bits: None });
+            return Ok(Return {
+                bits: EAI_FAMILY as u32 as u64,
+                fp_bits: None,
+            });
         }
         if !matches!(socktype, 0 | SOCK_STREAM) {
-            return Ok(Return { bits: EAI_SOCKTYPE as u32 as u64, fp_bits: None });
+            return Ok(Return {
+                bits: EAI_SOCKTYPE as u32 as u64,
+                fp_bits: None,
+            });
         }
         if !matches!(protocol, 0 | IPPROTO_TCP) {
-            return Ok(Return { bits: EAI_PROTOCOL as u32 as u64, fp_bits: None });
+            return Ok(Return {
+                bits: EAI_PROTOCOL as u32 as u64,
+                fp_bits: None,
+            });
         }
         let host = if a[0] == 0 {
             None
@@ -907,19 +935,38 @@ impl Runtime {
             let bytes = self.c_string(a[0])?;
             match std::str::from_utf8(&bytes) {
                 Ok(host) => Some(host.to_string()),
-                Err(_) => return Ok(Return { bits: EAI_NONAME as u32 as u64, fp_bits: None }),
+                Err(_) => {
+                    return Ok(Return {
+                        bits: EAI_NONAME as u32 as u64,
+                        fp_bits: None,
+                    })
+                }
             }
         };
         if a[0] == 0 && a[1] == 0 {
-            return Ok(Return { bits: EAI_NONAME as u64, fp_bits: None });
+            return Ok(Return {
+                bits: EAI_NONAME as u64,
+                fp_bits: None,
+            });
         }
-        if host.as_ref().is_some_and(|host| host.is_empty() || host.len() > 253) {
-            return Ok(Return { bits: EAI_NONAME as u64, fp_bits: None });
+        if host
+            .as_ref()
+            .is_some_and(|host| host.is_empty() || host.len() > 253)
+        {
+            return Ok(Return {
+                bits: EAI_NONAME as u64,
+                fp_bits: None,
+            });
         }
         if flags & AI_CANONNAME != 0
-            && host.as_ref().is_some_and(|host| host.parse::<IpAddr>().is_err())
+            && host
+                .as_ref()
+                .is_some_and(|host| host.parse::<IpAddr>().is_err())
         {
-            return Err(RdError::new("NOT_IMPLEMENTED", "getaddrinfo DNS canonical names"));
+            return Err(RdError::new(
+                "NOT_IMPLEMENTED",
+                "getaddrinfo DNS canonical names",
+            ));
         }
         let port = if a[1] == 0 {
             0
@@ -927,14 +974,27 @@ impl Runtime {
             let service = self.c_string(a[1])?;
             let service = match std::str::from_utf8(&service) {
                 Ok(service) => service,
-                Err(_) => return Ok(Return { bits: EAI_SERVICE as u32 as u64, fp_bits: None }),
+                Err(_) => {
+                    return Ok(Return {
+                        bits: EAI_SERVICE as u32 as u64,
+                        fp_bits: None,
+                    })
+                }
             };
             if service.is_empty() || !service.bytes().all(|byte| byte.is_ascii_digit()) {
-                return Ok(Return { bits: EAI_SERVICE as u64, fp_bits: None });
+                return Ok(Return {
+                    bits: EAI_SERVICE as u64,
+                    fp_bits: None,
+                });
             }
             match service.parse::<u16>() {
                 Ok(port) => port,
-                Err(_) => return Ok(Return { bits: EAI_SERVICE as u64, fp_bits: None }),
+                Err(_) => {
+                    return Ok(Return {
+                        bits: EAI_SERVICE as u64,
+                        fp_bits: None,
+                    })
+                }
             }
         };
         if host.as_deref().is_some_and(|host| {
@@ -946,32 +1006,67 @@ impl Runtime {
                 && !self.network_policy.local_network
         }) {
             self.set_errno(ETIMEDOUT)?;
-            return Ok(Return { bits: EAI_SYSTEM as u32 as u64, fp_bits: None });
+            return Ok(Return {
+                bits: EAI_SYSTEM as u32 as u64,
+                fp_bits: None,
+            });
         }
         let mut addresses = if let Some(host) = host.as_deref() {
             match self.resolve_native_addresses(host, port, family, flags & AI_NUMERICHOST != 0) {
                 Ok(addresses) => addresses,
-                Err(code) => return Ok(Return { bits: code as u32 as u64, fp_bits: None }),
+                Err(code) => {
+                    return Ok(Return {
+                        bits: code as u32 as u64,
+                        fp_bits: None,
+                    })
+                }
             }
         } else {
             let ips = match family {
-                AF_INET => vec![if flags & AI_PASSIVE != 0 { IpAddr::V4(std::net::Ipv4Addr::UNSPECIFIED) } else { IpAddr::V4(std::net::Ipv4Addr::LOCALHOST) }],
-                AF_INET6 => vec![if flags & AI_PASSIVE != 0 { IpAddr::V6(std::net::Ipv6Addr::UNSPECIFIED) } else { IpAddr::V6(std::net::Ipv6Addr::LOCALHOST) }],
-                _ => vec![IpAddr::V4(if flags & AI_PASSIVE != 0 { std::net::Ipv4Addr::UNSPECIFIED } else { std::net::Ipv4Addr::LOCALHOST }), IpAddr::V6(if flags & AI_PASSIVE != 0 { std::net::Ipv6Addr::UNSPECIFIED } else { std::net::Ipv6Addr::LOCALHOST })],
+                AF_INET => vec![if flags & AI_PASSIVE != 0 {
+                    IpAddr::V4(std::net::Ipv4Addr::UNSPECIFIED)
+                } else {
+                    IpAddr::V4(std::net::Ipv4Addr::LOCALHOST)
+                }],
+                AF_INET6 => vec![if flags & AI_PASSIVE != 0 {
+                    IpAddr::V6(std::net::Ipv6Addr::UNSPECIFIED)
+                } else {
+                    IpAddr::V6(std::net::Ipv6Addr::LOCALHOST)
+                }],
+                _ => vec![
+                    IpAddr::V4(if flags & AI_PASSIVE != 0 {
+                        std::net::Ipv4Addr::UNSPECIFIED
+                    } else {
+                        std::net::Ipv4Addr::LOCALHOST
+                    }),
+                    IpAddr::V6(if flags & AI_PASSIVE != 0 {
+                        std::net::Ipv6Addr::UNSPECIFIED
+                    } else {
+                        std::net::Ipv6Addr::LOCALHOST
+                    }),
+                ],
             };
-            ips.into_iter().map(|ip| SocketAddr::new(ip, port)).collect()
+            ips.into_iter()
+                .map(|ip| SocketAddr::new(ip, port))
+                .collect()
         };
         let canonical_name = host.as_deref().filter(|_| flags & AI_CANONNAME != 0);
         addresses.retain(|address| self.native_network_policy_error(*address).is_none());
         if addresses.is_empty() {
             self.set_errno(ETIMEDOUT)?;
-            return Ok(Return { bits: EAI_SYSTEM as u32 as u64, fp_bits: None });
+            return Ok(Return {
+                bits: EAI_SYSTEM as u32 as u64,
+                fp_bits: None,
+            });
         }
         addresses.truncate(MAX_NATIVE_ADDRESSES);
         let block = match self.native_addrinfo_block() {
             Ok(block) => block,
             Err(error) if error.code == "NATIVE_OOM" => {
-                return Ok(Return { bits: EAI_MEMORY as u64, fp_bits: None });
+                return Ok(Return {
+                    bits: EAI_MEMORY as u64,
+                    fp_bits: None,
+                });
             }
             Err(error) => return Err(error),
         };
@@ -981,7 +1076,11 @@ impl Runtime {
                 block + index as u64 * 384,
                 flags,
                 address,
-                if index == 0 { canonical_name.map(str::as_bytes) } else { None },
+                if index == 0 {
+                    canonical_name.map(str::as_bytes)
+                } else {
+                    None
+                },
             )?;
             nodes.push(node);
         }
@@ -989,18 +1088,34 @@ impl Runtime {
         for pair in nodes.windows(2) {
             self.write_word(pair[0] + next_offset, pair[1])?;
         }
-        let head = *nodes.first().ok_or_else(|| ioerr("empty addrinfo result"))?;
+        let head = *nodes
+            .first()
+            .ok_or_else(|| ioerr("empty addrinfo result"))?;
         self.net.addrinfo_heads.insert(head, block);
         self.write_word(a[3], head)?;
-        Ok(Return { bits: 0, fp_bits: None })
+        Ok(Return {
+            bits: 0,
+            fp_bits: None,
+        })
     }
 
     pub(super) fn native_network(&mut self, name: &str, a: &[u64]) -> Result<Option<Return>> {
         if matches!(
             name,
-            "connect" | "send" | "sendto" | "write" | "recv" | "recvfrom" | "read"
-                | "shutdown" | "getsockname" | "getpeername" | "setsockopt"
-                | "getsockopt" | "fcntl" | "ioctl"
+            "connect"
+                | "send"
+                | "sendto"
+                | "write"
+                | "recv"
+                | "recvfrom"
+                | "read"
+                | "shutdown"
+                | "getsockname"
+                | "getpeername"
+                | "setsockopt"
+                | "getsockopt"
+                | "fcntl"
+                | "ioctl"
         ) {
             if let Err(errno) = self.native_socket(a[0] as i32) {
                 return Ok(Some(self.native_error_return(errno)?));
@@ -1027,17 +1142,23 @@ impl Runtime {
                 let fd = (100..100 + MAX_NATIVE_SOCKETS as i32)
                     .find(|fd| !self.net.sockets.contains_key(fd))
                     .expect("socket limit checked");
-                self.net.sockets.insert(fd, NativeSocket {
-                    family,
-                    stream: None,
-                    peer: None,
-                    local: None,
-                    nonblocking: socket_type & 0x800 != 0,
-                    nodelay: false,
-                    read_timeout: NATIVE_IO_TIMEOUT,
-                    write_timeout: NATIVE_IO_TIMEOUT,
-                });
-                Some(Return { bits: fd as u64, fp_bits: None })
+                self.net.sockets.insert(
+                    fd,
+                    NativeSocket {
+                        family,
+                        stream: None,
+                        peer: None,
+                        local: None,
+                        nonblocking: socket_type & 0x800 != 0,
+                        nodelay: false,
+                        read_timeout: NATIVE_IO_TIMEOUT,
+                        write_timeout: NATIVE_IO_TIMEOUT,
+                    },
+                );
+                Some(Return {
+                    bits: fd as u64,
+                    fp_bits: None,
+                })
             }
             "connect" => {
                 let fd = a[0] as u32 as i32;
@@ -1061,8 +1182,7 @@ impl Runtime {
                 }
                 let (family, nonblocking, nodelay) =
                     (socket.family, socket.nonblocking, socket.nodelay);
-                let (read_timeout, write_timeout) =
-                    (socket.read_timeout, socket.write_timeout);
+                let (read_timeout, write_timeout) = (socket.read_timeout, socket.write_timeout);
                 if family != if address.is_ipv4() { AF_INET } else { AF_INET6 } {
                     return Ok(Some(self.native_error_return(EAFNOSUPPORT)?));
                 }
@@ -1086,11 +1206,16 @@ impl Runtime {
                 }
                 let local = stream.local_addr().map_err(ioerr)?;
                 let peer = stream.peer_addr().map_err(ioerr)?;
-                let socket = self.native_socket_mut(fd).map_err(|errno| ioerr(format!("socket lookup failed: {errno}")))?;
+                let socket = self
+                    .native_socket_mut(fd)
+                    .map_err(|errno| ioerr(format!("socket lookup failed: {errno}")))?;
                 socket.stream = Some(stream);
                 socket.local = Some(local);
                 socket.peer = Some(peer);
-                Some(Return { bits: 0, fp_bits: None })
+                Some(Return {
+                    bits: 0,
+                    fp_bits: None,
+                })
             }
             "send" | "sendto" | "write" => {
                 let fd = a[0] as u32 as i32;
@@ -1108,21 +1233,22 @@ impl Runtime {
                 if flags & !(0x40 | 0x4000) != 0 {
                     return Ok(Some(self.native_error_return(EOPNOTSUPP)?));
                 }
-                let (peer, nonblocking, restore_nonblocking, timeout, mut stream) = match self.native_socket(fd) {
-                    Ok(socket) => {
-                        let Some(stream) = socket.stream.as_ref() else {
-                            return Ok(Some(self.native_error_return(107)?));
-                        };
-                        (
-                            socket.peer,
-                            socket.nonblocking || flags & 0x40 != 0,
-                            socket.nonblocking,
-                            socket.write_timeout,
-                            stream.try_clone().map_err(ioerr)?,
-                        )
-                    }
-                    Err(errno) => return Ok(Some(self.native_error_return(errno)?)),
-                };
+                let (peer, nonblocking, restore_nonblocking, timeout, mut stream) =
+                    match self.native_socket(fd) {
+                        Ok(socket) => {
+                            let Some(stream) = socket.stream.as_ref() else {
+                                return Ok(Some(self.native_error_return(107)?));
+                            };
+                            (
+                                socket.peer,
+                                socket.nonblocking || flags & 0x40 != 0,
+                                socket.nonblocking,
+                                socket.write_timeout,
+                                stream.try_clone().map_err(ioerr)?,
+                            )
+                        }
+                        Err(errno) => return Ok(Some(self.native_error_return(errno)?)),
+                    };
                 if let Some(peer) = peer {
                     if let Some(errno) = self.native_network_policy_error(peer) {
                         return Ok(Some(self.native_error_return(errno)?));
@@ -1133,10 +1259,11 @@ impl Runtime {
                     if !(16..=128).contains(&address_length) {
                         return Ok(Some(self.native_error_return(EINVAL)?));
                     }
-                    let destination = match parse_native_sockaddr(&self.read(destination, address_length)?) {
-                        Ok(address) => address,
-                        Err(error) => return Ok(Some(self.native_result_errno(error)?)),
-                    };
+                    let destination =
+                        match parse_native_sockaddr(&self.read(destination, address_length)?) {
+                            Ok(address) => address,
+                            Err(error) => return Ok(Some(self.native_result_errno(error)?)),
+                        };
                     if Some(destination) != peer {
                         return Ok(Some(self.native_error_return(EISCONN)?));
                     }
@@ -1145,7 +1272,10 @@ impl Runtime {
                     return Ok(Some(self.native_error_return(EFAULT)?));
                 }
                 if length == 0 {
-                    return Ok(Some(Return { bits: 0, fp_bits: None }));
+                    return Ok(Some(Return {
+                        bits: 0,
+                        fp_bits: None,
+                    }));
                 }
                 let bytes = self.read(buffer, length)?;
                 let write_result = (|| {
@@ -1157,7 +1287,10 @@ impl Runtime {
                     return Ok(Some(self.native_result_errno(error)?));
                 }
                 match write_result {
-                    Ok(count) => Some(Return { bits: count as u64, fp_bits: None }),
+                    Ok(count) => Some(Return {
+                        bits: count as u64,
+                        fp_bits: None,
+                    }),
                     Err(error) => Some(self.native_result_errno(error)?),
                 }
             }
@@ -1177,21 +1310,22 @@ impl Runtime {
                 if flags & !(0x40 | 0x2 | 0x100) != 0 {
                     return Ok(Some(self.native_error_return(EOPNOTSUPP)?));
                 }
-                let (peer, nonblocking, restore_nonblocking, timeout, mut stream) = match self.native_socket(fd) {
-                    Ok(socket) => {
-                        let Some(stream) = socket.stream.as_ref() else {
-                            return Ok(Some(self.native_error_return(107)?));
-                        };
-                        (
-                            socket.peer,
-                            socket.nonblocking || flags & 0x40 != 0,
-                            socket.nonblocking,
-                            socket.read_timeout,
-                            stream.try_clone().map_err(ioerr)?,
-                        )
-                    }
-                    Err(errno) => return Ok(Some(self.native_error_return(errno)?)),
-                };
+                let (peer, nonblocking, restore_nonblocking, timeout, mut stream) =
+                    match self.native_socket(fd) {
+                        Ok(socket) => {
+                            let Some(stream) = socket.stream.as_ref() else {
+                                return Ok(Some(self.native_error_return(107)?));
+                            };
+                            (
+                                socket.peer,
+                                socket.nonblocking || flags & 0x40 != 0,
+                                socket.nonblocking,
+                                socket.read_timeout,
+                                stream.try_clone().map_err(ioerr)?,
+                            )
+                        }
+                        Err(errno) => return Ok(Some(self.native_error_return(errno)?)),
+                    };
                 if let Some(peer) = peer {
                     if let Some(errno) = self.native_network_policy_error(peer) {
                         return Ok(Some(self.native_error_return(errno)?));
@@ -1201,7 +1335,10 @@ impl Runtime {
                     return Ok(Some(self.native_error_return(EFAULT)?));
                 }
                 if length == 0 {
-                    return Ok(Some(Return { bits: 0, fp_bits: None }));
+                    return Ok(Some(Return {
+                        bits: 0,
+                        fp_bits: None,
+                    }));
                 }
                 if flags & 0x102 == 0x102 {
                     return Ok(Some(self.native_error_return(EOPNOTSUPP)?));
@@ -1252,7 +1389,10 @@ impl Runtime {
                         self.write_native_sockaddr(source, source_len, peer)?;
                     }
                 }
-                Some(Return { bits: count as u64, fp_bits: None })
+                Some(Return {
+                    bits: count as u64,
+                    fp_bits: None,
+                })
             }
             "shutdown" => {
                 let fd = a[0] as u32 as i32;
@@ -1262,20 +1402,34 @@ impl Runtime {
                         return Ok(Some(self.native_error_return(errno)?));
                     }
                 }
-                let how = match a[1] as u32 as i32 { 0 => Shutdown::Read, 1 => Shutdown::Write, 2 => Shutdown::Both, _ => return Ok(Some(self.native_error_return(EINVAL)?)) };
+                let how = match a[1] as u32 as i32 {
+                    0 => Shutdown::Read,
+                    1 => Shutdown::Write,
+                    2 => Shutdown::Both,
+                    _ => return Ok(Some(self.native_error_return(EINVAL)?)),
+                };
                 let stream = match self.native_socket(fd) {
-                    Ok(socket) => match socket.stream.as_ref() { Some(stream) => stream.try_clone().map_err(ioerr)?, None => return Ok(Some(self.native_error_return(107)?)) },
+                    Ok(socket) => match socket.stream.as_ref() {
+                        Some(stream) => stream.try_clone().map_err(ioerr)?,
+                        None => return Ok(Some(self.native_error_return(107)?)),
+                    },
                     Err(errno) => return Ok(Some(self.native_error_return(errno)?)),
                 };
                 match stream.shutdown(how) {
-                    Ok(()) => Some(Return { bits: 0, fp_bits: None }),
+                    Ok(()) => Some(Return {
+                        bits: 0,
+                        fp_bits: None,
+                    }),
                     Err(error) => Some(self.native_result_errno(error)?),
                 }
             }
             "close" => {
                 let fd = a[0] as u32 as i32;
                 if self.net.sockets.remove(&fd).is_some() {
-                    Some(Return { bits: 0, fp_bits: None })
+                    Some(Return {
+                        bits: 0,
+                        fp_bits: None,
+                    })
                 } else {
                     Some(self.native_error_return(EBADF)?)
                 }
@@ -1308,7 +1462,10 @@ impl Runtime {
                     return Ok(Some(self.native_error_return(EFAULT)?));
                 }
                 self.write_native_sockaddr(a[1], a[2], address)?;
-                Some(Return { bits: 0, fp_bits: None })
+                Some(Return {
+                    bits: 0,
+                    fp_bits: None,
+                })
             }
             "setsockopt" => {
                 let fd = a[0] as u32 as i32;
@@ -1332,7 +1489,11 @@ impl Runtime {
                                 .try_into()
                                 .map_err(|_| ioerr("invalid socket option value"))?,
                         ) != 0;
-                        if let Some(stream) = self.native_socket(fd).ok().and_then(|socket| socket.stream.as_ref()) {
+                        if let Some(stream) = self
+                            .native_socket(fd)
+                            .ok()
+                            .and_then(|socket| socket.stream.as_ref())
+                        {
                             if let Err(error) = stream.set_nodelay(value) {
                                 return Ok(Some(self.native_result_errno(error)?));
                             }
@@ -1342,7 +1503,10 @@ impl Runtime {
                             Err(errno) => return Ok(Some(self.native_error_return(errno)?)),
                         };
                         socket.nodelay = value;
-                        Some(Return { bits: 0, fp_bits: None })
+                        Some(Return {
+                            bits: 0,
+                            fp_bits: None,
+                        })
                     }
                     (1, 20 | 21) => {
                         let Some(timeout) = self.native_read_timeval(a[3])? else {
@@ -1367,7 +1531,10 @@ impl Runtime {
                         } else {
                             socket.write_timeout = timeout;
                         }
-                        Some(Return { bits: 0, fp_bits: None })
+                        Some(Return {
+                            bits: 0,
+                            fp_bits: None,
+                        })
                     }
                     _ => unreachable!("validated socket option"),
                 }
@@ -1414,7 +1581,14 @@ impl Runtime {
                             Ok(socket) => socket,
                             Err(errno) => return Ok(Some(self.native_error_return(errno)?)),
                         };
-                        (None, Some(if option == 20 { socket.read_timeout } else { socket.write_timeout }))
+                        (
+                            None,
+                            Some(if option == 20 {
+                                socket.read_timeout
+                            } else {
+                                socket.write_timeout
+                            }),
+                        )
                     }
                     _ => return Ok(Some(self.native_error_return(EOPNOTSUPP)?)),
                 };
@@ -1437,7 +1611,10 @@ impl Runtime {
                     self.write(a[3], &bytes[..length])?;
                 }
                 self.write(a[4], &(length as u32).to_le_bytes())?;
-                Some(Return { bits: 0, fp_bits: None })
+                Some(Return {
+                    bits: 0,
+                    fp_bits: None,
+                })
             }
             "fcntl" => {
                 let fd = a[0] as u32 as i32;
@@ -1445,19 +1622,32 @@ impl Runtime {
                 let (nonblocking, stream) = match self.native_socket(fd) {
                     Ok(socket) => (
                         socket.nonblocking,
-                        socket.stream.as_ref().map(TcpStream::try_clone).transpose().map_err(ioerr)?,
+                        socket
+                            .stream
+                            .as_ref()
+                            .map(TcpStream::try_clone)
+                            .transpose()
+                            .map_err(ioerr)?,
                     ),
                     Err(errno) => return Ok(Some(self.native_error_return(errno)?)),
                 };
                 match command {
-                    3 => Some(Return { bits: 2 | if nonblocking { 0x800 } else { 0 }, fp_bits: None }),
+                    3 => Some(Return {
+                        bits: 2 | if nonblocking { 0x800 } else { 0 },
+                        fp_bits: None,
+                    }),
                     4 => {
                         let enabled = a[2] as u32 as i32 & 0x800 != 0;
                         if let Some(stream) = stream {
                             stream.set_nonblocking(enabled).map_err(ioerr)?;
                         }
-                        self.native_socket_mut(fd).expect("socket entry retained").nonblocking = enabled;
-                        Some(Return { bits: 0, fp_bits: None })
+                        self.native_socket_mut(fd)
+                            .expect("socket entry retained")
+                            .nonblocking = enabled;
+                        Some(Return {
+                            bits: 0,
+                            fp_bits: None,
+                        })
                     }
                     _ => Some(self.native_error_return(EINVAL)?),
                 }
@@ -1483,8 +1673,13 @@ impl Runtime {
                 if let Some(stream) = &socket.stream {
                     stream.set_nonblocking(enabled).map_err(ioerr)?;
                 }
-                self.native_socket_mut(fd).expect("socket entry retained").nonblocking = enabled;
-                Some(Return { bits: 0, fp_bits: None })
+                self.native_socket_mut(fd)
+                    .expect("socket entry retained")
+                    .nonblocking = enabled;
+                Some(Return {
+                    bits: 0,
+                    fp_bits: None,
+                })
             }
             "getaddrinfo" => return self.native_getaddrinfo(a).map(Some),
             "freeaddrinfo" => {
@@ -1493,13 +1688,19 @@ impl Runtime {
                         self.net.free_addrinfo_blocks.push(block);
                     }
                 }
-                Some(Return { bits: 0, fp_bits: None })
+                Some(Return {
+                    bits: 0,
+                    fp_bits: None,
+                })
             }
             "gai_strerror" => {
                 let error = a[0] as i32;
                 let error = if (0..=14).contains(&error) { error } else { -1 };
                 if let Some(pointer) = self.net.resolver_messages.get(&error) {
-                    return Ok(Some(Return { bits: *pointer, fp_bits: None }));
+                    return Ok(Some(Return {
+                        bits: *pointer,
+                        fp_bits: None,
+                    }));
                 }
                 let message = match error {
                     0 => "Success",
@@ -1523,7 +1724,10 @@ impl Runtime {
                 bytes.push(0);
                 let pointer = self.alloc_bytes(&bytes)?;
                 self.net.resolver_messages.insert(error, pointer);
-                Some(Return { bits: pointer, fp_bits: None })
+                Some(Return {
+                    bits: pointer,
+                    fp_bits: None,
+                })
             }
             _ => return Ok(None),
         };
@@ -1554,7 +1758,12 @@ impl Runtime {
         }))
     }
 
-    fn write_native_sockaddr(&mut self, address: u64, length_ptr: u64, value: SocketAddr) -> Result<()> {
+    fn write_native_sockaddr(
+        &mut self,
+        address: u64,
+        length_ptr: u64,
+        value: SocketAddr,
+    ) -> Result<()> {
         if address == 0 || length_ptr == 0 {
             return Err(ioerr("null sockaddr output"));
         }
@@ -2638,8 +2847,14 @@ mod tests {
             target_sdk: 37,
             local_network: false,
         });
-        let sockaddr = rt.alloc_bytes(&native_sockaddr_bytes(address)).expect("sockaddr");
-        let fd = rt.native_network("socket", &[AF_INET as u64, SOCK_STREAM as u64, IPPROTO_TCP as u64])
+        let sockaddr = rt
+            .alloc_bytes(&native_sockaddr_bytes(address))
+            .expect("sockaddr");
+        let fd = rt
+            .native_network(
+                "socket",
+                &[AF_INET as u64, SOCK_STREAM as u64, IPPROTO_TCP as u64],
+            )
             .expect("socket result")
             .expect("socket import")
             .bits as i32;
@@ -2677,18 +2892,25 @@ mod tests {
         );
         server.join().expect("server thread");
 
-        let node = rt.allocate(if rt.abi.pointer_size() == 8 { 48 } else { 32 }).expect("addrinfo hints");
-        rt.write(node + 4, &AF_INET.to_le_bytes()).expect("IPv4 resolver hint");
+        let node = rt
+            .allocate(if rt.abi.pointer_size() == 8 { 48 } else { 32 })
+            .expect("addrinfo hints");
+        rt.write(node + 4, &AF_INET.to_le_bytes())
+            .expect("IPv4 resolver hint");
         let host = cstr(&mut rt, b"localhost");
         let result = rt.allocate(rt.abi.pointer_size()).expect("addrinfo output");
-        let code = rt.native_network("getaddrinfo", &[host, 0, node, result])
+        let code = rt
+            .native_network("getaddrinfo", &[host, 0, node, result])
             .expect("resolver result")
             .expect("resolver import")
             .bits;
         assert_eq!(code, 0);
         let head = rt.read_word(result).expect("addrinfo head");
         assert_ne!(head, 0);
-        assert_eq!(rt.read_word(head + 4).expect("addrinfo family") as i32, AF_INET);
+        assert_eq!(
+            rt.read_word(head + 4).expect("addrinfo family") as i32,
+            AF_INET
+        );
         rt.native_network("freeaddrinfo", &[head])
             .expect("freeaddrinfo result");
         assert!(!rt.net.addrinfo_heads.contains_key(&head));
@@ -2719,12 +2941,15 @@ mod tests {
     fn net_call(rt: &mut Runtime, name: &str, args: &[u64]) -> u64 {
         let mut args = args.to_vec();
         args.resize(6, 0);
-        rt.libc(name, &super::super::Trap {
-            slot: 0,
-            args,
-            fp: Vec::new(),
-            sp: 0,
-        })
+        rt.libc(
+            name,
+            &super::super::Trap {
+                slot: 0,
+                args,
+                fp: Vec::new(),
+                sp: 0,
+            },
+        )
         .unwrap()
         .bits
     }
@@ -2756,14 +2981,20 @@ mod tests {
             let head = rt.read_word(out).unwrap();
             let canonical_offset = if width == 8 { 24 } else { 20 };
             let canonical = rt.read_word(head + canonical_offset).unwrap();
-            let address = rt.read_word(head + canonical_offset + width as u64).unwrap();
+            let address = rt
+                .read_word(head + canonical_offset + width as u64)
+                .unwrap();
             assert_eq!(rt.c_string(canonical).unwrap(), b"127.0.0.1");
             assert_eq!(rt.read(head + 16, 4).unwrap(), 16u32.to_le_bytes());
             assert_eq!(
                 rt.read(address, 16).unwrap(),
                 [2, 0, 1, 187, 127, 0, 0, 1, 0, 0, 0, 0, 0, 0, 0, 0]
             );
-            assert_eq!(rt.read_word(head + canonical_offset + 2 * width as u64).unwrap(), 0);
+            assert_eq!(
+                rt.read_word(head + canonical_offset + 2 * width as u64)
+                    .unwrap(),
+                0
+            );
             let allocated = rt.arena_bytes();
             for _ in 0..20 {
                 net_call(&mut rt, "freeaddrinfo", &[head]);
@@ -2798,7 +3029,10 @@ mod tests {
             assert_eq!(net_call(&mut rt, "getaddrinfo", &args), 13);
             rt.write(hints + 12, &6i32.to_le_bytes()).unwrap();
             let invalid = cstr(&mut rt, b"65536");
-            assert_eq!(net_call(&mut rt, "getaddrinfo", &[host, invalid, hints, out]), 9);
+            assert_eq!(
+                net_call(&mut rt, "getaddrinfo", &[host, invalid, hints, out]),
+                9
+            );
             rt.set_network_policy(NetworkPolicy::default());
             assert_eq!(net_call(&mut rt, "getaddrinfo", &args), 11);
             assert_eq!(net_errno(&mut rt), EACCES);
@@ -2813,17 +3047,38 @@ mod tests {
         for runtime_sdk in 26..=37 {
             for target_sdk in 26..=37 {
                 rt.set_network_policy(NetworkPolicy {
-                    internet: true, runtime_sdk, target_sdk, local_network: false,
+                    internet: true,
+                    runtime_sdk,
+                    target_sdk,
+                    local_network: false,
                 });
                 let expected = (runtime_sdk == 37 && target_sdk == 37).then_some(ETIMEDOUT);
                 assert_eq!(rt.native_network_policy_error(local), expected);
-                for address in ["127.0.0.1:443", "[::1]:443", "[::ffff:127.0.0.1]:443", "8.8.8.8:443"] {
-                    assert_eq!(rt.native_network_policy_error(address.parse().unwrap()), None);
+                for address in [
+                    "127.0.0.1:443",
+                    "[::1]:443",
+                    "[::ffff:127.0.0.1]:443",
+                    "8.8.8.8:443",
+                ] {
+                    assert_eq!(
+                        rt.native_network_policy_error(address.parse().unwrap()),
+                        None
+                    );
                 }
             }
         }
-        for address in ["192.168.1.1:80", "100.64.0.1:80", "169.254.1.1:80", "[fe80::1]:80", "[fc00::1]:80", "[::ffff:10.1.2.3]:80"] {
-            assert_eq!(rt.native_network_policy_error(address.parse().unwrap()), Some(ETIMEDOUT));
+        for address in [
+            "192.168.1.1:80",
+            "100.64.0.1:80",
+            "169.254.1.1:80",
+            "[fe80::1]:80",
+            "[fc00::1]:80",
+            "[::ffff:10.1.2.3]:80",
+        ] {
+            assert_eq!(
+                rt.native_network_policy_error(address.parse().unwrap()),
+                Some(ETIMEDOUT)
+            );
         }
         let fd = net_call(&mut rt, "socket", &[2, 1, 0]);
         let addr = rt.alloc_bytes(&native_sockaddr_bytes(local)).unwrap();
@@ -2847,8 +3102,12 @@ mod tests {
         let (ready, data_ready) = mpsc::sync_channel(1);
         let server = thread::spawn(move || {
             let (mut stream, _) = listener.accept().unwrap();
-            stream.set_read_timeout(Some(Duration::from_secs(5))).unwrap();
-            stream.set_write_timeout(Some(Duration::from_secs(5))).unwrap();
+            stream
+                .set_read_timeout(Some(Duration::from_secs(5)))
+                .unwrap();
+            stream
+                .set_write_timeout(Some(Duration::from_secs(5)))
+                .unwrap();
             let mut request = [0; 4];
             stream.read_exact(&mut request).unwrap();
             assert_eq!(&request, b"ping");
@@ -2863,7 +3122,10 @@ mod tests {
         let fd = net_call(&mut rt, "socket", &[2, 1, 0]);
         let timeval = rt.alloc_bytes(&[0; 16]).unwrap();
         rt.write_word(timeval + 8, 50_000).unwrap();
-        assert_eq!(net_call(&mut rt, "setsockopt", &[fd, 1, 20, timeval, 16]), 0);
+        assert_eq!(
+            net_call(&mut rt, "setsockopt", &[fd, 1, 20, timeval, 16]),
+            0
+        );
         assert_eq!(net_call(&mut rt, "connect", &[fd, sockaddr, 16]), 0);
         assert_eq!(net_call(&mut rt, "connect", &[fd, sockaddr, 16]), u64::MAX);
         assert_eq!(net_errno(&mut rt), EISCONN);
@@ -2892,7 +3154,10 @@ mod tests {
         server.join().unwrap();
         rt.write_word(timeval, 5).unwrap();
         rt.write_word(timeval + 8, 0).unwrap();
-        assert_eq!(net_call(&mut rt, "setsockopt", &[fd, 1, 20, timeval, 16]), 0);
+        assert_eq!(
+            net_call(&mut rt, "setsockopt", &[fd, 1, 20, timeval, 16]),
+            0
+        );
         assert_eq!(net_call(&mut rt, "recv", &[fd, buffer, 2, 2]), 2);
         assert_eq!(net_call(&mut rt, "__read_chk", &[fd, buffer, 2, 4]), 2);
         assert_eq!(rt.read(buffer, 2).unwrap(), b"ng");
@@ -2930,7 +3195,10 @@ mod tests {
             let length = rt.alloc_bytes(&32u32.to_le_bytes()).unwrap();
             for fd in [0, 1, 2, 3, 99, u64::MAX] {
                 for name in ["read", "write", "close", "ioctl", "getsockopt", "connect"] {
-                    assert_eq!(net_call(&mut rt, name, &[fd, bytes, 4, bytes, length]), u64::MAX);
+                    assert_eq!(
+                        net_call(&mut rt, name, &[fd, bytes, 4, bytes, length]),
+                        u64::MAX
+                    );
                     assert_eq!(net_errno(&mut rt), EBADF, "{name}");
                 }
             }
@@ -2939,19 +3207,43 @@ mod tests {
             let fd = net_call(&mut rt, "socket", &[2, 1, 0]);
             assert_eq!(net_call(&mut rt, "setsockopt", &[fd, 6, 1, 0, 4]), u64::MAX);
             assert_eq!(net_errno(&mut rt), EFAULT);
-            assert_eq!(net_call(&mut rt, "setsockopt", &[fd, 6, 1, bytes, 1]), u64::MAX);
+            assert_eq!(
+                net_call(&mut rt, "setsockopt", &[fd, 6, 1, bytes, 1]),
+                u64::MAX
+            );
             assert_eq!(net_errno(&mut rt), EINVAL);
             rt.write(bytes, &1u32.to_le_bytes()).unwrap();
             assert_eq!(net_call(&mut rt, "setsockopt", &[fd, 6, 1, bytes, 4]), 0);
-            assert_eq!(net_call(&mut rt, "getsockopt", &[fd, 6, 1, bytes, length]), 0);
+            assert_eq!(
+                net_call(&mut rt, "getsockopt", &[fd, 6, 1, bytes, length]),
+                0
+            );
             assert_eq!(rt.read(bytes, 4).unwrap(), 1u32.to_le_bytes());
             assert_eq!(rt.read(length, 4).unwrap(), 4u32.to_le_bytes());
             rt.write_word(bytes, 0).unwrap();
-            rt.write_word(bytes + abi.pointer_size() as u64, 100_000).unwrap();
-            assert_eq!(net_call(&mut rt, "setsockopt", &[fd, 1, 20, bytes, (2 * abi.pointer_size()) as u64]), 0);
-            assert_eq!(rt.native_socket(fd as i32).unwrap().read_timeout, Duration::from_millis(100));
+            rt.write_word(bytes + abi.pointer_size() as u64, 100_000)
+                .unwrap();
+            assert_eq!(
+                net_call(
+                    &mut rt,
+                    "setsockopt",
+                    &[fd, 1, 20, bytes, (2 * abi.pointer_size()) as u64]
+                ),
+                0
+            );
+            assert_eq!(
+                rt.native_socket(fd as i32).unwrap().read_timeout,
+                Duration::from_millis(100)
+            );
             rt.write_word(bytes, u64::MAX).unwrap();
-            assert_eq!(net_call(&mut rt, "setsockopt", &[fd, 1, 20, bytes, (2 * abi.pointer_size()) as u64]), u64::MAX);
+            assert_eq!(
+                net_call(
+                    &mut rt,
+                    "setsockopt",
+                    &[fd, 1, 20, bytes, (2 * abi.pointer_size()) as u64]
+                ),
+                u64::MAX
+            );
             assert_eq!(net_errno(&mut rt), 33);
             assert_eq!(net_call(&mut rt, "fcntl", &[fd, 4, 0x800]), 0);
             assert_eq!(net_call(&mut rt, "fcntl", &[fd, 3]), 0x802);

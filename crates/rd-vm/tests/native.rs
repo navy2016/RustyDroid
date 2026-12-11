@@ -247,8 +247,12 @@ fn native_tcp_round_trip_and_permission_revocation_all_abis() {
         let port = listener.local_addr().unwrap().port();
         let server = std::thread::spawn(move || {
             let (mut stream, _) = listener.accept().unwrap();
-            stream.set_read_timeout(Some(Duration::from_secs(10))).unwrap();
-            stream.set_write_timeout(Some(Duration::from_secs(10))).unwrap();
+            stream
+                .set_read_timeout(Some(Duration::from_secs(10)))
+                .unwrap();
+            stream
+                .set_write_timeout(Some(Duration::from_secs(10)))
+                .unwrap();
             let mut request = [0; 4];
             stream.read_exact(&mut request).unwrap();
             assert_eq!(&request, b"ping");
@@ -263,34 +267,45 @@ fn native_tcp_round_trip_and_permission_revocation_all_abis() {
         assert!(fd >= 100, "{abi}: {fd}");
         e.set_granted_permissions(std::iter::empty());
         assert_eq!(
-            e.invoke_static(C, "netExchange", "(I)I", &[Value::Int(fd)]).unwrap(),
+            e.invoke_static(C, "netExchange", "(I)I", &[Value::Int(fd)])
+                .unwrap(),
             Value::Int(-13),
             "{abi}: revoked write"
         );
         for method in ["netRead", "netShutdown"] {
             assert_eq!(
-                e.invoke_static(C, method, "(I)I", &[Value::Int(fd)]).unwrap(),
+                e.invoke_static(C, method, "(I)I", &[Value::Int(fd)])
+                    .unwrap(),
                 Value::Int(-1),
                 "{abi}: revoked {method}"
             );
-            assert_eq!(e.invoke_static(C, "netErrno", "()I", &[]).unwrap(), Value::Int(13));
+            assert_eq!(
+                e.invoke_static(C, "netErrno", "()I", &[]).unwrap(),
+                Value::Int(13)
+            );
         }
         e.set_granted_permissions(["android.permission.INTERNET".to_string()]);
         assert_eq!(
-            e.invoke_static(C, "netExchange", "(I)I", &[Value::Int(fd)]).unwrap(),
+            e.invoke_static(C, "netExchange", "(I)I", &[Value::Int(fd)])
+                .unwrap(),
             Value::Int(0x706f_6e67),
             "{abi}: pong"
         );
         e.set_granted_permissions(std::iter::empty());
         assert_eq!(
-            e.invoke_static(C, "netClose", "(I)I", &[Value::Int(fd)]).unwrap(),
+            e.invoke_static(C, "netClose", "(I)I", &[Value::Int(fd)])
+                .unwrap(),
             Value::Int(0)
         );
         assert_eq!(
-            e.invoke_static(C, "netRead", "(I)I", &[Value::Int(fd)]).unwrap(),
+            e.invoke_static(C, "netRead", "(I)I", &[Value::Int(fd)])
+                .unwrap(),
             Value::Int(-1)
         );
-        assert_eq!(e.invoke_static(C, "netErrno", "()I", &[]).unwrap(), Value::Int(9));
+        assert_eq!(
+            e.invoke_static(C, "netErrno", "()I", &[]).unwrap(),
+            Value::Int(9)
+        );
         server.join().unwrap();
     }
 }
