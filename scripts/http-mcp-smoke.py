@@ -218,6 +218,7 @@ def main():
     context.load_cert_chain(certificate, key)
     tls.socket = context.wrap_socket(tls.socket, server_side=True)
     trusted = ProbeServer('127.0.0.1')
+    wrong_host = ProbeServer('127.0.0.2')
     subprocess.run([sys.executable, str(Path(__file__).resolve().parents[1] / 'golden/network/tls.py'),
                     '--ca', str(temporary_path / 'server-ca.pem'),
                     '--issuer-cert', str(apks / 'network-ca.pem'),
@@ -226,7 +227,10 @@ def main():
     trusted_context = ssl.SSLContext(ssl.PROTOCOL_TLS_SERVER)
     trusted_context.load_cert_chain(temporary_path / 'server.pem', temporary_path / 'server-key.pem')
     trusted.socket = trusted_context.wrap_socket(trusted.socket, server_side=True)
-    servers = [clear, local, tls, trusted]
+    wrong_host_context = ssl.SSLContext(ssl.PROTOCOL_TLS_SERVER)
+    wrong_host_context.load_cert_chain(temporary_path / 'server.pem', temporary_path / 'server-key.pem')
+    wrong_host.socket = wrong_host_context.wrap_socket(wrong_host.socket, server_side=True)
+    servers = [clear, local, tls, trusted, wrong_host]
     threads = [threading.Thread(target=server.serve_forever, daemon=True) for server in servers]
     for thread in threads:
         thread.start()
@@ -234,7 +238,7 @@ def main():
     local_base = f'http://{local_ip}:{local.server_port}'
     tls_url = f'https://127.0.0.1:{tls.server_port}/secure'
     trusted_url = f'https://127.0.0.1:{trusted.server_port}/secure'
-    wrong_host_url = f'https://localhost:{trusted.server_port}/secure'
+    wrong_host_url = f'https://127.0.0.2:{wrong_host.server_port}/secure'
     summary = {'success': False, 'kind': 'source-built project-owned APK, not third-party compatibility',
                'host': dict(os.uname()._asdict()) if hasattr(os.uname(), '_asdict') else list(os.uname()),
                'apk_sha256': {v: hashlib.sha256((apks / f'network-{v}.apk').read_bytes()).hexdigest()
@@ -310,10 +314,10 @@ def main():
                 session.fetch(trusted_url, 'HTTP 200 ' + trusted.nonce)
                 body = secrets.token_hex(12)
                 session.fetch(trusted_url, 'HTTP 200 ' + trusted.nonce + '|' + body, 'POST', body)
-                before = len(trusted.observed())
+                before = len(wrong_host.observed())
                 session.fetch(wrong_host_url, 'ERROR javax.net.ssl.SSLHandshakeException')
                 session.fetch(tls_url, 'ERROR javax.net.ssl.SSLHandshakeException')
-                if len(trusted.observed()) != before or tls.observed():
+                if len(wrong_host.observed()) != before or tls.observed():
                     raise RuntimeError('certificate/hostname failure leaked HTTP')
                 before = len(clear.observed())
                 session.fetch(base + '/blocked', 'ERROR java.io.IOException')
@@ -351,6 +355,7 @@ def main():
         summary['private_requests'] = local.observed()
         summary['tls_plaintext_requests'] = tls.observed()
         summary['https_requests'] = trusted.observed()
+        summary['wrong_host_requests'] = wrong_host.observed()
         (out / 'summary.json').write_text(json.dumps(summary, indent=2) + '\n')
         temporary.cleanup()
     print(json.dumps({'success': summary['success'], 'runs': len(summary['runs']),

@@ -1460,8 +1460,11 @@ fn network_policy_instance(
             } else {
                 None
             };
-            bool_value(crate::jnet::security::cleartext_permitted(vm, host.as_deref())?)
-        },
+            bool_value(crate::jnet::security::cleartext_permitted(
+                vm,
+                host.as_deref(),
+            )?)
+        }
         "setCleartextTrafficPermitted" => {
             vm.statics.insert(
                 (

@@ -44,7 +44,10 @@ fn unsupported(message: impl Into<String>) -> VmExit {
 fn attributes(node: &XmlElement, allowed: &[&str]) -> Result<(), VmExit> {
     for (index, attr) in node.attrs.iter().enumerate() {
         if attr.ns.is_some() || !allowed.contains(&attr.name.as_str()) {
-            return Err(unsupported(format!("{} attribute {}", node.name, attr.name)));
+            return Err(unsupported(format!(
+                "{} attribute {}",
+                node.name, attr.name
+            )));
         }
         if node.attrs[..index].iter().any(|a| a.name == attr.name) {
             return Err(invalid("duplicate network security attribute"));
@@ -73,9 +76,17 @@ fn valid_domain(name: &str) -> bool {
     name.split('.').all(|label| {
         !label.is_empty()
             && label.len() <= 63
-            && label.as_bytes().first().is_some_and(u8::is_ascii_alphanumeric)
-            && label.as_bytes().last().is_some_and(u8::is_ascii_alphanumeric)
-            && label.bytes().all(|byte| byte.is_ascii_alphanumeric() || byte == b'-')
+            && label
+                .as_bytes()
+                .first()
+                .is_some_and(u8::is_ascii_alphanumeric)
+            && label
+                .as_bytes()
+                .last()
+                .is_some_and(u8::is_ascii_alphanumeric)
+            && label
+                .bytes()
+                .all(|byte| byte.is_ascii_alphanumeric() || byte == b'-')
     })
 }
 
@@ -134,7 +145,10 @@ impl Config {
         }
         attributes(root, &[])?;
         let mut config = Self {
-            base: Rules { cleartext, anchors: vec![Anchor::System] },
+            base: Rules {
+                cleartext,
+                anchors: vec![Anchor::System],
+            },
             domains: Vec::new(),
         };
         let mut bases = root.children_named("base-config");
@@ -171,7 +185,12 @@ impl Config {
                     if !child.children.is_empty() {
                         return Err(invalid("domain must contain only its name"));
                     }
-                    let name = child.text.as_deref().unwrap_or("").trim().to_ascii_lowercase();
+                    let name = child
+                        .text
+                        .as_deref()
+                        .unwrap_or("")
+                        .trim()
+                        .to_ascii_lowercase();
                     if name.is_empty() || name.len() > 253 || !valid_domain(&name) {
                         return Err(invalid("domain requires an ASCII DNS name or IPv4 address"));
                     }
@@ -194,22 +213,40 @@ impl Config {
 
     fn for_host(&self, host: &str) -> &Rules {
         let host = host.trim_end_matches('.').to_ascii_lowercase();
-        self.domains.iter().filter(|domain| {
-            domain.name == host || domain.subdomains
-                && host.strip_suffix(&domain.name).is_some_and(|prefix| prefix.ends_with('.'))
-        }).max_by_key(|domain| domain.name.len()).map_or(&self.base, |domain| &domain.rules)
+        self.domains
+            .iter()
+            .filter(|domain| {
+                domain.name == host
+                    || domain.subdomains
+                        && host
+                            .strip_suffix(&domain.name)
+                            .is_some_and(|prefix| prefix.ends_with('.'))
+            })
+            .max_by_key(|domain| domain.name.len())
+            .map_or(&self.base, |domain| &domain.rules)
     }
 }
 
 fn resource(vm: &Engine, mut id: u32, kind: &str, limit: u64) -> Result<Vec<u8>, VmExit> {
-    let apk = vm.fw.resources.as_ref().ok_or_else(|| invalid("no APK resources"))?;
-    let arsc = apk.arsc.as_ref().ok_or_else(|| invalid("no resource table"))?;
+    let apk = vm
+        .fw
+        .resources
+        .as_ref()
+        .ok_or_else(|| invalid("no APK resources"))?;
+    let arsc = apk
+        .arsc
+        .as_ref()
+        .ok_or_else(|| invalid("no resource table"))?;
     for _ in 0..8 {
-        let name = arsc.resolve_name(id).ok_or_else(|| invalid("unknown security resource"))?;
+        let name = arsc
+            .resolve_name(id)
+            .ok_or_else(|| invalid("unknown security resource"))?;
         if !name.starts_with(&format!("@{kind}/")) {
             return Err(invalid(format!("security resource must be @{kind}")));
         }
-        let entries = arsc.package_for(id).and_then(|p| p.entries_for(id))
+        let entries = arsc
+            .package_for(id)
+            .and_then(|p| p.entries_for(id))
             .ok_or_else(|| invalid("missing security resource"))?;
         for entry in entries.iter() {
             let mut qualifiers = entry.config.clone();
@@ -219,7 +256,8 @@ fn resource(vm: &Engine, mut id: u32, kind: &str, limit: u64) -> Result<Vec<u8>,
                 return Err(unsupported("resource qualifiers other than SDK version"));
             }
         }
-        let selected = entries.iter()
+        let selected = entries
+            .iter()
             .filter(|entry| u32::from(entry.config.api_level.unwrap_or(0)) <= vm.runtime_sdk)
             .max_by_key(|entry| entry.config.api_level.unwrap_or(0))
             .ok_or_else(|| invalid("security resource unavailable for runtime SDK"))?;
@@ -227,25 +265,51 @@ fn resource(vm: &Engine, mut id: u32, kind: &str, limit: u64) -> Result<Vec<u8>,
             id = selected.data;
             continue;
         }
-        let prefix = if kind == "xml" { "res/xml/" } else { "res/raw/" };
-        let path = selected.string.as_deref().filter(|_| selected.data_type == 3)
-            .filter(|path| path.starts_with(prefix) && !path.split('/').any(|p| p == ".."))
+        let version = selected
+            .config
+            .api_level
+            .filter(|level| *level != 0)
+            .map_or_else(String::new, |level| format!("-v{level}"));
+        let directory = format!("res/{kind}{version}/");
+        let path = selected
+            .string
+            .as_deref()
+            .filter(|_| selected.data_type == 3)
+            .filter(|path| {
+                path.strip_prefix(&directory).is_some_and(|name| {
+                    !name.is_empty()
+                        && !name.contains('/')
+                        && !name.contains('\\')
+                        && name != "."
+                        && name != ".."
+                })
+            })
             .ok_or_else(|| invalid("security resource is not an APK file of the declared type"))?;
         let mut matches = apk.zip.entries().iter().filter(|entry| entry.name == path);
-        let entry = matches.next().ok_or_else(|| invalid("security resource file missing"))?;
+        let entry = matches
+            .next()
+            .ok_or_else(|| invalid("security resource file missing"))?;
         if matches.next().is_some() {
             return Err(invalid("duplicate security resource entry"));
         }
         if entry.uncompressed_size > limit || entry.compressed_size > limit {
             return Err(invalid("security resource exceeds size limit"));
         }
-        return apk.zip.read_entry(entry).map_err(|error| invalid(error.to_string()));
+        return apk
+            .zip
+            .read_entry(entry)
+            .map_err(|error| invalid(error.to_string()));
     }
     Err(invalid("security resource alias cycle/depth exceeded"))
 }
 
 fn load(vm: &Engine) -> Result<Option<Config>, VmExit> {
-    let Some(id) = vm.fw.resources.as_ref().and_then(|apk| apk.manifest.application.network_security_config_res) else {
+    let Some(id) = vm
+        .fw
+        .resources
+        .as_ref()
+        .and_then(|apk| apk.manifest.application.network_security_config_res)
+    else {
         return Ok(None);
     };
     let bytes = resource(vm, id, "xml", MAX_CONFIG_BYTES)?;
@@ -254,22 +318,32 @@ fn load(vm: &Engine) -> Result<Option<Config>, VmExit> {
 }
 
 pub(crate) fn cleartext_permitted(vm: &Engine, host: Option<&str>) -> Result<bool, VmExit> {
-    let override_value = match vm.statics.get(&(POLICY.into(), "rd_libcore_cleartext".into())) {
+    let override_value = match vm
+        .statics
+        .get(&(POLICY.into(), "rd_libcore_cleartext".into()))
+    {
         Some(Value::Int(value)) => Some(*value != 0),
         _ => None,
     };
     let permitted = if let Some(config) = load(vm)? {
-        host.map_or(config.base.cleartext, |host| config.for_host(host).cleartext)
+        host.map_or(config.base.cleartext, |host| {
+            config.for_host(host).cleartext
+        })
     } else {
         vm.fw.resources.as_ref().is_none_or(|apk| {
-            apk.manifest.application.uses_cleartext_traffic.unwrap_or(vm.target_sdk < 28)
+            apk.manifest
+                .application
+                .uses_cleartext_traffic
+                .unwrap_or(vm.target_sdk < 28)
         })
     };
     Ok(permitted && override_value.unwrap_or(true))
 }
 
 pub(crate) fn tls_roots(vm: &Engine, host: &str) -> Result<Option<RootCertStore>, VmExit> {
-    let Some(config) = load(vm)? else { return Ok(None) };
+    let Some(config) = load(vm)? else {
+        return Ok(None);
+    };
     let mut roots = RootCertStore::empty();
     let mut bytes_read = 0;
     let mut certificates = 0;
@@ -283,7 +357,8 @@ pub(crate) fn tls_roots(vm: &Engine, host: &str) -> Result<Option<RootCertStore>
                     return Err(invalid("trust anchors exceed 1 MiB"));
                 }
                 let certs = if bytes.windows(11).any(|w| w == b"-----BEGIN ") {
-                    CertificateDer::pem_slice_iter(&bytes).collect::<Result<Vec<_>, _>>()
+                    CertificateDer::pem_slice_iter(&bytes)
+                        .collect::<Result<Vec<_>, _>>()
                         .map_err(|error| invalid(format!("invalid PEM trust anchor: {error}")))?
                 } else {
                     vec![CertificateDer::from(bytes)]
@@ -296,7 +371,9 @@ pub(crate) fn tls_roots(vm: &Engine, host: &str) -> Result<Option<RootCertStore>
                     return Err(invalid("trust anchors exceed 64 certificates"));
                 }
                 for certificate in certs {
-                    roots.add(certificate).map_err(|error| invalid(format!("invalid trust anchor: {error}")))?;
+                    roots
+                        .add(certificate)
+                        .map_err(|error| invalid(format!("invalid trust anchor: {error}")))?;
                 }
             }
         }
@@ -312,75 +389,153 @@ mod tests {
     fn node(name: &str, attrs: &[(&str, AttrValue)], children: Vec<XmlElement>) -> XmlElement {
         XmlElement {
             name: name.into(),
-            attrs: attrs.iter().map(|(name, value)| XmlAttribute {
-                name: (*name).into(), ns: None, raw: None, value: value.clone(), res_id: None,
-            }).collect(),
+            attrs: attrs
+                .iter()
+                .map(|(name, value)| XmlAttribute {
+                    name: (*name).into(),
+                    ns: None,
+                    raw: None,
+                    value: value.clone(),
+                    res_id: None,
+                })
+                .collect(),
             children,
             text: None,
         }
     }
 
     fn domain(name: &str, subdomains: bool) -> XmlElement {
-        let mut result = node("domain", &[("includeSubdomains", AttrValue::Bool(subdomains))], vec![]);
+        let mut result = node(
+            "domain",
+            &[("includeSubdomains", AttrValue::Bool(subdomains))],
+            vec![],
+        );
         result.text = Some(name.into());
         result
     }
 
     #[test]
     fn domain_rules_inherit_and_match_longest_dns_boundary() {
-        let xml = node("network-security-config", &[], vec![
-            node("domain-config", &[("cleartextTrafficPermitted", AttrValue::Bool(true))], vec![
-                domain("Example.test", true),
-                node("domain-config", &[("cleartextTrafficPermitted", AttrValue::Bool(false))], vec![
-                    domain("private.example.test", true),
-                ]),
-            ]),
-            node("base-config", &[], vec![node("trust-anchors", &[], vec![
-                node("certificates", &[("src", AttrValue::Reference(7))], vec![]),
-            ])]),
-        ]);
+        let xml = node(
+            "network-security-config",
+            &[],
+            vec![
+                node(
+                    "domain-config",
+                    &[("cleartextTrafficPermitted", AttrValue::Bool(true))],
+                    vec![
+                        domain("Example.test", true),
+                        node(
+                            "domain-config",
+                            &[("cleartextTrafficPermitted", AttrValue::Bool(false))],
+                            vec![domain("private.example.test", true)],
+                        ),
+                    ],
+                ),
+                node(
+                    "base-config",
+                    &[],
+                    vec![node(
+                        "trust-anchors",
+                        &[],
+                        vec![node(
+                            "certificates",
+                            &[("src", AttrValue::Reference(7))],
+                            vec![],
+                        )],
+                    )],
+                ),
+            ],
+        );
         let config = Config::parse(&xml, false).unwrap();
-        for (host, expected) in [("EXAMPLE.test.", true), ("a.example.test", true),
-            ("badexample.test", false), ("private.example.test", false),
-            ("a.private.example.test", false), ("example.test.attacker", false)] {
+        for (host, expected) in [
+            ("EXAMPLE.test.", true),
+            ("a.example.test", true),
+            ("badexample.test", false),
+            ("private.example.test", false),
+            ("a.private.example.test", false),
+            ("example.test.attacker", false),
+        ] {
             assert_eq!(config.for_host(host).cleartext, expected, "{host}");
             assert_eq!(config.for_host(host).anchors, vec![Anchor::Resource(7)]);
         }
         assert!(!config.base.cleartext);
-        let invalid = node("network-security-config", &[], vec![node(
-            "domain-config", &[], vec![domain("bad-.example.test", false)],
-        )]);
+        let invalid = node(
+            "network-security-config",
+            &[],
+            vec![node(
+                "domain-config",
+                &[],
+                vec![domain("bad-.example.test", false)],
+            )],
+        );
         assert!(Config::parse(&invalid, true).is_err());
     }
 
     #[test]
     fn network_security_rejects_unsupported_and_ambiguous_policies() {
-        for child in ["debug-overrides", "pin-set", "certificateTransparency", "domain"] {
+        for child in [
+            "debug-overrides",
+            "pin-set",
+            "certificateTransparency",
+            "domain",
+        ] {
             assert!(Config::parse(
-                &node("network-security-config", &[], vec![node(child, &[], vec![])]),
+                &node(
+                    "network-security-config",
+                    &[],
+                    vec![node(child, &[], vec![])]
+                ),
                 true
             )
             .is_err());
         }
-        let duplicate = node("network-security-config", &[], vec![
-            node("domain-config", &[], vec![domain("same.test", false), domain("SAME.test", true)]),
-        ]);
+        let duplicate = node(
+            "network-security-config",
+            &[],
+            vec![node(
+                "domain-config",
+                &[],
+                vec![domain("same.test", false), domain("SAME.test", true)],
+            )],
+        );
         assert!(Config::parse(&duplicate, true).is_err());
-        let attribute = node("network-security-config", &[], vec![node("base-config",
-            &[("hstsEnforced", AttrValue::Bool(true))], vec![])]);
+        let attribute = node(
+            "network-security-config",
+            &[],
+            vec![node(
+                "base-config",
+                &[("hstsEnforced", AttrValue::Bool(true))],
+                vec![],
+            )],
+        );
         assert!(Config::parse(&attribute, true).is_err());
         for src in [
             AttrValue::String("user".into()),
             AttrValue::String("assets/root.pem".into()),
         ] {
-            let xml = node("network-security-config", &[], vec![node("base-config", &[], vec![
-                node("trust-anchors", &[], vec![node("certificates", &[("src", src)], vec![])]),
-            ])]);
+            let xml = node(
+                "network-security-config",
+                &[],
+                vec![node(
+                    "base-config",
+                    &[],
+                    vec![node(
+                        "trust-anchors",
+                        &[],
+                        vec![node("certificates", &[("src", src)], vec![])],
+                    )],
+                )],
+            );
             assert!(Config::parse(&xml, true).is_err());
         }
         let mut nested = node("domain-config", &[], vec![domain("leaf.test", false)]);
         for _ in 0..9 {
-            nested = node("domain-config", &[], vec![domain("parent.test", false), nested]);
+            nested = node(
+                "domain-config",
+                &[],
+                vec![domain("parent.test", false), nested],
+            );
         }
         assert!(Config::parse(&node("network-security-config", &[], vec![nested]), true).is_err());
     }
@@ -394,13 +549,18 @@ mod tests {
     #[test]
     fn network_security_resources_bind_manifest_rules_and_certificate_file() {
         let Some(apk) = configured_apk() else { return };
-        assert!(apk.manifest.application.network_security_config_res.is_some());
+        assert!(apk
+            .manifest
+            .application
+            .network_security_config_res
+            .is_some());
         assert_eq!(apk.manifest.application.uses_cleartext_traffic, Some(true));
         let mut vm = Engine::new(vec![], crate::VmConfig::default());
         vm.set_resources(apk);
         vm.set_target_sdk(37);
         vm.set_runtime_sdk(37);
         assert!(!cleartext_permitted(&vm, Some("127.0.0.1")).unwrap());
+        assert!(!cleartext_permitted(&vm, Some("127.0.0.2")).unwrap());
         assert!(cleartext_permitted(&vm, Some("localhost")).unwrap());
         assert!(!cleartext_permitted(&vm, Some("sub.localhost")).unwrap());
         assert!(!cleartext_permitted(&vm, Some("localhost.attacker")).unwrap());
@@ -408,8 +568,10 @@ mod tests {
         let base_roots = tls_roots(&vm, "example.test").unwrap().unwrap();
         let localhost_roots = tls_roots(&vm, "localhost").unwrap().unwrap();
         let loopback_roots = tls_roots(&vm, "127.0.0.1").unwrap().unwrap();
+        let mismatch_roots = tls_roots(&vm, "127.0.0.2").unwrap().unwrap();
         assert!(!base_roots.is_empty());
         assert_eq!(localhost_roots.roots.len(), 1);
         assert_eq!(loopback_roots.roots.len(), 1);
+        assert_eq!(mismatch_roots.roots.len(), 1);
     }
 }

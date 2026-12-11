@@ -212,12 +212,15 @@ permission grant/revoke against a server on the host's private interface. The
 `network-configured.apk` variant carries `networkSecurityConfig`, a public test CA
 in `res/raw` and explicit localhost/IP domain rules: it must complete trusted TLS
 GET/POST, reject the CA under an unconfigured APK, and reject a hostname mismatch
-without sending HTTP. `networkSecurityPolicy()` checks global and per-host
-cleartext decisions through DEX. These certificates and keys are isolated test
-fixtures, never system roots or production credentials. It does not claim trusted
-HTTPS to arbitrary production hosts or complete Android certificate-policy
-support; user roots, pinning, debug overrides and certificate transparency remain
-unsupported.
+without sending HTTP. `networkPolicy()` checks global and per-host
+cleartext decisions through DEX. The signing seed is intentionally public fixture
+data; generated private keys stay in temporary directories and are never uploaded.
+The public test CA is valid for three days, so a fresh artifact must be generated
+for certificate validation rather than replaying it after expiry. These
+certificates are isolated test fixtures, never system roots or production
+credentials. The gate does not claim trusted HTTPS to arbitrary production hosts
+or complete Android certificate-policy support; user roots, pinning, debug
+overrides and certificate transparency remain unsupported.
 
 Each runtime SDK 26–37 is queried from the app's DEX and exercised with targetSdk
 37. This is a transport/permission matrix, not complete Android API coverage.
