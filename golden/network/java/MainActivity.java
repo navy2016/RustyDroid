@@ -69,6 +69,14 @@ public final class MainActivity extends Activity implements View.OnClickListener
 
     public static int runtimeSdk() { return android.os.Build.VERSION.SDK_INT; }
 
+    public static int networkPolicy() {
+        android.security.NetworkSecurityPolicy policy = android.security.NetworkSecurityPolicy.getInstance();
+        return (policy.isCleartextTrafficPermitted() ? 1 : 0)
+            | (policy.isCleartextTrafficPermitted("127.0.0.1") ? 2 : 0)
+            | (policy.isCleartextTrafficPermitted("localhost") ? 4 : 0)
+            | (policy.isCleartextTrafficPermitted("other.example.test") ? 8 : 0);
+    }
+
     public static String fetch(String endpoint, String method, String payload) {
         HttpURLConnection connection = null;
         try {

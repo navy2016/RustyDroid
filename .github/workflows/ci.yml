@@ -436,6 +436,8 @@ jobs:
           apk add --no-cache python3 openssl
           cargo test -p rd-framework --locked
           cargo test -p rd-vm --test jhttp_url --test android_touch --locked
+          RD_NETWORK_SECURITY_APK=target/network-artifact/apks/network-configured.apk \
+            cargo test -p rd-vm --lib jnet::security::tests --locked
           cargo test -p rd-agent --lib store_snapshot_handles_concurrent_writers_for_same_key --locked
           cargo test -p rd-engine-react-native --features worker --locked
           cargo build -p rd-cli --no-default-features --features react-native-engine --locked

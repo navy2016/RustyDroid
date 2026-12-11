@@ -16,6 +16,8 @@ import ssl
 import subprocess
 import threading
 import time
+import tempfile
+import sys
 
 PACKAGE = 'org.rustydroid.demo.network'
 LOCAL = 'android.permission.ACCESS_LOCAL_NETWORK'
@@ -194,7 +196,7 @@ def main():
     args = parser.parse_args()
     rd, apks, out = args.rd.resolve(), args.apks.resolve(), args.out.resolve()
     out.mkdir(parents=True, exist_ok=True)
-    for variant in ('open', 'no-internet', 'strict'):
+    for variant in ('open', 'no-internet', 'strict', 'configured'):
         if not (apks / f'network-{variant}.apk').is_file():
             raise RuntimeError(f'missing source-built {variant} APK')
     local_ip = socket.gethostbyname(socket.gethostname())
@@ -204,28 +206,39 @@ def main():
     clear = ProbeServer('127.0.0.1')
     local = ProbeServer(local_ip)
     tls = ProbeServer('127.0.0.1')
-    certificate = out / 'test-cert.pem'
-    key = out / 'test-key.pem'
+    temporary = tempfile.TemporaryDirectory(prefix='rd-network-tls-')
+    temporary_path = Path(temporary.name)
+    certificate = temporary_path / 'untrusted.pem'
+    key = temporary_path / 'untrusted-key.pem'
     subprocess.run(['openssl', 'req', '-x509', '-newkey', 'rsa:2048', '-nodes', '-days', '1',
-                    '-subj', '/CN=localhost', '-addext', 'subjectAltName=IP:127.0.0.1',
+                    '-subj', '/CN=localhost', '-addext', 'subjectAltName=IP:127.0.0.1,DNS:localhost',
                     '-keyout', str(key), '-out', str(certificate)], check=True,
                    stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
     context = ssl.SSLContext(ssl.PROTOCOL_TLS_SERVER)
     context.load_cert_chain(certificate, key)
     tls.socket = context.wrap_socket(tls.socket, server_side=True)
-    key.unlink()
-    certificate.unlink()
-    servers = [clear, local, tls]
+    trusted = ProbeServer('127.0.0.1')
+    subprocess.run([sys.executable, str(Path(__file__).resolve().parents[1] / 'golden/network/tls.py'),
+                    '--ca', str(temporary_path / 'server-ca.pem'),
+                    '--issuer-cert', str(apks / 'network-ca.pem'),
+                    '--server-cert', str(temporary_path / 'server.pem'),
+                    '--server-key', str(temporary_path / 'server-key.pem')], check=True)
+    trusted_context = ssl.SSLContext(ssl.PROTOCOL_TLS_SERVER)
+    trusted_context.load_cert_chain(temporary_path / 'server.pem', temporary_path / 'server-key.pem')
+    trusted.socket = trusted_context.wrap_socket(trusted.socket, server_side=True)
+    servers = [clear, local, tls, trusted]
     threads = [threading.Thread(target=server.serve_forever, daemon=True) for server in servers]
     for thread in threads:
         thread.start()
     base = f'http://127.0.0.1:{clear.server_port}'
     local_base = f'http://{local_ip}:{local.server_port}'
     tls_url = f'https://127.0.0.1:{tls.server_port}/secure'
+    trusted_url = f'https://127.0.0.1:{trusted.server_port}/secure'
+    wrong_host_url = f'https://localhost:{trusted.server_port}/secure'
     summary = {'success': False, 'kind': 'source-built project-owned APK, not third-party compatibility',
                'host': dict(os.uname()._asdict()) if hasattr(os.uname(), '_asdict') else list(os.uname()),
                'apk_sha256': {v: hashlib.sha256((apks / f'network-{v}.apk').read_bytes()).hexdigest()
-                              for v in ('open', 'no-internet', 'strict')}, 'runs': []}
+                              for v in ('open', 'no-internet', 'strict', 'configured')}, 'runs': []}
     try:
         for sdk in range(26, 38):
             session = Session(rd, out / f'api-{sdk}', apks, sdk)
@@ -258,6 +271,9 @@ def main():
                     session.fetch(tls_url, 'ERROR javax.net.ssl.SSLHandshakeException')
                     if tls.observed():
                         raise RuntimeError('HTTP plaintext sent to an untrusted TLS peer')
+                    session.fetch(trusted_url, 'ERROR javax.net.ssl.SSLHandshakeException')
+                    if trusted.observed():
+                        raise RuntimeError('APK without config trusted the private CA')
                 coverage = session.call('get_coverage')
                 if coverage['methods_executed'] < 5:
                     raise RuntimeError(f'DEX execution not established: {coverage}')
@@ -282,8 +298,47 @@ def main():
                 summary['runs'].append({'variant': variant, 'success': True})
             finally:
                 session.close()
+        for sdk in range(26, 38):
+            session = Session(rd, out / f'https-api-{sdk}', apks, sdk)
+            try:
+                session.call('install', {'apk': str(apks / 'network-configured.apk')})
+                session.call('launch')
+                policy = session.call('invoke', {'class': 'Lorg/rustydroid/demo/network/MainActivity;',
+                                                 'method': 'networkPolicy', 'sig': '()I', 'args': []})
+                if policy['value'] != 4:
+                    raise RuntimeError(f'guest NetworkSecurityPolicy disagrees with config: {policy}')
+                session.fetch(trusted_url, 'HTTP 200 ' + trusted.nonce)
+                body = secrets.token_hex(12)
+                session.fetch(trusted_url, 'HTTP 200 ' + trusted.nonce + '|' + body, 'POST', body)
+                before = len(trusted.observed())
+                session.fetch(wrong_host_url, 'ERROR javax.net.ssl.SSLHandshakeException')
+                session.fetch(tls_url, 'ERROR javax.net.ssl.SSLHandshakeException')
+                if len(trusted.observed()) != before or tls.observed():
+                    raise RuntimeError('certificate/hostname failure leaked HTTP')
+                before = len(clear.observed())
+                session.fetch(base + '/blocked', 'ERROR java.io.IOException')
+                if len(clear.observed()) != before:
+                    raise RuntimeError('manifest cleartext flag overrode networkSecurityConfig')
+                session.fetch(f'http://localhost:{clear.server_port}/permitted', 'HTTP 200 ' + clear.nonce)
+                summary['runs'].append({'runtime_sdk': sdk, 'variant': 'configured', 'success': True,
+                                        'calls': session.sequence, 'coverage': session.call('get_coverage')})
+            finally:
+                session.close()
+        session = Session(rd, out / 'trust-isolation', apks, 37)
+        try:
+            session.call('install', {'apk': str(apks / 'network-open.apk')})
+            session.call('launch')
+            before = len(trusted.observed())
+            session.fetch(trusted_url, 'ERROR javax.net.ssl.SSLHandshakeException')
+            if len(trusted.observed()) != before:
+                raise RuntimeError('APK trust configuration leaked into a new engine')
+        finally:
+            session.close()
+        secure_records = trusted.observed()
+        if len(secure_records) != 24 or any(r['probe'] != 'dex' for r in secure_records):
+            raise RuntimeError(f'wrong HTTPS evidence: {secure_records}')
         records = clear.observed()
-        if len(records) != 12 * 5 or any(r['probe'] != 'dex' for r in records):
+        if len(records) != 12 * 6 or any(r['probe'] != 'dex' for r in records):
             raise RuntimeError(f'wrong server-observed request evidence: {records}')
         summary['success'] = True
     finally:
@@ -295,9 +350,12 @@ def main():
         summary['requests'] = clear.observed()
         summary['private_requests'] = local.observed()
         summary['tls_plaintext_requests'] = tls.observed()
+        summary['https_requests'] = trusted.observed()
         (out / 'summary.json').write_text(json.dumps(summary, indent=2) + '\n')
+        temporary.cleanup()
     print(json.dumps({'success': summary['success'], 'runs': len(summary['runs']),
-                      'requests': len(summary['requests']), 'out': str(out)}))
+                      'requests': len(summary['requests']), 'https_requests': len(summary['https_requests']),
+                      'out': str(out)}))
 
 
 if __name__ == '__main__':

@@ -132,13 +132,18 @@ network = ROOT / 'golden/network'
 w = WORK / 'network'
 for directory in ('generated', 'classes', 'dex'):
  (w / directory).mkdir(parents=True, exist_ok=True)
-network_sources = {str(path.relative_to(ROOT)): sha(path) for path in network.rglob('*') if path.is_file()}
-for variant, internet, cleartext in [('open', True, True), ('no-internet', False, True), ('strict', True, False)]:
+network_sources = {str(path.relative_to(ROOT)): sha(path) for path in network.rglob('*') if path.is_file() and '__pycache__' not in path.parts}
+shutil.copytree(network / 'res', w / 'res', dirs_exist_ok=True)
+ca_path = w / 'res/raw/probe_ca.pem'
+run(sys.executable, network / 'tls.py', '--ca', ca_path)
+shutil.copy2(ca_path, OUT / 'network-ca.pem')
+for variant, internet, cleartext in [('open', True, True), ('no-internet', False, True), ('strict', True, False), ('configured', True, True)]:
  text = (network / 'AndroidManifest.xml').read_text()
  text = text.replace('@INTERNET@', '<uses-permission android:name="android.permission.INTERNET"/>' if internet else '')
  text = text.replace('@CLEARTEXT@', 'true' if cleartext else 'false')
+ text = text.replace('@SECURITY@', 'android:networkSecurityConfig="@xml/network_security"' if variant == 'configured' else '')
  (w / 'AndroidManifest.xml').write_text(text)
- run('aapt', 'package', '-f', '-M', w / 'AndroidManifest.xml', '-S', network / 'res', '-I', android, '-F', w / 'base.apk', '-J', w / 'generated')
+ run('aapt', 'package', '-f', '-M', w / 'AndroidManifest.xml', '-S', w / 'res', '-I', android, '-F', w / 'base.apk', '-J', w / 'generated')
  if variant == 'open':
   run('javac', '--release', '8', '-cp', android, '-d', w / 'classes', *list((network / 'java').glob('*.java')), *list((w / 'generated').rglob('*.java')))
   run('java', '-cp', CACHE / 'r8.jar', 'com.android.tools.r8.D8', '--lib', android, '--min-api', '26', '--output', w / 'dex', *list((w / 'classes').rglob('*.class')))
@@ -151,6 +156,6 @@ for variant, internet, cleartext in [('open', True, True), ('no-internet', False
  apk = OUT / f'network-{variant}.apk'
  run('apksigner', 'sign', '--ks', key, '--ks-pass', 'pass:android', '--key-pass', 'pass:android', '--out', apk, aligned)
  run('apksigner', 'verify', '--verbose', apk)
- manifest['apks'].append({'id': f'network-{variant}', 'language': 'Java', 'package': 'org.rustydroid.demo.network', 'apk': apk.name, 'sha256': sha(apk), 'dex_sha256': sha(w / 'dex/classes.dex'), 'source_sha256': network_sources, 'internet': internet, 'cleartext': cleartext, 'min_sdk': 26, 'target_sdk': 37, 'signing': 'debug-only generated certificate; never use for production', 'limitations': 'project-owned URLConnection probe; not third-party APK compatibility'})
+ manifest['apks'].append({'id': f'network-{variant}', 'language': 'Java', 'package': 'org.rustydroid.demo.network', 'apk': apk.name, 'sha256': sha(apk), 'dex_sha256': sha(w / 'dex/classes.dex'), 'source_sha256': network_sources, 'internet': internet, 'cleartext': cleartext, 'network_security_config': variant == 'configured', 'public_test_ca_sha256': sha(w / 'res/raw/probe_ca.pem'), 'min_sdk': 26, 'target_sdk': 37, 'signing': 'debug-only generated certificate; never use for production', 'limitations': 'project-owned URLConnection probe; not third-party APK compatibility'})
 (OUT/'provenance.json').write_text(json.dumps(manifest,indent=2)+'\n')
 print(f'{len(manifest["apks"])} signed APK variants and compiler/source/library provenance:',OUT)

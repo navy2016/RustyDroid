@@ -192,10 +192,11 @@ forced non-ARM64 ABI fail closed. Evidence is written under
 
 ## Source-built network APK gate
 
-The same pinned Android build emits `network-open.apk`, `network-no-internet.apk`
-and `network-strict.apk` from [the network probe source](../golden/network/java/MainActivity.java).
+The same pinned Android build emits `network-open.apk`, `network-no-internet.apk`,
+`network-strict.apk` and `network-configured.apk` from [the network probe source](../golden/network/java/MainActivity.java).
 They share compiled Java/D8 bytecode but differ in manifest network permissions
-and cleartext policy. They are signed project-owned APKs, not third-party apps.
+and cleartext policy. The configured variant adds the APK's binary XML policy and
+public localhost test CA. They are signed project-owned APKs, not third-party apps.
 
 ```sh
 python3 scripts/http-mcp-smoke.py --rd target/debug/rd \
@@ -207,10 +208,16 @@ taps its buttons, waits for the guest Thread/Handler result and checks the visib
 text and PNG. A loopback server supplies a fresh random response and records
 actual GET/POST bytes. The test includes chunked responses, same-origin redirects,
 404 error bodies, missing `INTERNET`, manifest cleartext denial, and API 37 local
-permission grant/revoke against a server on the host's private interface. An
-untrusted HTTPS peer must receive no HTTP plaintext; trusted TLS/hostname checks
-remain in the Rust unit tests. It does not claim successful HTTPS to arbitrary
-production hosts or complete `networkSecurityConfig` support.
+permission grant/revoke against a server on the host's private interface. The
+`network-configured.apk` variant carries `networkSecurityConfig`, a public test CA
+in `res/raw` and explicit localhost/IP domain rules: it must complete trusted TLS
+GET/POST, reject the CA under an unconfigured APK, and reject a hostname mismatch
+without sending HTTP. `networkSecurityPolicy()` checks global and per-host
+cleartext decisions through DEX. These certificates and keys are isolated test
+fixtures, never system roots or production credentials. It does not claim trusted
+HTTPS to arbitrary production hosts or complete Android certificate-policy
+support; user roots, pinning, debug overrides and certificate transparency remain
+unsupported.
 
 Each runtime SDK 26–37 is queried from the app's DEX and exercised with targetSdk
 37. This is a transport/permission matrix, not complete Android API coverage.

@@ -1431,19 +1431,6 @@ fn policy_singleton(vm: &mut Engine) -> StubResult<Value> {
     Ok(v)
 }
 #[cold]
-fn policy_cleartext(vm: &mut Engine) -> StubResult<bool> {
-    // NetworkSecurityPolicy.setCleartextTrafficPermitted replaces the libcore
-    // process policy; the framework singleton instance itself is unchanged.
-    let key = (
-        NETWORK_SECURITY_POLICY.to_string(),
-        "rd_libcore_cleartext".to_string(),
-    );
-    Ok(match vm.statics.get(&key) {
-        Some(Value::Int(i)) => *i != 0,
-        _ => true,
-    })
-}
-#[cold]
 fn network_policy_static(
     vm: &mut Engine,
     name: &str,
@@ -1459,12 +1446,22 @@ fn network_policy_static(
 fn network_policy_instance(
     vm: &mut Engine,
     name: &str,
-    _sig: &str,
+    sig: &str,
     _recv: ObjRef,
     args: &[Value],
 ) -> StubResult<Option<Value>> {
     Ok(Some(match name {
-        "isCleartextTrafficPermitted" => bool_value(policy_cleartext(vm)?),
+        "isCleartextTrafficPermitted" => {
+            let host = if sig == "(Ljava/lang/String;)Z" {
+                Some(match args.first() {
+                    Some(Value::Obj(value)) => vm.heap.as_str(*value)?.to_string(),
+                    _ => String::new(),
+                })
+            } else {
+                None
+            };
+            bool_value(crate::jnet::security::cleartext_permitted(vm, host.as_deref())?)
+        },
         "setCleartextTrafficPermitted" => {
             vm.statics.insert(
                 (

@@ -2,7 +2,7 @@
     <uses-sdk android:minSdkVersion="26" android:targetSdkVersion="37"/>
     @INTERNET@
     <uses-permission android:name="android.permission.ACCESS_LOCAL_NETWORK"/>
-    <application android:label="Network workbench" android:theme="@android:style/Theme.Material.Light.NoActionBar" android:usesCleartextTraffic="@CLEARTEXT@">
+    <application android:label="Network workbench" android:theme="@android:style/Theme.Material.Light.NoActionBar" android:usesCleartextTraffic="@CLEARTEXT@" @SECURITY@>
         <activity android:name="org.rustydroid.demo.network.MainActivity" android:exported="true">
             <intent-filter>
                 <action android:name="android.intent.action.MAIN"/>

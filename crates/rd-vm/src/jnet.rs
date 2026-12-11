@@ -42,6 +42,8 @@ const MAX_WRITE_CHUNK: usize = 16 * 1024;
 static ACTIVE_DNS_WORKERS: AtomicUsize = AtomicUsize::new(0);
 type TlsStream = StreamOwned<ClientConnection, TcpStream>;
 
+pub(crate) mod security;
+
 #[cfg(test)]
 std::thread_local! {
     static TEST_TLS_ROOTS: std::cell::RefCell<Option<RootCertStore>> = const { std::cell::RefCell::new(None) };
@@ -108,8 +110,10 @@ fn local_network_timeout() -> VmExit {
     )
 }
 
-fn tls_client_config() -> Arc<ClientConfig> {
-    let roots = {
+fn tls_client_config(vm: &Engine, host: &str) -> Result<Arc<ClientConfig>, VmExit> {
+    let roots = if let Some(roots) = security::tls_roots(vm, host)? {
+        roots
+    } else {
         #[cfg(test)]
         if let Some(roots) = TEST_TLS_ROOTS.with_borrow(Clone::clone) {
             roots
@@ -121,11 +125,11 @@ fn tls_client_config() -> Arc<ClientConfig> {
             RootCertStore::from_iter(webpki_roots::TLS_SERVER_ROOTS.iter().cloned())
         }
     };
-    Arc::new(
+    Ok(Arc::new(
         ClientConfig::builder()
             .with_root_certificates(roots)
             .with_no_client_auth(),
-    )
+    ))
 }
 
 #[cfg(test)]
@@ -533,6 +537,17 @@ pub(crate) fn open_http_transport(
     deadline: Instant,
 ) -> Result<(HttpTransport, SocketAddr), VmExit> {
     require_internet(vm)?;
+    let tls_config = if tls {
+        Some(tls_client_config(vm, host)?)
+    } else {
+        if !security::cleartext_permitted(vm, Some(host))? {
+            return Err(exception(
+                "Ljava/io/IOException;",
+                "cleartext HTTP denied by application network security policy",
+            ));
+        }
+        None
+    };
     if vm.runtime_sdk >= 37
         && vm.target_sdk >= 37
         && !granted(vm, ACCESS_LOCAL_NETWORK)
@@ -571,10 +586,10 @@ pub(crate) fn open_http_transport(
             deadline: connect_deadline,
             timeout: read_timeout,
         };
-        let transport = if tls {
+        let transport = if let Some(config) = &tls_config {
             let server_name = ServerName::try_from(host.to_string())
                 .map_err(|error| tls_exception(error.to_string()))?;
-            let connection = ClientConnection::new(tls_client_config(), server_name)
+            let connection = ClientConnection::new(Arc::clone(config), server_name)
                 .map_err(|error| tls_exception(error.to_string()))?;
             let mut tls = StreamOwned::new(connection, stream);
             while tls.conn.is_handshaking() {
@@ -651,6 +666,7 @@ fn connect_socket(
     if state.connected {
         return Err(socket_exception("Socket is already connected"));
     }
+    let tls_config = tls.then(|| tls_client_config(vm, tls_host)).transpose()?;
     let addresses = resolve_addresses(connect_host, port as u16)?;
     if addresses.is_empty() {
         return Err(exception(
@@ -704,11 +720,11 @@ fn connect_socket(
         .tcp_sockets
         .get_mut(&socket)
         .ok_or_else(|| socket_exception("Socket is closed"))?;
-    if tls {
+    if let Some(config) = tls_config {
         let server_name = ServerName::try_from(tls_host.to_string())
             .map_err(|error| tls_exception(format!("invalid TLS server name: {error}")))?;
         let mut tls_stream = StreamOwned::new(
-            ClientConnection::new(tls_client_config(), server_name)
+            ClientConnection::new(config, server_name)
                 .map_err(|error| tls_exception(error.to_string()))?,
             stream,
         );

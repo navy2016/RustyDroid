@@ -7,6 +7,8 @@ OUT="${RD_NATIVE_LANGUAGE_OUT:-$ROOT/target/native-languages/apks}"
 EVIDENCE="${RD_NATIVE_LANGUAGE_EVIDENCE:-$ROOT/target/native-languages/evidence}"
 python golden/native-languages/build.py --out "$OUT"
 cargo build -p rd-cli --features native-engines,jit --locked
+RD_NETWORK_SECURITY_APK="$OUT/network-configured.apk" \
+  cargo test -p rd-vm --lib jnet::security::tests --locked -- --nocapture
 python scripts/http-mcp-smoke.py --rd "$ROOT/target/debug/rd" \
   --apks "$OUT" --out "$EVIDENCE/network"
 for abi in x86_64 arm64-v8a armeabi-v7a; do

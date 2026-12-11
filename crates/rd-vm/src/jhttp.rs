@@ -215,45 +215,6 @@ pub(crate) fn url_property(vm: &mut Engine, spec: &str, name: &str) -> Result<Va
 }
 
 fn request(vm: &Engine, state: &mut Connection) -> Result<(), VmExit> {
-    if let Some(apk) = &vm.fw.resources {
-        if apk
-            .manifest
-            .application
-            .network_security_config_res
-            .is_some()
-        {
-            return Err(not_implemented(
-                "HTTP networkSecurityConfig trust and per-domain policies",
-            )
-            .into());
-        }
-        if state.url.scheme == "http"
-            && !apk
-                .manifest
-                .application
-                .uses_cleartext_traffic
-                .unwrap_or(vm.target_sdk < 28)
-        {
-            return Err(exception(
-                "Ljava/io/IOException;",
-                "cleartext HTTP denied by application policy",
-            ));
-        }
-    }
-    if state.url.scheme == "http"
-        && matches!(
-            vm.statics.get(&(
-                "Landroid/security/NetworkSecurityPolicy;".into(),
-                "rd_libcore_cleartext".into()
-            )),
-            Some(Value::Int(0))
-        )
-    {
-        return Err(exception(
-            "Ljava/io/IOException;",
-            "cleartext HTTP denied by NetworkSecurityPolicy",
-        ));
-    }
     let deadline = Instant::now() + MAX_TIME;
     for hop in 0..=5 {
         let bytes = wire::request(
