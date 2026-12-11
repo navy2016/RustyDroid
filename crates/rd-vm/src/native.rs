@@ -3,7 +3,7 @@ use crate::heap::{ElemKind, ObjRef};
 use crate::{Engine, Throwable, Value, VmExit};
 use rd_jni::{Handle, References};
 use rd_ndk::elf::Abi;
-use rd_ndk::runtime::{Argument, Return, Runtime, Trap, ENV, JAVA_VM};
+use rd_ndk::runtime::{Argument, NetworkPolicy, Return, Runtime, Trap, ENV, JAVA_VM};
 use rd_ndk::{RdError, Result};
 use std::collections::{BTreeMap, BTreeSet};
 
@@ -731,11 +731,21 @@ fn require_primitive_array_len(vm: &Engine, r: ObjRef, k: char) -> Result<usize>
     Ok(elems.len())
 }
 
+fn network_policy(vm: &Engine) -> NetworkPolicy {
+    NetworkPolicy {
+        internet: vm.permission_granted("android.permission.INTERNET"),
+        runtime_sdk: vm.runtime_sdk,
+        target_sdk: vm.target_sdk,
+        local_network: vm.permission_granted("android.permission.ACCESS_LOCAL_NETWORK"),
+    }
+}
+
 fn run(vm: &mut Engine, address: u64, args: &[Argument]) -> Result<Return> {
     let mut rt = state_mut(vm)?
         .runtime
         .take()
         .ok_or_else(|| ndk("native runtime unavailable for call"))?;
+    rt.set_network_policy(network_policy(vm));
     let scope_depth = vm.heap.gc_scope_depth();
     let pushed_sentinel_frame = vm.gc_frames.is_empty();
     if pushed_sentinel_frame {
@@ -746,7 +756,11 @@ fn run(vm: &mut Engine, address: u64, args: &[Argument]) -> Result<Return> {
     // release garbage during long native loops and `JNI_OnLoad`.
     vm.heap.gc_guest_enter();
     let fuel = vm.fuel_remaining().min(5_000_000);
-    let call_res = rt.call(address, args, fuel, |rt, t| bridge(vm, rt, t));
+    let call_res = rt.call(address, args, fuel, |rt, t| {
+        let result = bridge(vm, rt, t);
+        rt.set_network_policy(network_policy(vm));
+        result
+    });
     vm.heap.gc_scope_restore(scope_depth);
     if pushed_sentinel_frame {
         vm.gc_frames.pop();

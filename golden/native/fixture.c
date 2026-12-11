@@ -28,11 +28,55 @@ jint Java_test_Native_callback(JNIEnv *e,jclass c,jint value) {void *m=JCALL(e,1
 static jint registered(JNIEnv *e,jclass c,jint x) {(void)e;(void)c;return x*3;}
 jint JNI_OnLoad(JavaVM *v,void *reserved) {(void)reserved;JNIEnv *env=0;if(((jint(*)(JavaVM*,void**,jint))((*v)[6]))(v,(void**)&env,0x10006)!=0)return -1;jclass c=JCALL(env,6,jclass(*)(JNIEnv*,const char*))(env,"test/Native");JNINativeMethod m={"registered","(I)I",(void*)registered};return JCALL(env,215,jint(*)(JNIEnv*,jclass,const JNINativeMethod*,jint))(env,c,&m,1)==0?0x10006:-1;}
 jint Java_test_Native_spin(JNIEnv *e,jclass c) {(void)e;(void)c;volatile jint n=0;for(;;)n++;}
-/* Lazily bound libc imports: implemented formatter and an absent import. */
+/* Lazily bound libc imports: formatter, bounded resolver and an absent import. */
 int snprintf(char *, unsigned long, const char *, ...);
-int getaddrinfo(const char *, const char *, const void *, void **);
+typedef struct rd_addrinfo { int flags, family, socktype, protocol; unsigned int addrlen; char *canonname; void *addr; struct rd_addrinfo *next; } rd_addrinfo;
+int getaddrinfo(const char *, const char *, const rd_addrinfo *, rd_addrinfo **);
+void freeaddrinfo(rd_addrinfo *);
+void *gethostbyname(const char *);
 jstring Java_test_Native_format(JNIEnv *e,jclass c,jint v) {(void)c;char buf[64];snprintf(buf,sizeof buf,"%s|%d|%05x|%-3c|%lld","rd",v,0xab,'z',-1234567890123LL);return JCALL(e,167,jstring(*)(JNIEnv*,const char*))(e,buf);}
-jint Java_test_Native_missing(JNIEnv *e,jclass c) {(void)e;(void)c;void *r=0;return getaddrinfo("localhost",0,0,&r);}
+jint Java_test_Native_resolve(JNIEnv *e,jclass c) {
+  (void)e; (void)c;
+  rd_addrinfo hints={0}, *r=0;
+  hints.flags=14; hints.family=2; hints.socktype=1;
+  int status=getaddrinfo("127.0.0.1","80",&hints,&r);
+  if(status!=0)return status;
+  if(!r || r->family!=2 || r->socktype!=1 || r->protocol!=6 || r->addrlen!=16 || !r->canonname || !r->addr)return -100;
+  unsigned char *a=(unsigned char *)r->addr;
+  int valid=a[0]==2 && a[1]==0 && a[2]==0 && a[3]==80 && a[4]==127 && a[7]==1 && r->canonname[0]=='1' && !r->next;
+  freeaddrinfo(r);
+  return valid?0:-101;
+}
+int socket(int,int,int);
+int connect(int,const void *,unsigned int);
+long write(int,const void *,unsigned long);
+long recv(int,void *,unsigned long,int);
+int shutdown(int,int);
+int close(int);
+int *__errno(void);
+jint Java_test_Native_netOpen(JNIEnv *e,jclass c,jint port) {
+  (void)e; (void)c;
+  char service[16]; rd_addrinfo hints={0}, *r=0;
+  hints.flags=12; hints.family=2; hints.socktype=1;
+  snprintf(service,sizeof service,"%d",port);
+  int status=getaddrinfo("127.0.0.1",service,&hints,&r);
+  if(status!=0)return -1000-status;
+  int fd=socket(r->family,r->socktype,r->protocol);
+  if(fd>=0 && connect(fd,r->addr,r->addrlen)!=0){int error=*__errno();close(fd);fd=-error;}
+  freeaddrinfo(r);
+  return fd;
+}
+jint Java_test_Native_netExchange(JNIEnv *e,jclass c,jint fd) {
+  (void)e; (void)c; unsigned char reply[4];
+  if(write(fd,"ping",4)!=4)return -*__errno();
+  if(recv(fd,reply,4,256)!=4)return -*__errno();
+  return (jint)(((unsigned int)reply[0]<<24)|((unsigned int)reply[1]<<16)|((unsigned int)reply[2]<<8)|reply[3]);
+}
+jint Java_test_Native_netRead(JNIEnv *e,jclass c,jint fd) {(void)e;(void)c;char b;return (jint)recv(fd,&b,1,64);}
+jint Java_test_Native_netShutdown(JNIEnv *e,jclass c,jint fd) {(void)e;(void)c;return shutdown(fd,1);}
+jint Java_test_Native_netClose(JNIEnv *e,jclass c,jint fd) {(void)e;(void)c;return close(fd);}
+jint Java_test_Native_netErrno(JNIEnv *e,jclass c) {(void)e;(void)c;return *__errno();}
+jint Java_test_Native_missing(JNIEnv *e,jclass c) {(void)e;(void)c;return gethostbyname("localhost")!=0;}
 /* M9 additions: string regions, ExceptionCheck (slot 228), float varargs, libm. */
 float fmodf(float, float);
 double floor(double);

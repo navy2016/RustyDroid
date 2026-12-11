@@ -20,6 +20,13 @@ fn engine(abi: &str) -> Engine {
         ("spin", "I", vec![]),
         ("format", "Ljava/lang/String;", vec!["I"]),
         ("missing", "I", vec![]),
+        ("resolve", "I", vec![]),
+        ("netOpen", "I", vec!["I"]),
+        ("netExchange", "I", vec!["I"]),
+        ("netRead", "I", vec!["I"]),
+        ("netShutdown", "I", vec!["I"]),
+        ("netClose", "I", vec!["I"]),
+        ("netErrno", "I", vec![]),
         ("callbackv", "I", vec!["I"]),
         ("mixv", "J", vec![]),
         (
@@ -210,16 +217,84 @@ fn native_dalvik_jni_all_supported_abis() {
             Value::Long(1_000_000_000_005),
             "{abi}"
         );
+        assert_eq!(
+            e.invoke_static(C, "resolve", "()I", &[]).unwrap(),
+            Value::Int(0),
+            "native getaddrinfo uses the bionic layout on {abi}"
+        );
         // an absent libc import is a typed NOT_IMPLEMENTED, never a crash
         let err = e.invoke_static(C, "missing", "()I", &[]).unwrap_err();
         let VmExit::Error(x) = err else {
             panic!("{abi}: {err:?}")
         };
         assert_eq!(x.code, "NOT_IMPLEMENTED", "{abi}");
-        assert!(x.cause.contains("getaddrinfo"), "{abi}: {}", x.cause);
+        assert!(x.cause.contains("gethostbyname"), "{abi}: {}", x.cause);
         assert!(e.native_report()["instructions"].as_u64().unwrap() > 0);
     }
 }
+#[test]
+fn native_tcp_round_trip_and_permission_revocation_all_abis() {
+    use std::io::{Read, Write};
+    use std::net::TcpListener;
+    use std::time::Duration;
+
+    for abi in ["x86_64", "arm64-v8a", "armeabi-v7a"] {
+        let mut e = engine(abi);
+        e.set_runtime_sdk(37);
+        e.set_target_sdk(37);
+        e.set_granted_permissions(["android.permission.INTERNET".to_string()]);
+        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        let port = listener.local_addr().unwrap().port();
+        let server = std::thread::spawn(move || {
+            let (mut stream, _) = listener.accept().unwrap();
+            stream.set_read_timeout(Some(Duration::from_secs(10))).unwrap();
+            stream.set_write_timeout(Some(Duration::from_secs(10))).unwrap();
+            let mut request = [0; 4];
+            stream.read_exact(&mut request).unwrap();
+            assert_eq!(&request, b"ping");
+            stream.write_all(b"pong").unwrap();
+        });
+        let Value::Int(fd) = e
+            .invoke_static(C, "netOpen", "(I)I", &[Value::Int(i32::from(port))])
+            .unwrap()
+        else {
+            panic!("{abi}: socket descriptor");
+        };
+        assert!(fd >= 100, "{abi}: {fd}");
+        e.set_granted_permissions(std::iter::empty());
+        assert_eq!(
+            e.invoke_static(C, "netExchange", "(I)I", &[Value::Int(fd)]).unwrap(),
+            Value::Int(-13),
+            "{abi}: revoked write"
+        );
+        for method in ["netRead", "netShutdown"] {
+            assert_eq!(
+                e.invoke_static(C, method, "(I)I", &[Value::Int(fd)]).unwrap(),
+                Value::Int(-1),
+                "{abi}: revoked {method}"
+            );
+            assert_eq!(e.invoke_static(C, "netErrno", "()I", &[]).unwrap(), Value::Int(13));
+        }
+        e.set_granted_permissions(["android.permission.INTERNET".to_string()]);
+        assert_eq!(
+            e.invoke_static(C, "netExchange", "(I)I", &[Value::Int(fd)]).unwrap(),
+            Value::Int(0x706f_6e67),
+            "{abi}: pong"
+        );
+        e.set_granted_permissions(std::iter::empty());
+        assert_eq!(
+            e.invoke_static(C, "netClose", "(I)I", &[Value::Int(fd)]).unwrap(),
+            Value::Int(0)
+        );
+        assert_eq!(
+            e.invoke_static(C, "netRead", "(I)I", &[Value::Int(fd)]).unwrap(),
+            Value::Int(-1)
+        );
+        assert_eq!(e.invoke_static(C, "netErrno", "()I", &[]).unwrap(), Value::Int(9));
+        server.join().unwrap();
+    }
+}
+
 #[test]
 fn repeat_load_does_not_repeat_constructors() {
     let mut e = engine("x86_64");

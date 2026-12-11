@@ -62,6 +62,8 @@ pub struct Runtime {
     sizes: BTreeMap<u64, usize>,
     data_imports: BTreeMap<String, u64>,
     errno: u64,
+    net: libc_more::NativeNet,
+    network_policy: libc_more::NetworkPolicy,
     tls_keys: BTreeMap<u64, u64>,
     /// Imports that were lazily bound but called without an implementation.
     pub missing_imports: BTreeSet<String>,
@@ -82,6 +84,7 @@ impl Drop for Runtime {
     }
 }
 mod libc_more;
+pub use libc_more::NetworkPolicy;
 
 fn ioerr(e: impl std::fmt::Display) -> RdError {
     RdError::new("NATIVE_WORKER", e.to_string())
@@ -182,6 +185,8 @@ impl Runtime {
             sizes: BTreeMap::new(),
             data_imports: BTreeMap::new(),
             errno: 0,
+            net: libc_more::NativeNet::default(),
+            network_policy: libc_more::NetworkPolicy::default(),
             tls_keys: BTreeMap::new(),
             missing_imports: BTreeSet::new(),
             libc: libc_more::LibcState::default(),
@@ -621,6 +626,10 @@ impl Runtime {
         }
         self.write(self.errno, &value.to_le_bytes())
     }
+    pub fn set_network_policy(&mut self, policy: NetworkPolicy) {
+        self.network_policy = policy;
+    }
+
     pub fn lazily_bound_imports(&self) -> Vec<String> {
         self.imports.keys().cloned().collect()
     }
@@ -823,6 +832,9 @@ impl Runtime {
         let mut a = Vec::new();
         for i in 0..6 {
             a.push(self.raw_argument(t, i)?);
+        }
+        if let Some(r) = self.native_network(name, &a)? {
+            return Ok(r);
         }
         if let Some(r) = self.libc_more(name, &a)? {
             return Ok(r);
@@ -1184,11 +1196,6 @@ impl Runtime {
             "pthread_setspecific" => {
                 self.tls_keys.insert(a[0] & 0xffff_ffff, a[1]);
                 0
-            }
-            // Fail-closed virtual kernel: the guest owns no file descriptors.
-            "close" | "ioctl" | "setsockopt" | "getsockopt" | "read" | "write" | "fcntl" => {
-                self.set_errno(9)?; // EBADF
-                u64::MAX
             }
             "snprintf" | "sprintf" | "__sprintf_chk" | "__snprintf_chk" | "vsnprintf"
             | "vsprintf" | "__vsprintf_chk" | "__vsnprintf_chk" | "asprintf" | "vasprintf" => {
@@ -1927,6 +1934,24 @@ fn builtin_import(n: &str) -> bool {
             | "usleep"
             | "getcwd"
             | "inet_pton"
+            | "socket"
+            | "connect"
+            | "send"
+            | "sendto"
+            | "recv"
+            | "recvfrom"
+            | "shutdown"
+            | "getsockname"
+            | "getpeername"
+            | "getaddrinfo"
+            | "freeaddrinfo"
+            | "gai_strerror"
+            | "setsockopt"
+            | "getsockopt"
+            | "fcntl"
+            | "close"
+            | "read"
+            | "write"
             | "pthread_self"
             | "pthread_mutexattr_init"
             | "pthread_mutexattr_destroy"
@@ -2084,13 +2109,7 @@ fn builtin_import(n: &str) -> bool {
             | "uselocale"
             | "duplocale"
             | "freelocale"
-            | "close"
             | "ioctl"
-            | "setsockopt"
-            | "getsockopt"
-            | "read"
-            | "write"
-            | "fcntl"
             | "syscall"
             | "fmodf"
             | "atan2f"
@@ -2289,6 +2308,8 @@ for raw in sys.stdin:
             sizes: BTreeMap::new(),
             data_imports: BTreeMap::new(),
             errno: 0,
+            net: libc_more::NativeNet::default(),
+            network_policy: libc_more::NetworkPolicy::default(),
             tls_keys: BTreeMap::new(),
             missing_imports: BTreeSet::new(),
             libc: libc_more::LibcState::default(),
