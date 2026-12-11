@@ -7,7 +7,8 @@
 > A última execução chegou a `MainActivity.onCreate`, passou por `AppCompatEditText`,
 > `Toolbar`, `DrawerLayout`, `PathInterpolator` e inflou `CheckedTextView`; parou em
 > `NavigationMenuAdapter.onCreateViewHolder` porque `RecyclerView.ViewHolder.itemView`
-> estava nulo. O modelo atualizado aguarda CI; ainda não alcança o primeiro frame.
+> estava nulo; o host passou a preencher o campo lido pelo DEX, mas essa correção ainda
+> aguarda uma nova execução. O app não alcançou o primeiro frame.
 > Os demais itens mantêm os estados abaixo.
 > Nenhum status parcial significa compatibilidade completa.
 

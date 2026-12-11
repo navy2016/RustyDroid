@@ -116,7 +116,8 @@ fn newpipe_attach_base_context_does_not_regress_preferences_and_arrays() {
         "javax.net.SocketFactory.getDefault voltou a faltar: {combined}"
     );
     assert!(
-        !combined.contains("Landroid/view/animation/PathInterpolator;-><init>(FFFF)V não resolvido"),
+        !combined
+            .contains("Landroid/view/animation/PathInterpolator;-><init>(FFFF)V não resolvido"),
         "PathInterpolator constructor resolution regressed: {combined}"
     );
     assert!(
@@ -124,7 +125,8 @@ fn newpipe_attach_base_context_does_not_regress_preferences_and_arrays() {
         "CheckedTextView host inflation regressed: {combined}"
     );
     assert!(
-        !combined.contains("invoke em receiver null: Landroid/view/View;->setOnClickListener"),
+        !combined
+            .contains("invoke em receiver null: Landroid/view/View;->setOnClickListener"),
         "RecyclerView.ViewHolder.itemView was not initialized: {combined}"
     );
     // These are regression markers, not proof of a successful launch. The last
