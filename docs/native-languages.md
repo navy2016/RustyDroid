@@ -210,9 +210,11 @@ actual GET/POST bytes. The test includes chunked responses, same-origin redirect
 404 error bodies, missing `INTERNET`, manifest cleartext denial, and API 37 local
 permission grant/revoke against a server on the host's private interface. The
 `network-configured.apk` variant carries `networkSecurityConfig`, a public test CA
-in `res/raw` and explicit localhost/IP domain rules: it must complete trusted TLS
-GET/POST, reject the CA under an unconfigured APK, and reject a hostname mismatch
-without sending HTTP. `networkPolicy()` checks global and per-host
+in `res/raw` and explicit localhost/IP domain rules. Its `res/xml-v31` policy
+denies localhost cleartext where the default `res/xml` policy permits it; the
+MCP matrix asserts that boundary at runtime SDK 30/31. It must also complete
+trusted TLS GET/POST, reject the CA under an unconfigured APK, and reject a
+hostname mismatch without sending HTTP. `networkPolicy()` checks global and per-host
 cleartext decisions through DEX. The signing seed is intentionally public fixture
 data; generated private keys stay in temporary directories and are never uploaded.
 The public test CA is valid for three days, so a fresh artifact must be generated

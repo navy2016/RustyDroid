@@ -10,38 +10,24 @@ end to end, driven entirely through `rd mcp`.
 
 ## Status
 
-**Round 2 (current):** `launch` no longer hangs. It runs the whole startup
-plus the first Compose composition and returns in **0.28–0.45 s** with a
-typed error. Before round 2 it exceeded the 60 s per-call deadline. The
-activity still dies before the first frame, so no app screenshot is
-available yet.
+**Current documented result (rounds 4–8):** the x86_64 release APK launches on
+the Linux sandbox and is driven through `rd mcp`. Recorded flows create a
+shopping list through the real Room insert and navigate among the Listas,
+Comparar, Scanner, Histórico and Ajustes tabs. Run `r6i` completed 30/30 MCP
+steps using visible labels. Room's `rawQueryWithFactory` path is implemented in
+`jsqlite.rs`; its Round 2 `NOT_FOUND` is historical, not the current blocker.
 
-**How far the launch gets now:**
-1. `Application.onCreate`, the androidx.startup initializers, and
-   `MainActivity.onCreate` run, then `setContentView(ComposeView)`.
-2. The window is attached and the Recomposer and coroutine dispatchers run.
-3. AndroidComposeView is created, with its accessibility, autofill,
-   content-capture, ViewConfiguration, text-input and focus owners.
-4. The Room database is built: `ComprixDatabase_Impl` is found by
-   reflection, the InvalidationTracker is set up with locks, and the
-   `SQLiteOpenHelper` is configured.
-5. **The first composition of the app UI runs:** `Scaffold`/`Surface`,
-   `java.time` date formatting, and Material vector icons parsed from binary
-   XML (`painterResource`) and tinted with a `BlendModeColorFilter`.
-6. The side effects run: `WindowInsetsController` system-bar appearance and
-   the permission-result callback.
-7. The Room open helper is constructed as DEX:
-   - process lock: `File`, `FileOutputStream`, `FileChannel.lock`;
-   - `getWritableDatabase`;
-   - Room's `onCreate`, which creates the schema.
-8. **It stops here:** Room's first query uses
-   `SQLiteDatabase.rawQueryWithFactory` with a `CursorFactory`
-   (`SQLiteCursor`/`SQLiteQuery` bind path). The in-memory m8 SQL subset does
-   not model it yet. This is the next work item: a SQLite engine able to run
-   Room's generated SQL (PRAGMA, `sqlite_master`, `INSERT OR REPLACE`,
-   bound statements).
+This is partial real-APK evidence, not a Moto E5 measurement or full app
+compatibility. The Scanner opens, but camera input, barcode/OCR and ML Kit are
+not validated. The long-session stress also remains bounded by the documented
+GC/iterator caveats below.
 
-**Round-2 launch progress chain.** Each item is a failure found and fixed in
+**Round 2 historical launch state:** `launch` had stopped at the first Room
+query after completing startup and the first Compose composition. Subsequent
+rounds fixed that path and extended the MCP flow. The measurements and failure
+chain below are retained as historical evidence, not current status.
+
+**Round-2 launch progress chain.** Each item was a failure found and fixed in
 general form:
 
 > CAS identity → `addAll` → `getHandler` → `getResources` → Canvas →

@@ -1,9 +1,10 @@
 # Target apps: must run end-to-end on RustyDroid
 
 > Requisito do dono (2026-11-01). Lista de apps que **devem rodar de ponta a ponta**
-> no RustyDroid. Este documento é o registro de escopo e de status. **Nada aqui
-> está verificado como funcionando.** O status é o que foi comprovado no repositório
-> até hoje.
+> no RustyDroid. Este documento é o registro de escopo e de status. Status significa
+> apenas o que tem evidência reproduzível: Comprix tem um fluxo MCP parcial registrado
+> em [comprix-e2e.md](comprix-e2e.md); os demais itens continuam nos estados indicados
+> abaixo. Nenhum status parcial significa compatibilidade completa.
 
 ## O que "ponta a ponta" significa (critério proposto)
 
@@ -42,25 +43,27 @@ Para cada app, o DoD é reproduzível a partir do repositório, no formato do M6
 | 6 | Opera GX | Play Store (proprietário) | mesmo caso do Chrome (Chromium) | ⬜ não iniciado |
 | 7 | Lucky Patcher | fora da Play Store (APK de terceiro) | altera licença e pacotes de outros apps; pede privilégios (package manager, acesso a outros pacotes, `ACCESS_SUPERUSER`) que o RustyDroid não expõe. **Obtido e verificado só o instalador:** `LuckyPatcherInstaller.apk` de `chelpus.com/luckypatcher/` (15.000.487 bytes, SHA-256 `ce85434f99153a0d99b2562cf60eef6fef180da3ec09e23e67cafbae3c62b8bf`; `rd inspect`: package `ru.aaaaabas.installer`, 12.10.9, versionCode 1979, assinado com o certificado genérico "Android Debug"). Um segundo APK de `chelpus.com` (`LuckyPatchers.com_Official_Installer_12.10.8.apk`, SHA-256 `173d4597…354cb354d`) é o mesmo tipo de instalador, com package `ru.aaaaabar.installer`, e foi rejeitado. O app Lucky Patcher real (`com.dimonvideo.luckypatcher`) **não foi obtido**: o instalador baixa componentes em tempo de execução e não contém o app. Nada foi executado nem commitado (GH-05). | 🟠 em andamento; **aquisição do app não verificada**, nenhum launch. Próximo passo: o dono fornece o APK `com.dimonvideo.luckypatcher` com SHA-256 conferido |
 | 8 | Um clone de GTA | Play Store (a escolher) | jogo 3D com render GPU; tamanho de APK e de dados; escolha do app pendente | ⬜ app a escolher |
-| 9 | Photo manager | a escolher (candidato OSS: Fossify Gallery 1.14.1, `org.fossify.gallery`, F-Droid, a confirmar) | MediaStore e ContentProvider; decodificação de imagem; file I/O | ⬜ não verificado. `rd app run` (com `--activity` do splash) para em `PriorityBlockingQueue.<init>()V` (`NOT_FOUND`) em `App.onCreate` |
-| 10 | Password manager | a escolher (candidato OSS: KeePassDX 4.5.6, `com.kunzisoft.keepass.libre`, F-Droid, a confirmar) | Autofill framework; Android Keystore; criptografia; SQLite | ⬜ não verificado. `SdkExtensions.getExtensionVersion` e `ArrayDeque.descendingIterator` agora têm host; o próximo bloqueio é `Context.getDrawable(I)` (sem modelo de Drawable no runtime) |
+| 9 | Photo manager | a escolher (candidato OSS: Fossify Gallery 1.14.1, `org.fossify.gallery`, F-Droid, a confirmar) | MediaStore e ContentProvider; decodificação de imagem; file I/O | ⬜ não verificado. O último bloqueio registrado foi `PriorityBlockingQueue.<init>()V`; o runtime agora tem modelo para essa classe, então é necessário obter novamente o APK e medir o próximo bloqueio antes de atualizar o status |
+| 10 | Password manager | a escolher (candidato OSS: KeePassDX 4.5.6, `com.kunzisoft.keepass.libre`, F-Droid, a confirmar) | Autofill framework; Android Keystore; criptografia; SQLite | ⬜ não verificado. `SdkExtensions.getExtensionVersion` e `ArrayDeque.descendingIterator` agora têm host; o último bloqueio registrado, `Context.getDrawable(I)`, foi modelado desde então; o próximo bloqueio requer novo launch do APK |
 | 11 | Zombie Tsunami | Play Store (proprietário) | jogo com render GPU; serviços Google | ⬜ não iniciado |
 | 12 | Play Store | Google (proprietário) | Google Play Services e login de conta; Play Integrity. Há shims parciais de GMS (`rd-vm`, `gms`). **Suporte a Google Play Services é um dos últimos itens** (ver a seção "Apps alvo" do ROADMAP) | ⬜ último item (depende de M9–M10 e dos apps acima) |
-| 13 | Comprix | <https://github.com/nadabgfccvd/Comprix> (app do dono) | launch termina antes do primeiro frame com erro tipado; ver [comprix-e2e.md](comprix-e2e.md) | 🟡 launch parcial |
+| 13 | Comprix | <https://github.com/nadabgfccvd/Comprix> (app do dono) | fluxo de lista/navegação documentado; Scanner, OCR/câmera, limites de longa sessão e Moto E5 real pendentes; ver [comprix-e2e.md](comprix-e2e.md) | 🟡 fluxo MCP parcial |
 | 14 | Auto-clicker | a escolher (candidato OSS: Klick'r 4.0.5, `com.buzbuz.smartautoclicker`, F-Droid, GPL, a confirmar) | AccessibilityService (`dispatchGesture`) e overlay; M9 accessibility parcial | ⬜ não verificado. `Class.getEnclosingMethod()`, `getEnclosingConstructor()` e `getEnclosingClass()` agora leem `dalvik.annotation.EnclosingMethod`/`EnclosingClass`; o candidato precisa de novo launch real para descobrir o próximo bloqueio. APK do app não obtido nem executado. |
-| 15 | Auto-scroll | a escolher (candidato OSS: VolumeScroll 1.0.2, `com.yeapguy.volumescroll`, F-Droid, MIT, a confirmar; rola página a página com os botões de volume) | AccessibilityService; overlay; mesmo caso do auto-clicker | ⬜ não verificado. A `ClassCastException` de `OnBackAnimationCallback` foi corrigida (rd-vm). Próximo bloqueio observado: `Context.getDrawable(I)`; enclosing metadata agora é modelado, mas requer nova execução do APK para confirmar o caminho. |
+| 15 | Auto-scroll | a escolher (candidato OSS: VolumeScroll 1.0.2, `com.yeapguy.volumescroll`, F-Droid, MIT, a confirmar; rola página a página com os botões de volume) | AccessibilityService; overlay; mesmo caso do auto-clicker | ⬜ não verificado. A `ClassCastException` de `OnBackAnimationCallback` foi corrigida e enclosing metadata/`Context.getDrawable(I)` agora são modelados; o próximo bloqueio requer nova execução do APK. |
 | 16 | RAR | Play Store (proprietário) | file I/O e formatos de arquivo; código nativo a verificar | ⬜ não iniciado |
-| 17 | Organizador de contatos | a escolher (candidato OSS: Fossify Contacts 1.6.0, `org.fossify.contacts`, F-Droid, a confirmar) | ContactsContract e ContentProvider no dispositivo virtual | ⬜ não verificado. `rd app run` (com `--activity` do splash) para em `Context.getDrawable(I)` (`NOT_FOUND`) em `SplashActivity` |
+| 17 | Organizador de contatos | a escolher (candidato OSS: Fossify Contacts 1.6.0, `org.fossify.contacts`, F-Droid, a confirmar) | ContactsContract e ContentProvider no dispositivo virtual | ⬜ não verificado. O último bloqueio registrado foi `Context.getDrawable(I)` em `SplashActivity`; essa API e vetores agora são modelados, portanto o próximo bloqueio precisa ser reidentificado com um launch atual |
 
 Legenda: ⬜ não iniciado · 🟡 parcial, com evidência · ⛔ bloqueado por decisão do dono.
 
 ## Bloqueios transversais
 
-- **Escopo do roadmap.** Hoje a validação real é o APK demo do WASM, o golden do
-  Comprix (parcial) e os OSS do M8. Nenhum app desta lista tem golden flow.
-  Os itens 1–12 e 16 exigem fases que ainda não existem (M4 render completo, M9/M10
-  em profundidade, WebView, GMS). O prazo para "rodar perfeitamente" não cabe
-  no roadmap atual, e o dono precisa decidir a ordem.
+- **Escopo do roadmap.** Hoje a validação real inclui o APK demo do WASM, um
+  fluxo MCP parcial do Comprix e os OSS do M8. Nenhum app listado satisfaz o DoD
+  completo acima: o fluxo do Comprix não cobre Scanner/OCR nem medição em Moto E5.
+  `PriorityBlockingQueue` e `Context.getDrawable` (incluindo vetores) já têm
+  modelos gerais; bloqueios antigos de Gallery, KeePassDX, VolumeScroll e Contacts
+  precisam ser reavaliados com os APKs atuais. Os itens 1–12 e 16 também exigem
+  fases incompletas como M4 render, M9/M10 em profundidade, WebView e GMS.
 - **Render.** Jogos (4, 8, 11, 2) precisam de GPU. O render atual é software e
   headless (ADR 019 pendente).
 - **Navegadores (3, 5, 6).** Dependem de WebView/Chromium (SYS-06), que não existe.
@@ -69,7 +72,7 @@ Legenda: ⬜ não iniciado · 🟡 parcial, com evidência · ⛔ bloqueado por 
 
 ## Próximos passos
 
-0. Launch medido (`rd app run`, sem app verificado como funcionando): Gallery, Contacts, KeePassDX, VolumeScroll e Klick'r chegam ao primeiro bloqueio de runtime acima. `Context.getDrawable(I)` é o bloqueio comum a Contacts, KeePassDX e VolumeScroll, e precisa de um modelo de Drawable (decodificação e render), que ainda não existe. Esse é o próximo bloqueio transversal.
+0. Continuar lançamentos medidos (`rd app run`) para Gallery, Contacts, KeePassDX, VolumeScroll e Klick'r. Os bloqueios listados vieram de execuções antigas: `PriorityBlockingQueue` e `Context.getDrawable(I)` (cores e vetores) agora têm modelos gerais, mas formatos de drawable restantes e o próximo erro de cada APK ainda precisam ser confirmados por novos launches.
 1. Lucky Patcher: falta o APK `com.dimonvideo.luckypatcher` (os instaladores de `chelpus.com` não o contêm; ver linha 7). Fonte aprovada pelo dono (`luckypatchers.com/pt/lucky-patcher-todas-as-versoes-baixar-gratis/`) checada: oferece só o "LP Installer" 12.10.8 (já rejeitado no PR #479) e versões antigas que devolvem 404 (ex.: 12.0.8). Nenhum APK `com.dimonvideo.luckypatcher` foi obtido. Próximo passo: o dono fornece o APK com SHA-256 ou outra fonte aprovada; depois, primeiro launch.
 2. Dono escolhe os apps concretos para os itens "a escolher".
 3. Para cada app com APK acessível, criar o golden flow (suíte `rd test`) e registrar

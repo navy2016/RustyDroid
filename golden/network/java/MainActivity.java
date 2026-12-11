@@ -77,6 +77,11 @@ public final class MainActivity extends Activity implements View.OnClickListener
             | (policy.isCleartextTrafficPermitted("other.example.test") ? 8 : 0);
     }
 
+    public static boolean localhostCleartextPermitted() {
+        return android.security.NetworkSecurityPolicy.getInstance()
+            .isCleartextTrafficPermitted("localhost");
+    }
+
     public static String fetch(String endpoint, String method, String payload) {
         HttpURLConnection connection = null;
         try {

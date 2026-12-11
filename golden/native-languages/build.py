@@ -138,8 +138,6 @@ ca_path = w / 'res/raw/probe_ca.pem'
 run(sys.executable, network / 'tls.py', '--ca', ca_path)
 (w / 'res/raw-v31').mkdir(parents=True, exist_ok=True)
 shutil.copy2(ca_path, w / 'res/raw-v31/probe_ca.pem')
-(w / 'res/xml-v31').mkdir(parents=True, exist_ok=True)
-shutil.copy2(network / 'res/xml/network_security.xml', w / 'res/xml-v31/network_security.xml')
 shutil.copy2(ca_path, OUT / 'network-ca.pem')
 for variant, internet, cleartext in [('open', True, True), ('no-internet', False, True), ('strict', True, False), ('configured', True, True)]:
  text = (network / 'AndroidManifest.xml').read_text()

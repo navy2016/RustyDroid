@@ -558,10 +558,24 @@ mod tests {
         let mut vm = Engine::new(vec![], crate::VmConfig::default());
         vm.set_resources(apk);
         vm.set_target_sdk(37);
+        for (runtime_sdk, localhost_cleartext) in
+            [(26, true), (30, true), (31, false), (37, false)]
+        {
+            vm.set_runtime_sdk(runtime_sdk);
+            assert_eq!(
+                cleartext_permitted(&vm, Some("localhost")).unwrap(),
+                localhost_cleartext,
+                "wrong network security resource for runtime SDK {runtime_sdk}"
+            );
+            assert_eq!(
+                tls_roots(&vm, "localhost").unwrap().unwrap().roots.len(),
+                1,
+                "wrong trust-anchor resource for runtime SDK {runtime_sdk}"
+            );
+        }
         vm.set_runtime_sdk(37);
         assert!(!cleartext_permitted(&vm, Some("127.0.0.1")).unwrap());
         assert!(!cleartext_permitted(&vm, Some("127.0.0.2")).unwrap());
-        assert!(cleartext_permitted(&vm, Some("localhost")).unwrap());
         assert!(!cleartext_permitted(&vm, Some("sub.localhost")).unwrap());
         assert!(!cleartext_permitted(&vm, Some("localhost.attacker")).unwrap());
         assert!(!cleartext_permitted(&vm, Some("example.test")).unwrap());

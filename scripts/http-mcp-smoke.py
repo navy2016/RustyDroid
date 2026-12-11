@@ -309,8 +309,16 @@ def main():
                 session.call('launch')
                 policy = session.call('invoke', {'class': 'Lorg/rustydroid/demo/network/MainActivity;',
                                                  'method': 'networkPolicy', 'sig': '()I', 'args': []})
-                if policy['value'] != 4:
+                expected_policy = 4 if sdk < 31 else 0
+                if policy['value'] != expected_policy:
                     raise RuntimeError(f'guest NetworkSecurityPolicy disagrees with config: {policy}')
+                localhost_policy = session.call('invoke', {'class': 'Lorg/rustydroid/demo/network/MainActivity;',
+                                                           'method': 'localhostCleartextPermitted', 'sig': '()Z', 'args': []})
+                expected_localhost = sdk < 31
+                if bool(localhost_policy['value']) != expected_localhost:
+                    raise RuntimeError(
+                        f'API {sdk} selected the wrong network XML qualifier: {localhost_policy}'
+                    )
                 session.fetch(trusted_url, 'HTTP 200 ' + trusted.nonce)
                 body = secrets.token_hex(12)
                 session.fetch(trusted_url, 'HTTP 200 ' + trusted.nonce + '|' + body, 'POST', body)
@@ -323,7 +331,15 @@ def main():
                 session.fetch(base + '/blocked', 'ERROR java.io.IOException')
                 if len(clear.observed()) != before:
                     raise RuntimeError('manifest cleartext flag overrode networkSecurityConfig')
-                session.fetch(f'http://localhost:{clear.server_port}/permitted', 'HTTP 200 ' + clear.nonce)
+                localhost_before = len(clear.observed())
+                if expected_localhost:
+                    session.fetch(f'http://localhost:{clear.server_port}/permitted', 'HTTP 200 ' + clear.nonce)
+                    if len(clear.observed()) != localhost_before + 1:
+                        raise RuntimeError(f'API {sdk} did not use the default localhost policy')
+                else:
+                    session.fetch(f'http://localhost:{clear.server_port}/blocked', 'ERROR java.io.IOException')
+                    if len(clear.observed()) != localhost_before:
+                        raise RuntimeError(f'API {sdk} ignored the v31 localhost restriction')
                 summary['runs'].append({'runtime_sdk': sdk, 'variant': 'configured', 'success': True,
                                         'calls': session.sequence, 'coverage': session.call('get_coverage')})
             finally:
@@ -342,7 +358,8 @@ def main():
         if len(secure_records) != 24 or any(r['probe'] != 'dex' for r in secure_records):
             raise RuntimeError(f'wrong HTTPS evidence: {secure_records}')
         records = clear.observed()
-        if len(records) != 12 * 6 or any(r['probe'] != 'dex' for r in records):
+        expected_clear_requests = 12 * 5 + sum(sdk < 31 for sdk in range(26, 38))
+        if len(records) != expected_clear_requests or any(r['probe'] != 'dex' for r in records):
             raise RuntimeError(f'wrong server-observed request evidence: {records}')
         summary['success'] = True
     finally:
