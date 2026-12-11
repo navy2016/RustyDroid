@@ -687,6 +687,9 @@ fn call_static_intrinsic_rooted(
     if let Some(v) = crate::android_res::static_intrinsic(vm, class, name, sig, args)? {
         return Ok(Some(v));
     }
+    if let Some(v) = crate::jhttp::static_intrinsic(vm, class, name, sig, args)? {
+        return Ok(Some(v));
+    }
     // javax.net socket factories (jnet.rs).
     if let Some(v) = crate::jnet::static_intrinsic(vm, class, name, sig, args)? {
         return Ok(Some(v));
@@ -6081,6 +6084,9 @@ fn instance_intrinsic_dispatch_full(
             ("getOffset", "()I") => return Ok(Some(Value::Int(0))),
             _ => {}
         }
+    }
+    if let Some(v) = crate::jhttp::instance_intrinsic(vm, recv_class, name, sig, recv, args)? {
+        return Ok(Some(v));
     }
     // javax.net factories and bounded TCP/TLS sockets (jnet.rs).
     if let Some(v) = crate::jnet::instance_intrinsic(vm, recv_class, name, sig, recv, args)? {

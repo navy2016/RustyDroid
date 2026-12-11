@@ -5,9 +5,7 @@ use std::net::{IpAddr, SocketAddr, TcpStream, ToSocketAddrs};
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::mpsc;
 use std::sync::Arc;
-#[cfg(test)]
-use std::sync::{Mutex, OnceLock};
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use rustls::pki_types::ServerName;
 use rustls::{ClientConfig, ClientConnection, RootCertStore, StreamOwned};
@@ -45,7 +43,9 @@ static ACTIVE_DNS_WORKERS: AtomicUsize = AtomicUsize::new(0);
 type TlsStream = StreamOwned<ClientConnection, TcpStream>;
 
 #[cfg(test)]
-static TEST_TLS_ROOTS: OnceLock<Mutex<Option<RootCertStore>>> = OnceLock::new();
+std::thread_local! {
+    static TEST_TLS_ROOTS: std::cell::RefCell<Option<RootCertStore>> = const { std::cell::RefCell::new(None) };
+}
 
 struct DnsWorkerPermit;
 
@@ -111,11 +111,7 @@ fn local_network_timeout() -> VmExit {
 fn tls_client_config() -> Arc<ClientConfig> {
     let roots = {
         #[cfg(test)]
-        if let Some(roots) = TEST_TLS_ROOTS
-            .get_or_init(|| Mutex::new(None))
-            .lock()
-            .expect("test TLS roots mutex")
-            .clone()
+        if let Some(roots) = TEST_TLS_ROOTS.with_borrow(Clone::clone)
         {
             roots
         } else {
@@ -134,11 +130,8 @@ fn tls_client_config() -> Arc<ClientConfig> {
 }
 
 #[cfg(test)]
-fn set_test_tls_roots(roots: RootCertStore) {
-    *TEST_TLS_ROOTS
-        .get_or_init(|| Mutex::new(None))
-        .lock()
-        .expect("test TLS roots mutex") = Some(roots);
+pub(crate) fn set_test_tls_roots(roots: RootCertStore) {
+    TEST_TLS_ROOTS.set(Some(roots));
 }
 
 fn io_exception(error: std::io::Error) -> VmExit {
@@ -248,7 +241,7 @@ fn permitted_addresses(
     Ok(public_addresses)
 }
 
-fn check_socket_access(vm: &Engine, host: &str, peer: SocketAddr) -> Result<(), VmExit> {
+pub(crate) fn check_socket_access(vm: &Engine, host: &str, peer: SocketAddr) -> Result<(), VmExit> {
     require_internet(vm)?;
     permitted_addresses(vm, host, vec![peer]).map(|_| ())
 }
@@ -399,6 +392,10 @@ fn create_connected_tls_socket(
 }
 
 fn resolve_addresses(host: &str, port: u16) -> Result<Vec<SocketAddr>, VmExit> {
+    resolve_addresses_with_timeout(host, port, DNS_TIMEOUT)
+}
+
+fn resolve_addresses_with_timeout(host: &str, port: u16, timeout: Duration) -> Result<Vec<SocketAddr>, VmExit> {
     if let Ok(address) = host.parse::<IpAddr>() {
         return Ok(vec![SocketAddr::new(address, port)]);
     }
@@ -430,7 +427,7 @@ fn resolve_addresses(host: &str, port: u16) -> Result<Vec<SocketAddr>, VmExit> {
             let _ = sender.send(addresses);
         })
         .map_err(|error| socket_exception(format!("DNS worker spawn failed: {error}")))?;
-    match receiver.recv_timeout(DNS_TIMEOUT) {
+    match receiver.recv_timeout(timeout.min(DNS_TIMEOUT)) {
         Ok(Ok(addresses)) if !addresses.is_empty() => Ok(addresses),
         Ok(Ok(_)) => Err(exception(
             "Ljava/net/UnknownHostException;",
@@ -446,6 +443,139 @@ fn resolve_addresses(host: &str, port: u16) -> Result<Vec<SocketAddr>, VmExit> {
         )),
         Err(mpsc::RecvTimeoutError::Disconnected) => Err(socket_exception("DNS worker stopped")),
     }
+}
+
+pub(crate) struct DeadlineTcp {
+    stream: TcpStream,
+    deadline: Instant,
+    timeout: Duration,
+}
+
+impl DeadlineTcp {
+    fn remaining(&self) -> std::io::Result<Duration> {
+        let remaining = self.deadline.saturating_duration_since(Instant::now());
+        if remaining.is_zero() {
+            Err(std::io::ErrorKind::TimedOut.into())
+        } else {
+            Ok(remaining.min(self.timeout))
+        }
+    }
+}
+
+impl Read for DeadlineTcp {
+    fn read(&mut self, bytes: &mut [u8]) -> std::io::Result<usize> {
+        self.stream.set_read_timeout(Some(self.remaining()?))?;
+        self.stream.read(bytes)
+    }
+}
+
+impl Write for DeadlineTcp {
+    fn write(&mut self, bytes: &[u8]) -> std::io::Result<usize> {
+        self.stream.set_write_timeout(Some(self.remaining()?))?;
+        self.stream.write(bytes)
+    }
+
+    fn flush(&mut self) -> std::io::Result<()> {
+        self.remaining()?;
+        self.stream.flush()
+    }
+}
+
+pub(crate) enum HttpTransport {
+    Plain(DeadlineTcp),
+    Tls(Box<StreamOwned<ClientConnection, DeadlineTcp>>),
+}
+
+impl Read for HttpTransport {
+    fn read(&mut self, bytes: &mut [u8]) -> std::io::Result<usize> {
+        match self {
+            Self::Plain(stream) => stream.read(bytes),
+            Self::Tls(stream) => {
+                stream.sock.remaining()?;
+                stream.read(bytes)
+            }
+        }
+    }
+}
+
+impl Write for HttpTransport {
+    fn write(&mut self, bytes: &[u8]) -> std::io::Result<usize> {
+        match self {
+            Self::Plain(stream) => stream.write(bytes),
+            Self::Tls(stream) => {
+                stream.sock.remaining()?;
+                stream.write(bytes)
+            }
+        }
+    }
+
+    fn flush(&mut self) -> std::io::Result<()> {
+        match self {
+            Self::Plain(stream) => stream.flush(),
+            Self::Tls(stream) => {
+                stream.sock.remaining()?;
+                stream.flush()
+            }
+        }
+    }
+}
+
+pub(crate) fn open_http_transport(
+    vm: &Engine,
+    host: &str,
+    port: u16,
+    tls: bool,
+    connect_timeout: Duration,
+    read_timeout: Duration,
+    deadline: Instant,
+) -> Result<(HttpTransport, SocketAddr), VmExit> {
+    require_internet(vm)?;
+    if vm.runtime_sdk >= 37 && vm.target_sdk >= 37 && !granted(vm, ACCESS_LOCAL_NETWORK)
+        && host.trim_end_matches('.').to_ascii_lowercase().ends_with(".local")
+    {
+        return Err(local_network_timeout());
+    }
+    let connect_deadline = (Instant::now() + connect_timeout).min(deadline);
+    let addresses = resolve_addresses_with_timeout(
+        host,
+        port,
+        connect_deadline.saturating_duration_since(Instant::now()),
+    )?;
+    let addresses = permitted_addresses(vm, host, addresses)?;
+    let mut last_error = std::io::Error::from(std::io::ErrorKind::TimedOut);
+    for address in addresses {
+        let remaining = connect_deadline.saturating_duration_since(Instant::now());
+        if remaining.is_zero() {
+            return Err(io_exception(std::io::ErrorKind::TimedOut.into()));
+        }
+        let stream = match TcpStream::connect_timeout(&address, remaining) {
+            Ok(stream) => stream,
+            Err(error) => { last_error = error; continue; }
+        };
+        let stream = DeadlineTcp { stream, deadline: connect_deadline, timeout: read_timeout };
+        let transport = if tls {
+            let server_name = ServerName::try_from(host.to_string())
+                .map_err(|error| tls_exception(error.to_string()))?;
+            let connection = ClientConnection::new(tls_client_config(), server_name)
+                .map_err(|error| tls_exception(error.to_string()))?;
+            let mut tls = StreamOwned::new(connection, stream);
+            while tls.conn.is_handshaking() {
+                tls.conn.complete_io(&mut tls.sock).map_err(|error| {
+                    if matches!(error.kind(), std::io::ErrorKind::TimedOut | std::io::ErrorKind::WouldBlock) {
+                        io_exception(error)
+                    } else {
+                        tls_exception(error.to_string())
+                    }
+                })?;
+            }
+            tls.sock.deadline = deadline;
+            HttpTransport::Tls(Box::new(tls))
+        } else {
+            HttpTransport::Plain(DeadlineTcp { deadline, ..stream })
+        };
+        return Ok((transport, address));
+    }
+    Err(exception("Ljava/net/ConnectException;", last_error.to_string()))
 }
 
 fn connect_socket(

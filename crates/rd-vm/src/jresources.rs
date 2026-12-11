@@ -34,8 +34,6 @@ pub(crate) fn instance_intrinsic(
     }
 
     match (recv_class, mref_class, name, sig) {
-        // `new URL(String)`: URL de rede não tem acesso no VM. A URL é
-        // guardada como texto (toString/getProtocol); abrir falha com IOException.
         (URL, URL, "<init>", "(Ljava/lang/String;)V") => {
             let spec = match args.first() {
                 Some(Value::Obj(s)) => vm.heap.as_str(*s)?.to_string(),
@@ -47,6 +45,7 @@ pub(crate) fn instance_intrinsic(
                     &format!("no protocol: {spec}"),
                 ));
             }
+            crate::jhttp::validate_url(&spec)?;
             let spec_obj = crate::intrinsics::alloc_string(vm, spec)?;
             crate::err::put_field_result(vm.heap.put_field(
                 recv,
@@ -55,12 +54,24 @@ pub(crate) fn instance_intrinsic(
             ))?;
             Ok(Some(Value::Null))
         }
-        (URL, URL, "openConnection" | "openStream", _) if network_spec(vm, recv).is_some() => {
+        (URL, URL, "openConnection", "()Ljava/net/URLConnection;")
+        | (URL, URL, "openStream", "()Ljava/io/InputStream;")
+            if network_spec(vm, recv).is_some() =>
+        {
             let spec = network_spec(vm, recv).unwrap_or_default();
-            Err(exception(
-                "Ljava/io/IOException;",
-                &format!("VM sem rede: {spec}"),
-            ))
+            let conn = crate::jhttp::open(vm, recv, &spec)?;
+            if name == "openStream" {
+                crate::jhttp::input(vm, conn).map(Some)
+            } else {
+                Ok(Some(Value::Obj(conn)))
+            }
+        }
+        (URL, URL, "getHost" | "getAuthority" | "getPath" | "getFile" | "getQuery" | "getRef", "()Ljava/lang/String;")
+        | (URL, URL, "getPort" | "getDefaultPort", "()I")
+            if network_spec(vm, recv).is_some() =>
+        {
+            let spec = network_spec(vm, recv).unwrap_or_default();
+            crate::jhttp::url_property(vm, &spec, name).map(Some)
         }
         (URL, URL, "getProtocol", "()Ljava/lang/String;") if network_spec(vm, recv).is_some() => {
             let scheme = network_spec(vm, recv)

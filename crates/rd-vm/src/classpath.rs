@@ -1221,6 +1221,21 @@ pub(crate) fn builtin_hierarchy(class: &str) -> Option<&'static [&'static str]> 
         "Ljava/util/ListResourceBundle;" => {
             Some(&["Ljava/util/ResourceBundle;", "Ljava/lang/Object;"])
         }
+        "Ljava/net/URL;" | "Ljava/net/URLConnection;" => Some(OBJECT),
+        "Ljava/net/HttpURLConnection;" => {
+            Some(&["Ljava/net/URLConnection;", "Ljava/lang/Object;"])
+        }
+        "Ljavax/net/ssl/HttpsURLConnection;" => Some(&[
+            "Ljava/net/HttpURLConnection;",
+            "Ljava/net/URLConnection;",
+            "Ljava/lang/Object;",
+        ]),
+        "Ljava/net/ProtocolException;" | "Ljava/net/MalformedURLException;" => Some(&[
+            "Ljava/io/IOException;",
+            "Ljava/lang/Exception;",
+            "Ljava/lang/Throwable;",
+            "Ljava/lang/Object;",
+        ]),
         "Ljava/net/SocketAddress;" => Some(OBJECT),
         "Ljava/net/Socket;" => Some(&["Ljava/io/Closeable;", "Ljava/lang/Object;"]),
         "Ljava/net/InetSocketAddress;" => Some(&["Ljava/net/SocketAddress;", "Ljava/lang/Object;"]),

@@ -66,6 +66,7 @@ pub(crate) mod jcharset;
 pub(crate) mod jcollections;
 pub(crate) mod jcrypto;
 pub(crate) mod jfile;
+pub(crate) mod jhttp;
 pub(crate) mod jio_chars;
 #[cfg(feature = "jit")]
 pub mod jit;

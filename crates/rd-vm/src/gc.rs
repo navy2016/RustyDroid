@@ -632,6 +632,7 @@ impl Engine {
         self.vto_by_root.retain(|r, _| alive(r));
         self.activity_results.retain(|r, _| alive(r));
         self.tcp_sockets.retain(|r, _| alive(r));
+        self.http_connections.retain(|r, _| alive(r));
         self.back_dispatchers.retain(|r, _| alive(r));
         self.back_callbacks.retain(|r, _| alive(r));
         #[cfg(feature = "native")]
