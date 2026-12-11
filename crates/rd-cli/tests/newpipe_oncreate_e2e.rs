@@ -116,10 +116,10 @@ fn newpipe_attach_base_context_does_not_regress_preferences_and_arrays() {
         "javax.net.SocketFactory.getDefault voltou a faltar: {combined}"
     );
     assert!(
-        !combined.contains("res/hq.xml) não é rasterizado"),
-        "framework color reference in NewPipe's vector drawable regressed: {combined}"
+        !combined.contains("Landroid/text/Editable$Factory;-><init>()V não resolvido"),
+        "Editable.Factory superclass constructor resolution regressed: {combined}"
     );
-    // These are regression markers, not proof of a successful launch. The
-    // last run reached MainActivity.onCreate, then stopped on a framework color
-    // reference in res/hq.xml; keep the full trace visible to identify the next gap.
+    // These are regression markers, not proof of a successful launch. The last
+    // run passed the vector drawable and then stopped in MainActivity.onCreate
+    // at Editable.Factory.<init>(); keep the full trace visible for the next gap.
 }

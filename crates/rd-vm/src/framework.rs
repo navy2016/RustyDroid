@@ -4712,6 +4712,9 @@ fn call_host_instance_rooted(
         }
 
         // ── TextView/Button ─────────────────────────────────────────────────
+        ("Landroid/text/Editable$Factory;", "<init>") if sig == "()V" => {
+            Ok(Some(Value::Null))
+        }
         (TEXTVIEW, "<init>") | (BUTTON, "<init>") if is_view(vm) => Ok(Some(Value::Null)),
         (TEXTVIEW, "setText") | (BUTTON, "setText") if is_view(vm) => {
             let text = match sig {

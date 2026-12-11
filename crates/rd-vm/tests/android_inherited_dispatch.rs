@@ -401,6 +401,31 @@ fn broadcast_receiver_subclass_calls_platform_super_constructor() {
 }
 
 #[test]
+fn editable_factory_subclass_calls_platform_super_constructor() {
+    let mut b = DexBuilder::new();
+    let factory = b.class("LEmojiEditableFactory;", "Landroid/text/Editable$Factory;");
+    let proto = b.proto_idx("V", vec![]);
+    let super_ctor = b.method_idx("Landroid/text/Editable$Factory;", proto, "<init>");
+    let mut code = op35c(0x70, 1, super_ctor, [0, 0, 0, 0, 0]);
+    code.extend(op10x(0x0e));
+    b.direct(
+        factory,
+        "<init>",
+        "V",
+        vec![],
+        ACC_PUBLIC | ACC_CONSTRUCTOR,
+        Some(b.code(1, 1, 0, code)),
+    );
+
+    let mut vm = engine_of(&b);
+    let factory = vm
+        .heap
+        .alloc_instance("LEmojiEditableFactory;".into(), Vec::new())
+        .unwrap();
+    vm.invoke_instance(factory, "<init>", "()V", &[]).unwrap();
+}
+
+#[test]
 fn androidx_fragment_super_constructor_executes_dex_initialization() {
     let mut b = DexBuilder::new();
     let fragment = b.class("Landroidx/fragment/app/Fragment;", "Ljava/lang/Object;");
