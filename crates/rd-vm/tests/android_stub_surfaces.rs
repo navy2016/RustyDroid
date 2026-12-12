@@ -26595,6 +26595,152 @@ fn graphics_matrix_audit_fixes_are_guest_visible() {
 }
 
 #[test]
+fn state_list_drawable_tracks_ordered_state_specs_and_selects_the_matching_child() {
+    let mut engine = engine_of(&DexBuilder::new());
+    const STATE_LIST: &str = "Landroid/graphics/drawable/StateListDrawable;";
+    const COLOR_DRAWABLE: &str = "Landroid/graphics/drawable/ColorDrawable;";
+    const PRESSED: i32 = 0x0101_00a7;
+    let list = instance(&mut engine, STATE_LIST);
+    call(&mut engine, list, "<init>", "()V", &[]);
+    let pressed = instance(&mut engine, COLOR_DRAWABLE);
+    let fallback = instance(&mut engine, COLOR_DRAWABLE);
+    call(
+        &mut engine,
+        pressed,
+        "<init>",
+        "(I)V",
+        &[Value::Int(0xFFFF_0000u32 as i32)],
+    );
+    call(
+        &mut engine,
+        fallback,
+        "<init>",
+        "(I)V",
+        &[Value::Int(0xFF00_FF00u32 as i32)],
+    );
+    let pressed_spec = int_array(&mut engine, &[PRESSED]);
+    let default_spec = int_array(&mut engine, &[]);
+    let pressed_spec_array = pressed_spec.clone();
+    let add_specs = [(pressed_spec, pressed), (default_spec, fallback)];
+    for (spec, child) in add_specs {
+        call(
+            &mut engine,
+            list,
+            "addState",
+            "([ILandroid/graphics/drawable/Drawable;)V",
+            &[spec, Value::Obj(child)],
+        );
+    }
+    assert_eq!(
+        call(&mut engine, list, "getStateCount", "()I", &[]),
+        Value::Int(2)
+    );
+    assert_eq!(
+        call(
+            &mut engine,
+            list,
+            "getStateDrawable",
+            "(I)Landroid/graphics/drawable/Drawable;",
+            &[Value::Int(0)],
+        ),
+        Value::Obj(pressed)
+    );
+    let actual_pressed_spec = object(call(
+        &mut engine,
+        list,
+        "getStateSet",
+        "(I)[I",
+        &[Value::Int(0)],
+    ));
+    assert_eq!(int_values(&engine, &Value::Obj(actual_pressed_spec)), vec![PRESSED]);
+    assert_eq!(int_values(&engine, &pressed_spec_array), vec![PRESSED]);
+    assert_eq!(
+        call(&mut engine, list, "isStateful", "()Z", &[]),
+        Value::Int(1)
+    );
+    assert_eq!(
+        call(&mut engine, list, "getCurrent", "()Landroid/graphics/drawable/Drawable;", &[]),
+        Value::Obj(fallback)
+    );
+    let pressed_state = int_array(&mut engine, &[PRESSED]);
+    assert_eq!(
+        call(&mut engine, list, "setState", "([I)Z", &[pressed_state]),
+        Value::Int(1)
+    );
+    assert_eq!(
+        call(&mut engine, list, "getCurrent", "()Landroid/graphics/drawable/Drawable;", &[]),
+        Value::Obj(pressed)
+    );
+    let pressed_query = int_array(&mut engine, &[PRESSED]);
+    assert_eq!(
+        call(&mut engine, list, "getStateDrawableIndex", "([I)I", &[pressed_query]),
+        Value::Int(0)
+    );
+    let selected_child = call(
+        &mut engine,
+        list,
+        "getStateDrawable",
+        "(I)Landroid/graphics/drawable/Drawable;",
+        &[Value::Int(0)],
+    );
+    assert_eq!(selected_child, Value::Obj(pressed));
+    let same_pressed_state = int_array(&mut engine, &[PRESSED]);
+    assert_eq!(
+        call(&mut engine, list, "setState", "([I)Z", &[same_pressed_state]),
+        Value::Int(0)
+    );
+    call(
+        &mut engine,
+        list,
+        "setBounds",
+        "(IIII)V",
+        &[
+            Value::Int(1),
+            Value::Int(2),
+            Value::Int(31),
+            Value::Int(42),
+        ],
+    );
+    let list_bounds_value = call(
+        &mut engine,
+        list,
+        "getBounds",
+        "()Landroid/graphics/Rect;",
+        &[],
+    );
+    let list_bounds = object(list_bounds_value);
+    let child_bounds_value = call(
+        &mut engine,
+        pressed,
+        "getBounds",
+        "()Landroid/graphics/Rect;",
+        &[],
+    );
+    let child_bounds = object(child_bounds_value);
+    for field_name in ["left", "top", "right", "bottom"] {
+        assert_eq!(
+            field(&engine, child_bounds, field_name),
+            field(&engine, list_bounds, field_name)
+        );
+    }
+    let child_state = object(call(&mut engine, pressed, "getState", "()[I", &[]));
+    assert_eq!(int_values(&engine, &Value::Obj(child_state)), vec![PRESSED]);
+    let default_state = int_array(&mut engine, &[]);
+    assert_eq!(
+        call(&mut engine, list, "setState", "([I)Z", &[default_state]),
+        Value::Int(1)
+    );
+    assert_eq!(
+        call(&mut engine, list, "getCurrent", "()Landroid/graphics/drawable/Drawable;", &[]),
+        Value::Obj(fallback)
+    );
+    assert_eq!(
+        call(&mut engine, pressed, "getBounds", "()Landroid/graphics/Rect;", &[]),
+        call(&mut engine, list, "getBounds", "()Landroid/graphics/Rect;", &[])
+    );
+}
+
+#[test]
 fn color_drawable_alpha_opacity_and_csl_default_follow_aosp() {
     let mut engine = engine_of(&DexBuilder::new());
     const CD: &str = "Landroid/graphics/drawable/ColorDrawable;";

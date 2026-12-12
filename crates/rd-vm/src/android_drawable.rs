@@ -26,6 +26,7 @@ use crate::value::Value;
 
 pub(crate) const CSL: &str = "Landroid/content/res/ColorStateList;";
 const PKG: &str = "Landroid/graphics/drawable/";
+const STATE_LIST: &str = "Landroid/graphics/drawable/StateListDrawable;";
 
 fn put(vm: &mut Engine, r: ObjRef, f: &str, v: Value) -> Result<(), VmExit> {
     crate::err::put_field_result(vm.heap.put_field(r, f, v))
@@ -231,6 +232,102 @@ fn shape_paint(vm: &mut Engine, r: ObjRef) -> Result<ObjRef, VmExit> {
     Ok(p)
 }
 
+fn state_list_dispatch(
+    vm: &mut Engine,
+    name: &str,
+    sig: &str,
+    recv: ObjRef,
+    args: &[Value],
+) -> Result<Option<Value>, VmExit> {
+    let (specs, children) = state_list_entries(vm, recv);
+    match (name, sig) {
+        ("<init>", _) => {
+            state_list_store(vm, recv, &[], &[])?;
+            let empty_state = new_int_array(vm, &[])?;
+            put(vm, recv, "rd_state", Value::Obj(empty_state))?;
+            put(vm, recv, "rd_state_current", Value::Int(-1))?;
+            put(vm, recv, "rd_alpha", Value::Int(255))?;
+            put(vm, recv, "rd_visible", Value::Int(1))?;
+            Ok(Some(Value::Null))
+        }
+        ("addState", "([ILandroid/graphics/drawable/Drawable;)V") => {
+            let Some(Value::Obj(drawable)) = args.get(1) else {
+                return Err(VmExit::Exception(crate::err::Throwable::new(
+                    "Ljava/lang/IllegalArgumentException;",
+                    "StateListDrawable.addState requires a non-null Drawable",
+                )));
+            };
+            let mut specs = specs;
+            let mut children = children;
+            specs.push(int_array(vm, args.first()));
+            children.push(*drawable);
+            state_list_store(vm, recv, &specs, &children)?;
+            let state = vm
+                .heap
+                .get_field(recv, "rd_state")
+                .ok()
+                .and_then(|value| value.as_ref().ok().flatten())
+                .unwrap_or(new_int_array(vm, &[])?);
+            let _ = state_list_update(vm, recv, state)?;
+            Ok(Some(Value::Null))
+        }
+        ("getCurrent", "()Landroid/graphics/drawable/Drawable;") | ("getCurrent", _) => {
+            let index = geti(vm, recv, "rd_state_current", -1);
+            let current = if index >= 0 {
+                children
+                    .get(index as usize)
+                    .copied()
+                    .map(Value::Obj)
+                    .unwrap_or(Value::Null)
+            } else {
+                Value::Null
+            };
+            Ok(Some(current))
+        }
+        ("getStateCount", "()I") => Ok(Some(Value::Int(specs.len() as i32))),
+        ("isStateful", "()Z") => Ok(Some(Value::Int(i32::from(
+            specs.iter().any(|spec| !spec.is_empty()),
+        )))),
+        ("setState", "([I)Z") => {
+            let state = match args.first() {
+                Some(Value::Obj(state)) => *state,
+                Some(Value::Null | Value::Int(0)) | None => new_int_array(vm, &[])?,
+                _ => {
+                    return Err(crate::err::vm_error(
+                        "INVALID_ARG",
+                        "StateListDrawable.setState expects an int array",
+                    )
+                    .into())
+                }
+            };
+            Ok(Some(Value::Int(i32::from(state_list_update(vm, recv, state)?))))
+        }
+        ("draw", "(Landroid/graphics/Canvas;)V") => {
+            let index = geti(vm, recv, "rd_state_current", -1);
+            if let Some(child) = (index >= 0)
+                .then(|| children.get(index as usize).copied())
+                .flatten()
+            {
+                vm.invoke_instance(child, "draw", "(Landroid/graphics/Canvas;)V", args)?;
+            }
+            Ok(Some(Value::Null))
+        }
+        ("getConstantState", _) => Ok(Some(Value::Null)),
+        ("setBounds", "(IIII)V") => {
+            let bounds = [int(args, 0), int(args, 1), int(args, 2), int(args, 3)];
+            set_bounds(vm, recv, bounds)?;
+            let current = geti(vm, recv, "rd_state_current", -1);
+            if current >= 0 {
+                if let Some(child) = children.get(current as usize) {
+                    vm.invoke_instance(child, "setBounds", "(IIII)V", &bounds.map(Value::Int))?;
+                }
+            }
+            Ok(Some(Value::Null))
+        }
+        _ => Ok(None),
+    }
+}
+
 fn bounds(vm: &Engine, r: ObjRef) -> [i32; 4] {
     [
         geti(vm, r, "rd_l", 0),
@@ -238,6 +335,228 @@ fn bounds(vm: &Engine, r: ObjRef) -> [i32; 4] {
         geti(vm, r, "rd_r", 0),
         geti(vm, r, "rd_b", 0),
     ]
+}
+
+fn state_list_entries(vm: &Engine, recv: ObjRef) -> (Vec<Vec<i32>>, Vec<ObjRef>) {
+    let specs = vm
+        .heap
+        .get_field(recv, "rd_state_specs")
+        .ok()
+        .and_then(|value| value.as_ref().ok().flatten())
+        .and_then(|array| vm.heap.as_array_elems(array).ok())
+        .map(|(rows, _)| rows.iter().map(|row| int_array(vm, Some(row))).collect())
+        .unwrap_or_default();
+    let children = vm
+        .heap
+        .get_field(recv, "rd_state_children")
+        .ok()
+        .and_then(|value| value.as_ref().ok().flatten())
+        .and_then(|array| vm.heap.as_array_elems(array).ok())
+        .map(|(values, _)| {
+            values
+                .iter()
+                .filter_map(|value| value.as_ref().ok().flatten())
+                .collect()
+        })
+        .unwrap_or_default();
+    (specs, children)
+}
+
+fn state_list_store(
+    vm: &mut Engine,
+    recv: ObjRef,
+    specs: &[Vec<i32>],
+    children: &[ObjRef],
+) -> Result<(), VmExit> {
+    let spec_array = vm
+        .heap
+        .alloc_array_zeroed(ElemKind::Obj, specs.len(), "[[I")
+        .map_err(crate::err::oom_throwable)?;
+    let mut rows = Vec::with_capacity(specs.len());
+    for spec in specs {
+        rows.push(Value::Obj(new_int_array(vm, spec)?));
+    }
+    *vm.heap.array_elems_mut(spec_array)
+        .map_err(|error| crate::err::vm_error("VM_TYPE_ERROR", error))? = rows;
+    let child_array = vm
+        .heap
+        .alloc_array_zeroed(
+            ElemKind::Obj,
+            children.len(),
+            "[Landroid/graphics/drawable/Drawable;",
+        )
+        .map_err(crate::err::oom_throwable)?;
+    *vm.heap.array_elems_mut(child_array)
+        .map_err(|error| crate::err::vm_error("VM_TYPE_ERROR", error))? =
+        children.iter().copied().map(Value::Obj).collect();
+    put(vm, recv, "rd_state_specs", Value::Obj(spec_array))?;
+    put(vm, recv, "rd_state_children", Value::Obj(child_array))
+}
+
+fn state_list_update(vm: &mut Engine, recv: ObjRef, state: ObjRef) -> Result<bool, VmExit> {
+    let state_values = int_array(vm, Some(&Value::Obj(state)));
+    let (specs, children) = state_list_entries(vm, recv);
+    let selected = specs
+        .iter()
+        .position(|spec| crate::android_util::state_set_matches(spec, &state_values))
+        .filter(|index| *index < children.len())
+        .map(|index| index as i32)
+        .unwrap_or(-1);
+    let old = geti(vm, recv, "rd_state_current", -1);
+    put(vm, recv, "rd_state", Value::Obj(state))?;
+    put(vm, recv, "rd_state_current", Value::Int(selected))?;
+    let child_changed = if selected >= 0 {
+        let child = children[selected as usize];
+        let bounds = [
+            geti(vm, recv, "rd_l", 0),
+            geti(vm, recv, "rd_t", 0),
+            geti(vm, recv, "rd_r", 0),
+            geti(vm, recv, "rd_b", 0),
+        ];
+        vm.invoke_instance(child, "setBounds", "(IIII)V", &bounds.map(Value::Int))?;
+        matches!(
+            vm.invoke_instance(child, "setState", "([I)Z", &[Value::Obj(state)])?,
+            Value::Int(value) if value != 0
+        )
+    } else {
+        false
+    };
+    Ok(selected != old || child_changed)
+}
+
+fn state_list_drawable(
+    vm: &mut Engine,
+    name: &str,
+    sig: &str,
+    recv: ObjRef,
+    args: &[Value],
+) -> Result<Option<Value>, VmExit> {
+    let handled = state_list_dispatch(vm, name, sig, recv, args)?;
+    if handled.is_some() {
+        return Ok(handled);
+    }
+    let (children, index) = (
+        state_list_entries(vm, recv).1,
+        geti(vm, recv, "rd_state_current", -1),
+    );
+    match (name, sig) {
+        ("<init>", _) => {
+            state_list_store(vm, recv, &[], &[])?;
+            let empty_state = new_int_array(vm, &[])?;
+            put(vm, recv, "rd_state", Value::Obj(empty_state))?;
+            put(vm, recv, "rd_state_current", Value::Int(-1))?;
+            put(vm, recv, "rd_alpha", Value::Int(255))?;
+            put(vm, recv, "rd_visible", Value::Int(1))?;
+            Ok(Some(Value::Null))
+        }
+        ("addState", "([ILandroid/graphics/drawable/Drawable;)V") => {
+            let Some(Value::Obj(child)) = args.get(1) else {
+                return Err(VmExit::Exception(crate::err::Throwable::new(
+                    "Ljava/lang/IllegalArgumentException;",
+                    "StateListDrawable.addState requires a non-null Drawable",
+                )));
+            };
+            let (mut specs, mut children) = state_list_entries(vm, recv);
+            specs.push(int_array(vm, args.first()));
+            children.push(*child);
+            state_list_store(vm, recv, &specs, &children)?;
+            let state = vm
+                .heap
+                .get_field(recv, "rd_state")
+                .ok()
+                .and_then(|value| value.as_ref().ok().flatten())
+                .unwrap_or(new_int_array(vm, &[])?);
+            let _ = state_list_update(vm, recv, state)?;
+            Ok(Some(Value::Null))
+        }
+        ("getStateCount", "()I") => {
+            Ok(Some(Value::Int(state_list_entries(vm, recv).0.len() as i32)))
+        }
+        ("getStateSet", "(I)[I") => {
+            let (specs, _) = state_list_entries(vm, recv);
+            let index = int(args, 0);
+            let Some(spec) = specs.get(index as usize).filter(|_| index >= 0) else {
+                return Err(VmExit::Exception(crate::err::Throwable::new(
+                    "Ljava/lang/IndexOutOfBoundsException;",
+                    format!("index={index}"),
+                )));
+            };
+            Ok(Some(Value::Obj(new_int_array(vm, spec)?)))
+        }
+        ("getStateDrawable", "(I)Landroid/graphics/drawable/Drawable;") => {
+            let child = children
+                .get(int(args, 0).max(0) as usize)
+                .copied()
+                .filter(|_| int(args, 0) >= 0)
+                .map(Value::Obj)
+                .unwrap_or(Value::Null);
+            Ok(Some(child))
+        }
+        ("getStateDrawableIndex", "([I)I") => {
+            let state = int_array(vm, args.first());
+            let index = specs
+                .iter()
+                .position(|spec| crate::android_util::state_set_matches(spec, &state));
+            Ok(Some(Value::Int(index.map_or(-1, |index| index as i32))))
+        }
+        ("getCurrent", "()Landroid/graphics/drawable/Drawable;") => {
+            let (_, children) = state_list_entries(vm, recv);
+            let index = geti(vm, recv, "rd_state_current", -1);
+            let current = if index >= 0 {
+                children
+                    .get(index as usize)
+                    .copied()
+                    .map(Value::Obj)
+                    .unwrap_or(Value::Null)
+            } else {
+                Value::Null
+            };
+            Ok(Some(current))
+        }
+        ("setBounds", "(IIII)V") => {
+            let bounds = [int(args, 0), int(args, 1), int(args, 2), int(args, 3)];
+            set_bounds(vm, recv, bounds)?;
+            let index = geti(vm, recv, "rd_state_current", -1);
+            if let Some(child) = (index >= 0)
+                .then(|| children.get(index as usize).copied())
+                .flatten()
+            {
+                vm.invoke_instance(child, "setBounds", "(IIII)V", &bounds.map(Value::Int))?;
+            }
+            Ok(Some(Value::Null))
+        }
+        ("setState", "([I)Z") => {
+            let state = match args.first() {
+                Some(Value::Obj(state)) => *state,
+                Some(Value::Null | Value::Int(0)) | None => new_int_array(vm, &[])?,
+                _ => {
+                    return Err(crate::err::vm_error(
+                        "INVALID_ARG",
+                        "StateListDrawable.setState expects an int array",
+                    )
+                    .into())
+                }
+            };
+            Ok(Some(Value::Int(i32::from(state_list_update(vm, recv, state)?))))
+        }
+        ("isStateful", "()Z") => {
+            let (specs, _) = state_list_entries(vm, recv);
+            Ok(Some(Value::Int(i32::from(
+                specs.iter().any(|spec| !spec.is_empty()),
+            ))))
+        }
+        ("draw", "(Landroid/graphics/Canvas;)V") => {
+            let (_, children) = state_list_entries(vm, recv);
+            let index = geti(vm, recv, "rd_state_current", -1);
+            if index >= 0 {
+                if let Some(child) = children.get(index as usize) {
+                    vm.invoke_instance(child, "draw", "(Landroid/graphics/Canvas;)V", args)?;
+                }
+            }
+            Ok(Some(Value::Null))
+        }
+        _ => Ok(None),
+    }
 }
 
 fn set_bounds(vm: &mut Engine, r: ObjRef, b: [i32; 4]) -> Result<bool, VmExit> {
@@ -312,6 +631,11 @@ pub fn instance_intrinsic(
     if kind.ends_with("/GradientDrawable;") {
         if let Some(v) = gradient_drawable(vm, name, sig, recv, args)? {
             return Ok(Some(v));
+        }
+    }
+    if kind == STATE_LIST {
+        if let Some(value) = state_list_drawable(vm, name, sig, recv, args)? {
+            return Ok(Some(value));
         }
     }
     Ok(Some(match (name, sig) {
@@ -423,13 +747,16 @@ pub fn instance_intrinsic(
         }
         ("isVisible", _) => Value::Int(geti(vm, recv, "rd_visible", 1)),
         ("setState", _) => {
+            let previous = int_array(vm, vm.heap.get_field(recv, "rd_state").ok().as_ref());
+            let next = int_array(vm, args.first());
+            let changed = previous != next;
             put(
                 vm,
                 recv,
                 "rd_state",
                 args.first().cloned().unwrap_or(Value::Null),
             )?;
-            Value::Int(0)
+            Value::Int(i32::from(changed))
         }
         ("getState", _) => match vm.heap.get_field(recv, "rd_state") {
             Ok(Value::Obj(a)) => Value::Obj(a),
