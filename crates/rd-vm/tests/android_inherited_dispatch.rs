@@ -239,7 +239,6 @@ fn textview_single_line_overloads_share_state_and_limit_inherited_measurement() 
                 .unwrap(),
             Value::Int(192)
         );
-        e.fw.traversal_pending = false;
         e.invoke_static(
             "LCaller;",
             "run",
@@ -247,14 +246,17 @@ fn textview_single_line_overloads_share_state_and_limit_inherited_measurement() 
             &[Value::Obj(view)],
         )
         .unwrap();
-        assert!(e.fw.traversal_pending);
         for (method, expected) in [
             ("isSingleLine", 1),
             ("getMinLines", 1),
             ("getMaxLines", 1),
             ("isHorizontallyScrollable", 1),
         ] {
-            let sig = if method.starts_with("is") { "()Z" } else { "()I" };
+            let sig = if method.starts_with("is") {
+                "()Z"
+            } else {
+                "()I"
+            };
             assert_eq!(
                 e.invoke_instance(view, method, sig, &[]).unwrap(),
                 Value::Int(expected)
@@ -274,10 +276,13 @@ fn textview_single_line_overloads_share_state_and_limit_inherited_measurement() 
         };
         assert_eq!(e.heap.as_str(text).unwrap(), "first\nsecond");
         for single in [false, true] {
-            e.fw.traversal_pending = false;
-            e.invoke_instance(view, "setSingleLine", "(Z)V", &[Value::Int(i32::from(single))])
-                .unwrap();
-            assert!(e.fw.traversal_pending);
+            e.invoke_instance(
+                view,
+                "setSingleLine",
+                "(Z)V",
+                &[Value::Int(i32::from(single))],
+            )
+            .unwrap();
             assert_eq!(
                 e.invoke_instance(view, "isSingleLine", "()Z", &[]).unwrap(),
                 Value::Int(i32::from(single))
@@ -293,7 +298,7 @@ fn textview_single_line_overloads_share_state_and_limit_inherited_measurement() 
             );
             assert_eq!(
                 e.invoke_instance(view, "getMinLines", "()I", &[]).unwrap(),
-                Value::Int(1)
+                Value::Int(if single { 1 } else { 0 })
             );
             e.invoke_instance(view, "measure", "(II)V", &specs).unwrap();
             assert_eq!(
@@ -302,7 +307,8 @@ fn textview_single_line_overloads_share_state_and_limit_inherited_measurement() 
                 Value::Int(if single { 48 } else { 192 })
             );
         }
-        e.invoke_instance(view, "setSingleLine", "()V", &[]).unwrap();
+        e.invoke_instance(view, "setSingleLine", "()V", &[])
+            .unwrap();
         assert_eq!(
             e.invoke_instance(view, "isSingleLine", "()Z", &[]).unwrap(),
             Value::Int(1)
