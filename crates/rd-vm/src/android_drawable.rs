@@ -338,7 +338,9 @@ fn state_list_dispatch(
                     .into())
                 }
             };
-            Ok(Some(Value::Int(i32::from(state_list_update(vm, recv, state)?))))
+            Ok(Some(Value::Int(i32::from(state_list_update(
+                vm, recv, state,
+            )?))))
         }
         ("draw", "(Landroid/graphics/Canvas;)V") => {
             let index = geti(vm, recv, "rd_state_current", -1);

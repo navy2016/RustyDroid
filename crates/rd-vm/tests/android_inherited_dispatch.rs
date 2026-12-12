@@ -167,14 +167,6 @@ fn textview_typeface_defaults_and_round_trips_for_platform_and_inherited_views()
         let mut e = engine_of(&dex);
         let view = e.heap.alloc_instance(receiver.into(), vec![]).unwrap();
         e.attach_host_state(receiver, view).unwrap();
-        let default = e
-            .invoke_static(
-                "Landroid/graphics/Typeface;",
-                "create",
-                "(Ljava/lang/String;I)Landroid/graphics/Typeface;",
-                &[Value::Null, Value::Int(0)],
-            )
-            .unwrap();
         assert_eq!(
             e.invoke_instance(
                 view,
@@ -183,7 +175,7 @@ fn textview_typeface_defaults_and_round_trips_for_platform_and_inherited_views()
                 &[],
             )
             .unwrap(),
-            default
+            Value::Null
         );
         let bold = e
             .invoke_static(
@@ -231,7 +223,7 @@ fn textview_typeface_defaults_and_round_trips_for_platform_and_inherited_views()
                 &[],
             )
             .unwrap(),
-            default
+            Value::Null
         );
     }
 }

@@ -4836,11 +4836,31 @@ fn call_host_instance_rooted(
                 .unwrap_or(0)
                 != 0;
             let keys: [Option<&str>; 4] = match (relative, mode_relative, direction == 1) {
-                (true, true, _) => [Some("Start"), Some("Top"), Some("End"), Some("Bottom")],
+                (true, true, _) => [
+                    Some("Start"),
+                    Some("Top"),
+                    Some("End"),
+                    Some("Bottom"),
+                ],
                 (true, false, _) => [None, Some("Top"), None, Some("Bottom")],
-                (false, false, _) => [Some("Left"), Some("Top"), Some("Right"), Some("Bottom")],
-                (false, true, true) => [Some("End"), Some("Top"), Some("Start"), Some("Bottom")],
-                (false, true, false) => [Some("Start"), Some("Top"), Some("End"), Some("Bottom")],
+                (false, false, _) => [
+                    Some("Left"),
+                    Some("Top"),
+                    Some("Right"),
+                    Some("Bottom"),
+                ],
+                (false, true, true) => [
+                    Some("End"),
+                    Some("Top"),
+                    Some("Start"),
+                    Some("Bottom"),
+                ],
+                (false, true, false) => [
+                    Some("Start"),
+                    Some("Top"),
+                    Some("End"),
+                    Some("Bottom"),
+                ],
             };
             let drawables = keys.map(|slot| {
                 slot.and_then(|slot| {
@@ -4850,20 +4870,19 @@ fn call_host_instance_rooted(
                 })
                 .unwrap_or(Value::Null)
             });
-            let array = vm
-                .heap
-                .alloc_array_zeroed(
-                    crate::heap::ElemKind::Obj,
-                    drawables.len(),
-                    "[Landroid/graphics/drawable/Drawable;",
-                )
-                .map_err(crate::err::oom_throwable)?;
-            *vm.heap
-                .array_elems_mut(array)
-                .map_err(crate::err::oom_throwable)? = drawables.into_iter().collect();
-            Ok(Some(Value::Obj(array)))
+            crate::arrays::new_array(
+                vm,
+                "[Landroid/graphics/drawable/Drawable;",
+                crate::heap::ElemKind::Obj,
+                drawables.into_iter().collect(),
+            )
+            .map(Some)
         }
-        (TEXTVIEW, "setTypeface") if is_view(vm) && sig.starts_with('(') => {
+        (TEXTVIEW, "setTypeface")
+            if is_view(vm)
+                && (sig == "(Landroid/graphics/Typeface;)V"
+                    || sig == "(Landroid/graphics/Typeface;I)V") =>
+        {
             let typeface = match args.first() {
                 Some(Value::Null | Value::Int(0)) | None => Value::Null,
                 Some(value @ Value::Obj(_)) => value.clone(),
@@ -4875,16 +4894,32 @@ fn call_host_instance_rooted(
                     .into())
                 }
             };
+            let typeface = if sig == "(Landroid/graphics/Typeface;I)V" {
+                let style = args.get(1).ok_or_else(|| {
+                    crate::err::vm_error("INVALID_ARG", "TextView.setTypeface requires a style")
+                })?.as_int()?;
+                if style > 0 {
+                    crate::graphics::static_intrinsic(
+                        vm,
+                        "Landroid/graphics/Typeface;",
+                        "create",
+                        "(Landroid/graphics/Typeface;I)Landroid/graphics/Typeface;",
+                        &[typeface, Value::Int(style)],
+                    )?
+                    .unwrap_or(Value::Null)
+                } else {
+                    typeface
+                }
+            } else {
+                typeface
+            };
             crate::err::put_field_result(vm.heap.put_field(recv, "textTypeface", typeface))?;
             Ok(Some(Value::Null))
         }
         (TEXTVIEW, "getTypeface") if is_view(vm) && sig == "()Landroid/graphics/Typeface;" => {
-            let typeface = vm.heap.get_field(recv, "textTypeface").unwrap_or(Value::Null);
-            if typeface == Value::Null {
-                crate::graphics::host_static(vm, "Landroid/graphics/Typeface;", "DEFAULT")
-            } else {
-                Ok(Some(typeface))
-            }
+            Ok(Some(
+                vm.heap.get_field(recv, "textTypeface").unwrap_or(Value::Null),
+            ))
         }
         (TEXTVIEW, "isSingleLine") if is_view(vm) && sig == "()Z" => {
             let max_lines = property_int(vm, recv, "MaxLines", i32::MAX);
