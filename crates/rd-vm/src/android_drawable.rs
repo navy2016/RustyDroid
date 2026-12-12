@@ -241,6 +241,23 @@ fn state_list_dispatch(
 ) -> Result<Option<Value>, VmExit> {
     let (specs, children) = state_list_entries(vm, recv);
     match (name, sig) {
+        ("getStateDrawable", "(I)Landroid/graphics/drawable/Drawable;") => {
+            let index = int(args, 0);
+            let child = children
+                .get(index.max(0) as usize)
+                .copied()
+                .filter(|_| index >= 0)
+                .map(Value::Obj)
+                .unwrap_or(Value::Null);
+            Ok(Some(child))
+        }
+        ("getStateDrawableIndex", "([I)I") => {
+            let state = int_array(vm, args.first());
+            let index = specs
+                .iter()
+                .position(|spec| crate::android_util::state_set_matches(spec, &state));
+            Ok(Some(Value::Int(index.map_or(-1, |index| index as i32))))
+        }
         ("<init>", _) => {
             state_list_store(vm, recv, &[], &[])?;
             let empty_state = new_int_array(vm, &[])?;
@@ -251,6 +268,9 @@ fn state_list_dispatch(
             Ok(Some(Value::Null))
         }
         ("addState", "([ILandroid/graphics/drawable/Drawable;)V") => {
+            if vm.heap.class_of(recv).ok() != Some(STATE_LIST) {
+                return Ok(None);
+            }
             let Some(Value::Obj(drawable)) = args.get(1) else {
                 return Err(VmExit::Exception(crate::err::Throwable::new(
                     "Ljava/lang/IllegalArgumentException;",
@@ -270,6 +290,28 @@ fn state_list_dispatch(
                 .unwrap_or(new_int_array(vm, &[])?);
             let _ = state_list_update(vm, recv, state)?;
             Ok(Some(Value::Null))
+        }
+        ("setVisible", "(ZZ)Z") => {
+            let visible = int(args, 0);
+            let was = geti(vm, recv, "rd_visible", 1);
+            put(vm, recv, "rd_visible", Value::Int(visible))?;
+            let child_changed = if let Some(child) = children
+                .get(geti(vm, recv, "rd_state_current", -1).max(0) as usize)
+                .filter(|_| geti(vm, recv, "rd_state_current", -1) >= 0)
+            {
+                matches!(
+                    vm.invoke_instance(
+                        *child,
+                        "setVisible",
+                        "(ZZ)Z",
+                        &[Value::Int(visible), args.get(1).cloned().unwrap_or(Value::Int(0))],
+                    )?,
+                    Value::Int(changed) if changed != 0
+                )
+            } else {
+                false
+            };
+            Ok(Some(Value::Int(i32::from(was != visible || child_changed))))
         }
         ("getCurrent", "()Landroid/graphics/drawable/Drawable;") | ("getCurrent", _) => {
             let index = geti(vm, recv, "rd_state_current", -1);
@@ -304,22 +346,30 @@ fn state_list_dispatch(
         }
         ("draw", "(Landroid/graphics/Canvas;)V") => {
             let index = geti(vm, recv, "rd_state_current", -1);
-            if let Some(child) = (index >= 0)
-                .then(|| children.get(index as usize).copied())
-                .flatten()
-            {
-                vm.invoke_instance(child, "draw", "(Landroid/graphics/Canvas;)V", args)?;
+            if index >= 0 {
+                if let Some(child) = children.get(index as usize) {
+                    vm.invoke_instance(*child, "draw", "(Landroid/graphics/Canvas;)V", args)?;
+                }
             }
             Ok(Some(Value::Null))
         }
         ("getConstantState", _) => Ok(Some(Value::Null)),
-        ("setBounds", "(IIII)V") => {
-            let bounds = [int(args, 0), int(args, 1), int(args, 2), int(args, 3)];
+        ("setBounds", "(IIII)V") | ("setBounds", "(Landroid/graphics/Rect;)V") => {
+            let bounds = if sig == "(IIII)V" {
+                [int(args, 0), int(args, 1), int(args, 2), int(args, 3)]
+            } else if let Some(Value::Obj(rect)) = args.first() {
+                read_rect(vm, *rect)
+            } else {
+                return Err(VmExit::Exception(crate::err::Throwable::new(
+                    "Ljava/lang/NullPointerException;",
+                    "StateListDrawable.setBounds bounds is null",
+                )));
+            };
             set_bounds(vm, recv, bounds)?;
             let current = geti(vm, recv, "rd_state_current", -1);
             if current >= 0 {
                 if let Some(child) = children.get(current as usize) {
-                    vm.invoke_instance(child, "setBounds", "(IIII)V", &bounds.map(Value::Int))?;
+                    vm.invoke_instance(*child, "setBounds", "(IIII)V", &bounds.map(Value::Int))?;
                 }
             }
             Ok(Some(Value::Null))

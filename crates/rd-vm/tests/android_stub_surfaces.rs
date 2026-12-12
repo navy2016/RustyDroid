@@ -26723,6 +26723,30 @@ fn state_list_drawable_tracks_ordered_state_specs_and_selects_the_matching_child
             field(&engine, list_bounds, field_name)
         );
     }
+    let rect = instance(&mut engine, "Landroid/graphics/Rect;");
+    for (field_name, value) in [("left", 3), ("top", 4), ("right", 33), ("bottom", 44)] {
+        engine
+            .heap
+            .put_field(rect, field_name, Value::Int(value))
+            .unwrap();
+    }
+    call(
+        &mut engine,
+        list,
+        "setBounds",
+        "(Landroid/graphics/Rect;)V",
+        &[Value::Obj(rect)],
+    );
+    let child_rect_bounds = object(call(
+        &mut engine,
+        pressed,
+        "getBounds",
+        "()Landroid/graphics/Rect;",
+        &[],
+    ));
+    for (field_name, value) in [("left", 3), ("top", 4), ("right", 33), ("bottom", 44)] {
+        assert_eq!(field(&engine, child_rect_bounds, field_name), Value::Int(value));
+    }
     let child_state = object(call(&mut engine, pressed, "getState", "()[I", &[]));
     assert_eq!(int_values(&engine, &Value::Obj(child_state)), vec![PRESSED]);
     let default_state = int_array(&mut engine, &[]);
@@ -26734,10 +26758,9 @@ fn state_list_drawable_tracks_ordered_state_specs_and_selects_the_matching_child
         call(&mut engine, list, "getCurrent", "()Landroid/graphics/drawable/Drawable;", &[]),
         Value::Obj(fallback)
     );
-    assert_eq!(
-        call(&mut engine, pressed, "getBounds", "()Landroid/graphics/Rect;", &[]),
-        call(&mut engine, list, "getBounds", "()Landroid/graphics/Rect;", &[])
-    );
+    let pressed_bounds = call(&mut engine, pressed, "getBounds", "()Landroid/graphics/Rect;", &[]);
+    let list_bounds = call(&mut engine, list, "getBounds", "()Landroid/graphics/Rect;", &[]);
+    assert_eq!(pressed_bounds, list_bounds);
 }
 
 #[test]
