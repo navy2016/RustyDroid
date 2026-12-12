@@ -251,9 +251,6 @@ fn state_list_dispatch(
             Ok(Some(Value::Null))
         }
         ("addState", "([ILandroid/graphics/drawable/Drawable;)V") => {
-            if vm.heap.class_of(recv).ok() != Some(STATE_LIST) {
-                return Ok(None);
-            }
             let Some(Value::Obj(drawable)) = args.get(1) else {
                 return Err(VmExit::Exception(crate::err::Throwable::new(
                     "Ljava/lang/IllegalArgumentException;",
@@ -296,7 +293,7 @@ fn state_list_dispatch(
             };
             Ok(Some(Value::Int(i32::from(was != visible || child_changed))))
         }
-        ("getCurrent", "()Landroid/graphics/drawable/Drawable;") | ("getCurrent", _) => {
+        ("getCurrent", "()Landroid/graphics/drawable/Drawable;") => {
             let index = geti(vm, recv, "rd_state_current", -1);
             let current = if index >= 0 {
                 children
@@ -543,14 +540,17 @@ pub fn instance_intrinsic(
         Some(Value::Obj(o)) => Some(*o),
         _ => None,
     };
+    if mref_class == STATE_LIST {
+        return state_list_dispatch(vm, name, sig, recv, args);
+    }
+    if kind == STATE_LIST || vm.cp.is_subtype(recv_class, STATE_LIST) {
+        if let Some(value) = state_list_dispatch(vm, name, sig, recv, args)? {
+            return Ok(Some(value));
+        }
+    }
     if kind.ends_with("/GradientDrawable;") {
         if let Some(v) = gradient_drawable(vm, name, sig, recv, args)? {
             return Ok(Some(v));
-        }
-    }
-    if kind == STATE_LIST {
-        if let Some(value) = state_list_dispatch(vm, name, sig, recv, args)? {
-            return Ok(Some(value));
         }
     }
     Ok(Some(match (name, sig) {

@@ -26772,11 +26772,9 @@ fn state_list_drawable_tracks_ordered_state_specs_and_selects_the_matching_child
         "()Landroid/graphics/Rect;",
         &[],
     ));
-    for field_name in ["left", "top", "right", "bottom"] {
-        assert_eq!(
-            field(&engine, fallback_bounds, field_name),
-            field(&engine, current_list_bounds, field_name)
-        );
+    for (field_name, value) in [("left", 3), ("top", 4), ("right", 33), ("bottom", 44)] {
+        assert_eq!(field(&engine, fallback_bounds, field_name), Value::Int(value));
+        assert_eq!(field(&engine, current_list_bounds, field_name), Value::Int(value));
     }
 }
 
