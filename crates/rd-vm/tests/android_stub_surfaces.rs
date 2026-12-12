@@ -26758,9 +26758,26 @@ fn state_list_drawable_tracks_ordered_state_specs_and_selects_the_matching_child
         call(&mut engine, list, "getCurrent", "()Landroid/graphics/drawable/Drawable;", &[]),
         Value::Obj(fallback)
     );
-    let pressed_bounds = call(&mut engine, pressed, "getBounds", "()Landroid/graphics/Rect;", &[]);
-    let list_bounds = call(&mut engine, list, "getBounds", "()Landroid/graphics/Rect;", &[]);
-    assert_eq!(pressed_bounds, list_bounds);
+    let fallback_bounds = object(call(
+        &mut engine,
+        fallback,
+        "getBounds",
+        "()Landroid/graphics/Rect;",
+        &[],
+    ));
+    let current_list_bounds = object(call(
+        &mut engine,
+        list,
+        "getBounds",
+        "()Landroid/graphics/Rect;",
+        &[],
+    ));
+    for field_name in ["left", "top", "right", "bottom"] {
+        assert_eq!(
+            field(&engine, fallback_bounds, field_name),
+            field(&engine, current_list_bounds, field_name)
+        );
+    }
 }
 
 #[test]
