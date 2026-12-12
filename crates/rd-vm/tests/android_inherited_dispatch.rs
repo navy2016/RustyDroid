@@ -237,6 +237,91 @@ fn textview_typeface_defaults_and_round_trips_for_platform_and_inherited_views()
 }
 
 #[test]
+fn textview_compound_drawables_relative_and_absolute_map_through_layout_direction() {
+    const TEXTVIEW: &str = "Landroid/widget/TextView;";
+    const APPCOMPAT: &str = "Landroidx/appcompat/widget/AppCompatTextView;";
+    for receiver in [TEXTVIEW, APPCOMPAT, "LCustomText;"] {
+        let mut dex = DexBuilder::new();
+        dex.class(APPCOMPAT, TEXTVIEW);
+        dex.class("LCustomText;", APPCOMPAT);
+        let mut e = engine_of(&dex);
+        let view = e.heap.alloc_instance(receiver.into(), vec![]).unwrap();
+        e.attach_host_state(receiver, view).unwrap();
+        let drawables = (0..4)
+            .map(|_| {
+                e.heap
+                    .alloc_instance("Landroid/graphics/drawable/ColorDrawable;".into(), vec![])
+                    .unwrap()
+            })
+            .collect::<Vec<_>>();
+        let drawable = "Landroid/graphics/drawable/Drawable;";
+        let setter_sig = format!("({drawable}{drawable}{drawable}{drawable})V");
+        let relative: Vec<Value> = drawables.iter().copied().map(Value::Obj).collect();
+        e.invoke_instance(view, "setCompoundDrawablesRelative", setter_sig, &relative)
+            .unwrap();
+        let get_relative = "()[Landroid/graphics/drawable/Drawable;";
+        let Value::Obj(relative_array) = e
+            .invoke_instance(view, "getCompoundDrawablesRelative", get_relative, &[])
+            .unwrap()
+        else {
+            panic!("relative compound drawable getter must return an array")
+        };
+        assert_eq!(
+            e.heap.as_array_elems(relative_array).unwrap().0,
+            relative.as_slice()
+        );
+        assert_eq!(
+            e.invoke_instance(view, "getLayoutDirection", "()I", &[]).unwrap(),
+            Value::Int(0)
+        );
+        e.invoke_instance(view, "setLayoutDirection", "(I)V", &[Value::Int(1)])
+            .unwrap();
+        let Value::Obj(rtl_array) = e
+            .invoke_instance(view, "getCompoundDrawablesRelative", get_relative, &[])
+            .unwrap()
+        else {
+            panic!("RTL relative drawable getter must return an array")
+        };
+        assert_eq!(
+            e.heap.as_array_elems(rtl_array).unwrap().0,
+            [
+                Value::Obj(drawables[2]),
+                Value::Obj(drawables[1]),
+                Value::Obj(drawables[0]),
+                Value::Obj(drawables[3])
+            ]
+        );
+        let Value::Obj(absolute_array) = e
+            .invoke_instance(view, "getCompoundDrawables", get_relative, &[])
+            .unwrap()
+        else {
+            panic!("absolute compound drawable getter must return an array")
+        };
+        assert_eq!(
+            e.heap.as_array_elems(absolute_array).unwrap().0,
+            [
+                Value::Obj(drawables[2]),
+                Value::Obj(drawables[1]),
+                Value::Obj(drawables[0]),
+                Value::Obj(drawables[3])
+            ]
+        );
+        e.invoke_instance(view, "setCompoundDrawables", setter_sig, &relative)
+            .unwrap();
+        let Value::Obj(absolute_array) = e
+            .invoke_instance(view, "getCompoundDrawables", get_relative, &[])
+            .unwrap()
+        else {
+            panic!("absolute compound drawable getter must return an array")
+        };
+        assert_eq!(
+            e.heap.as_array_elems(absolute_array).unwrap().0,
+            relative.as_slice()
+        );
+    }
+}
+
+#[test]
 fn textview_wrap_content_respects_at_most_measure_specs() {
     let mut e = engine_of(&DexBuilder::new());
     let view = e

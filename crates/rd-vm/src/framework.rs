@@ -4766,6 +4766,80 @@ fn call_host_instance_rooted(
             let s = vm.view_text(recv)?;
             Ok(Some(Value::Obj(intrinsics::alloc_string(vm, s)?)))
         }
+        (TEXTVIEW, "setCompoundDrawablesRelative" | "setCompoundDrawables")
+            if is_view(vm)
+                && sig
+                    .as_bytes()
+                    .starts_with(b"(Landroid/graphics/drawable/Drawable;")
+                && sig.ends_with(")V") =>
+        {
+            let relative = name == "setCompoundDrawablesRelative";
+            let slots = if relative {
+                ["Start", "Top", "End", "Bottom"]
+            } else {
+                ["Left", "Top", "Right", "Bottom"]
+            };
+            for (slot, value) in slots.iter().zip(args.iter()) {
+                let drawable = match value {
+                    Value::Null | Value::Int(0) => Value::Null,
+                    Value::Obj(_) => value.clone(),
+                    _ => {
+                        return Err(crate::err::vm_error(
+                            "INVALID_ARG",
+                            "TextView drawable argument must be a Drawable or null",
+                        )
+                        .into())
+                    }
+                };
+                vm.view_props
+                    .insert((recv, format!("CompoundDrawable{slot}")), drawable);
+            }
+            vm.fw.traversal_pending = true;
+            vm.view_props
+                .insert((recv, "rd_layout_requested".to_string()), Value::Int(1));
+            crate::view_layout::instance_intrinsic(
+                vm,
+                mref_class,
+                "requestLayout",
+                "()V",
+                recv,
+                &[],
+            )?;
+            Ok(Some(Value::Null))
+        }
+        (TEXTVIEW, "getCompoundDrawablesRelative" | "getCompoundDrawables")
+            if is_view(vm) && sig == "()[Landroid/graphics/drawable/Drawable;" =>
+        {
+            let relative = name == "getCompoundDrawablesRelative";
+            let direction = vm
+                .heap
+                .get_field(recv, "mLayoutDirection")
+                .and_then(|value| value.as_int())
+                .unwrap_or(0);
+            let keys = match (relative, direction == 1) {
+                (true, true) => ["End", "Top", "Start", "Bottom"],
+                (true, false) => ["Start", "Top", "End", "Bottom"],
+                (false, true) => ["Right", "Top", "Left", "Bottom"],
+                (false, false) => ["Left", "Top", "Right", "Bottom"],
+            };
+            let drawables = keys.map(|slot| {
+                vm.view_props
+                    .get(&(recv, format!("CompoundDrawable{slot}")))
+                    .cloned()
+                    .unwrap_or(Value::Null)
+            });
+            let array = vm
+                .heap
+                .alloc_array_zeroed(
+                    crate::heap::ElemKind::Obj,
+                    drawables.len(),
+                    "[Landroid/graphics/drawable/Drawable;",
+                )
+                .map_err(crate::err::oom_throwable)?;
+            *vm.heap.array_elems_mut(array).map_err(crate::err::oom_throwable)? =
+                drawables.into_iter().collect();
+            Ok(Some(Value::Obj(array)))
+        }
         (TEXTVIEW, "setTypeface") if is_view(vm) && sig.starts_with('(') => {
             let typeface = match args.first() {
                 Some(Value::Null | Value::Int(0)) | None => Value::Null,
