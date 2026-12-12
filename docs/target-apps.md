@@ -18,8 +18,13 @@
 > compilou e executou o APK fixado, passou pelo binding do header e falhou corretamente:
 > `TextView.setSingleLine()V` não resolvido em `Toolbar.setTitle`, ainda em
 > `MainActivity.onCreate`. O host passou a modelar as duas sobrecargas de `setSingleLine`
-> com estado consultável e medida de uma linha; essa correção e os testes de inflação
-> ainda aguardam nova execução. O app não alcançou o primeiro frame.
+> com estado consultável e medida de uma linha. A Nightly `48957668373` compilou a VM e
+> executou 60 testes de dispatch: 59 passaram, mas o novo teste expôs cache de medida não
+> invalidado após mudar o texto/single-line; o APK foi pulado. A `48959367628` confirmou
+> o layout solicitado e a altura de uma linha, mas expôs `getMinLines()` permanecendo 1
+> depois de `setSingleLine(false)`; novamente o APK foi pulado. `1b4f157` solicita layout
+> e o patch local restaura `MinLines=0` ao desativar single-line; estas alterações ainda
+> não foram compiladas ou executadas. O app não alcançou o primeiro frame.
 > Os demais itens mantêm os estados abaixo.
 > Nenhum status parcial significa compatibilidade completa.
 

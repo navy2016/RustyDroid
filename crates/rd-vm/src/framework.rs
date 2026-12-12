@@ -4770,10 +4770,10 @@ fn call_host_instance_rooted(
                 vm.view_props
                     .insert((recv, property.to_string()), Value::Int(i32::from(single)));
             }
-            if single {
-                vm.view_props
-                    .insert((recv, "MinLines".to_string()), Value::Int(1));
-            }
+            vm.view_props.insert(
+                (recv, "MinLines".to_string()),
+                Value::Int(i32::from(single)),
+            );
             vm.view_props.insert(
                 (recv, "MaxLines".to_string()),
                 Value::Int(if single { 1 } else { i32::MAX }),
