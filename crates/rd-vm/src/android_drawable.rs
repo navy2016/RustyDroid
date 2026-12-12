@@ -332,7 +332,7 @@ fn state_list_dispatch(
                     .unwrap_or(Value::Null),
             ))
         }
-        ("findStateDrawableIndex", "([I)I") => {
+        ("findStateDrawableIndex" | "getStateDrawableIndex", "([I)I") => {
             let state = int_array(vm, args.first());
             let index = specs.iter().position(|spec| state_matches(spec, &state));
             Ok(Some(Value::Int(index.map_or(-1, |index| index as i32))))

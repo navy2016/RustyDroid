@@ -26718,6 +26718,17 @@ fn state_list_drawable_tracks_ordered_state_specs_and_selects_the_matching_child
         ),
         Value::Int(0)
     );
+    let legacy_pressed_query = int_array(&mut engine, &[PRESSED]);
+    assert_eq!(
+        call(
+            &mut engine,
+            list,
+            "getStateDrawableIndex",
+            "([I)I",
+            &[legacy_pressed_query]
+        ),
+        Value::Int(0)
+    );
     let selected_child = call(
         &mut engine,
         list,

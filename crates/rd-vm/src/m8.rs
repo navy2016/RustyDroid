@@ -613,6 +613,13 @@ fn call_m8_instance_rooted(
     args: &[Value],
 ) -> Result<Option<Value>, VmExit> {
     let recv_class = vm.heap.class_of(recv).unwrap_or("").to_string();
+    if mref_class == "Landroid/os/BatteryManager;"
+        && name == "getIntProperty"
+        && sig == "(I)I"
+        && !vm.fw.vdev.virtual_hardware_enabled
+    {
+        return Ok(Some(Value::Int(if vm.target_sdk < 28 { 0 } else { i32::MIN })));
+    }
     // ── Drawable family / ColorStateList (android_drawable.rs) ──────────
     if let Some(v) = crate::android_drawable::instance_intrinsic(
         vm,

@@ -27,6 +27,7 @@ use rd_vm::{Engine, Value};
 
 const LOCATION_MANAGER: &str = "Landroid/location/LocationManager;";
 const LOCATION: &str = "Landroid/location/Location;";
+const BATTERY_MANAGER: &str = "Landroid/os/BatteryManager;";
 const BYTE_BUFFER: &str = "Ljava/nio/ByteBuffer;";
 
 fn object(value: Value) -> rd_vm::ObjRef {
@@ -77,6 +78,20 @@ fn probe() -> Engine {
         Some(b.code(2, 1, 1, bb_code)),
     );
 
+    let p_capacity = b.proto_idx("I", vec!["I"]);
+    let m_capacity = b.method_idx(BATTERY_MANAGER, p_capacity, "getIntProperty");
+    let mut battery_code = op35c(0x6e, 2, m_capacity, [1, 2, 0, 0, 0]);
+    battery_code.extend(op11x(0x0a, 0));
+    battery_code.extend(op11x(0x0f, 0));
+    b.direct(
+        cls,
+        "batteryCapacity",
+        "I",
+        vec![BATTERY_MANAGER, "I"],
+        ACC_PUBLIC | ACC_STATIC,
+        Some(b.code(3, 2, 0, battery_code)),
+    );
+
     engine_of(&b)
 }
 
@@ -124,6 +139,33 @@ fn bytecode_location_provider_is_absent_without_virtual_devices_and_present_with
 
 /// Software surfaces that merely *live* in the M10 modules must not be gated:
 /// `java.nio.ByteBuffer` is `camera.rs`'s neighbour, not a camera.
+#[test]
+fn battery_properties_use_android_absent_hardware_sentinel_and_virtual_values() {
+    let mut e = probe();
+    let battery = e
+        .heap
+        .alloc_instance(BATTERY_MANAGER.to_string(), Vec::new())
+        .expect("alloc BatteryManager");
+    let capacity = |engine: &mut Engine, target_sdk| {
+        engine.set_target_sdk(target_sdk);
+        engine
+            .invoke_static(
+                "LProbe;",
+                "batteryCapacity",
+                "(Landroid/os/BatteryManager;I)I",
+                &[Value::Obj(battery), Value::Int(4)],
+            )
+            .expect("BatteryManager.getIntProperty bytecode dispatch")
+    };
+
+    assert_eq!(capacity(&mut e, 26), Value::Int(0));
+    assert_eq!(capacity(&mut e, 28), Value::Int(i32::MIN));
+
+    e.set_target_sdk(34);
+    e.m10_enable_virtual_devices();
+    assert_eq!(capacity(&mut e, 34), Value::Int(85));
+}
+
 #[test]
 fn bytecode_software_surfaces_keep_answering_without_virtual_devices() {
     let mut e = probe();
