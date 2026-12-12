@@ -4794,6 +4794,10 @@ fn call_host_instance_rooted(
                 vm.view_props
                     .insert((recv, format!("CompoundDrawable{slot}")), drawable);
             }
+            vm.view_props.insert(
+                (recv, "CompoundDrawableRelativeMode".to_string()),
+                Value::Int(i32::from(relative)),
+            );
             vm.fw.traversal_pending = true;
             vm.view_props
                 .insert((recv, "rd_layout_requested".to_string()), Value::Int(1));
@@ -4816,11 +4820,19 @@ fn call_host_instance_rooted(
                 .get_field(recv, "mLayoutDirection")
                 .and_then(|value| value.as_int())
                 .unwrap_or(0);
-            let keys = match (relative, direction == 1) {
-                (true, true) => ["End", "Top", "Start", "Bottom"],
-                (true, false) => ["Start", "Top", "End", "Bottom"],
-                (false, true) => ["Right", "Top", "Left", "Bottom"],
-                (false, false) => ["Left", "Top", "Right", "Bottom"],
+            let mode_relative = vm
+                .view_props
+                .get(&(recv, "CompoundDrawableRelativeMode".to_string()))
+                .and_then(|value| value.as_int().ok())
+                .unwrap_or(0)
+                != 0;
+            let keys = match (relative, mode_relative, direction == 1) {
+                (true, true, _) => ["Start", "Top", "End", "Bottom"],
+                (false, false, _) => ["Left", "Top", "Right", "Bottom"],
+                (true, false, true) => ["Right", "Top", "Left", "Bottom"],
+                (true, false, false) => ["Left", "Top", "Right", "Bottom"],
+                (false, true, true) => ["End", "Top", "Start", "Bottom"],
+                (false, true, false) => ["Start", "Top", "End", "Bottom"],
             };
             let drawables = keys.map(|slot| {
                 vm.view_props

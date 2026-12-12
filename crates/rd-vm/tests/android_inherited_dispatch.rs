@@ -308,6 +308,21 @@ fn textview_compound_drawables_relative_and_absolute_map_through_layout_directio
         );
         e.invoke_instance(view, "setCompoundDrawables", setter_sig, &relative)
             .unwrap();
+        let Value::Obj(relative_array) = e
+            .invoke_instance(view, "getCompoundDrawablesRelative", get_relative, &[])
+            .unwrap()
+        else {
+            panic!("absolute setter must preserve relative drawable reads")
+        };
+        assert_eq!(
+            e.heap.as_array_elems(relative_array).unwrap().0,
+            [
+                Value::Obj(drawables[0]),
+                Value::Obj(drawables[1]),
+                Value::Obj(drawables[2]),
+                Value::Obj(drawables[3])
+            ]
+        );
         let Value::Obj(absolute_array) = e
             .invoke_instance(view, "getCompoundDrawables", get_relative, &[])
             .unwrap()
