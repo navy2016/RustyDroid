@@ -157,6 +157,86 @@ fn platform_underline_span_constructor_is_available_and_has_character_style_type
 }
 
 #[test]
+fn textview_typeface_defaults_and_round_trips_for_platform_and_inherited_views() {
+    const TEXTVIEW: &str = "Landroid/widget/TextView;";
+    const APPCOMPAT: &str = "Landroidx/appcompat/widget/AppCompatTextView;";
+    for receiver in [TEXTVIEW, APPCOMPAT, "LCustomText;"] {
+        let mut dex = DexBuilder::new();
+        dex.class(APPCOMPAT, TEXTVIEW);
+        dex.class("LCustomText;", APPCOMPAT);
+        let mut e = engine_of(&dex);
+        let view = e.heap.alloc_instance(receiver.into(), vec![]).unwrap();
+        e.attach_host_state(receiver, view).unwrap();
+        let default = e
+            .invoke_static(
+                "Landroid/graphics/Typeface;",
+                "create",
+                "(Ljava/lang/String;I)Landroid/graphics/Typeface;",
+                &[Value::Null, Value::Int(0)],
+            )
+            .unwrap();
+        assert_eq!(
+            e.invoke_instance(
+                view,
+                "getTypeface",
+                "()Landroid/graphics/Typeface;",
+                &[],
+            )
+            .unwrap(),
+            default
+        );
+        let bold = e
+            .invoke_static(
+                "Landroid/graphics/Typeface;",
+                "create",
+                "(Ljava/lang/String;I)Landroid/graphics/Typeface;",
+                &[Value::Null, Value::Int(1)],
+            )
+            .unwrap();
+        assert_eq!(
+            e.invoke_instance(
+                view,
+                "setTypeface",
+                "(Landroid/graphics/Typeface;)V",
+                std::slice::from_ref(&bold),
+            )
+            .unwrap(),
+            Value::Null
+        );
+        assert_eq!(
+            e.invoke_instance(
+                view,
+                "getTypeface",
+                "()Landroid/graphics/Typeface;",
+                &[],
+            )
+            .unwrap(),
+            bold
+        );
+        assert_eq!(
+            e.invoke_instance(
+                view,
+                "setTypeface",
+                "(Landroid/graphics/Typeface;)V",
+                &[Value::Null],
+            )
+            .unwrap(),
+            Value::Null
+        );
+        assert_eq!(
+            e.invoke_instance(
+                view,
+                "getTypeface",
+                "()Landroid/graphics/Typeface;",
+                &[],
+            )
+            .unwrap(),
+            default
+        );
+    }
+}
+
+#[test]
 fn textview_wrap_content_respects_at_most_measure_specs() {
     let mut e = engine_of(&DexBuilder::new());
     let view = e

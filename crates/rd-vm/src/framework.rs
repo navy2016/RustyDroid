@@ -4766,6 +4766,29 @@ fn call_host_instance_rooted(
             let s = vm.view_text(recv)?;
             Ok(Some(Value::Obj(intrinsics::alloc_string(vm, s)?)))
         }
+        (TEXTVIEW, "setTypeface") if is_view(vm) && sig.starts_with('(') => {
+            let typeface = match args.first() {
+                Some(Value::Null | Value::Int(0)) | None => Value::Null,
+                Some(value @ Value::Obj(_)) => value.clone(),
+                _ => {
+                    return Err(crate::err::vm_error(
+                        "INVALID_ARG",
+                        "TextView.setTypeface requires a Typeface or null",
+                    )
+                    .into())
+                }
+            };
+            crate::err::put_field_result(vm.heap.put_field(recv, "textTypeface", typeface))?;
+            Ok(Some(Value::Null))
+        }
+        (TEXTVIEW, "getTypeface") if is_view(vm) && sig == "()Landroid/graphics/Typeface;" => {
+            let typeface = vm.heap.get_field(recv, "textTypeface").unwrap_or(Value::Null);
+            if typeface == Value::Null {
+                crate::graphics::host_static(vm, "Landroid/graphics/Typeface;", "DEFAULT")
+            } else {
+                Ok(Some(typeface))
+            }
+        }
         (TEXTVIEW, "isSingleLine") if is_view(vm) && sig == "()Z" => {
             let max_lines = property_int(vm, recv, "MaxLines", i32::MAX);
             let min_lines = property_int(vm, recv, "MinLines", 0);
