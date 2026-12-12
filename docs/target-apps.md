@@ -23,8 +23,12 @@
 > invalidado após mudar o texto/single-line; o APK foi pulado. A `48959367628` confirmou
 > o layout solicitado e a altura de uma linha, mas expôs `getMinLines()` permanecendo 1
 > depois de `setSingleLine(false)`; novamente o APK foi pulado. `1b4f157` solicita layout
-> e o patch local restaura `MinLines=0` ao desativar single-line; estas alterações ainda
-> não foram compiladas ou executadas. O app não alcançou o primeiro frame.
+> e `c683694` restaura `MinLines=0` ao desativar single-line. A Nightly
+> `48960290885` confirmou a altura/estado TextView, mas o teste de inflação revelou
+> subtração de `method_idx` fora de ordem no DEX sintético e pulou o APK; a CI
+> `48960290065` também só chegou ao rustfmt. O fixture local agora registra
+> `getHeaderView` antes dos demais métodos virtuais, e o framework está formatado;
+> estas correções ainda aguardam execução remota. O app não alcançou o primeiro frame.
 > Os demais itens mantêm os estados abaixo.
 > Nenhum status parcial significa compatibilidade completa.
 

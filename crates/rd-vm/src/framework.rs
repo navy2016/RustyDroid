@@ -4752,7 +4752,14 @@ fn call_host_instance_rooted(
             vm.set_view_text(recv, text)?;
             vm.view_props
                 .insert((recv, "rd_layout_requested".to_string()), Value::Int(1));
-            crate::view_layout::instance_intrinsic(vm, mref_class, "requestLayout", "()V", recv, &[])?;
+            crate::view_layout::instance_intrinsic(
+                vm,
+                mref_class,
+                "requestLayout",
+                "()V",
+                recv,
+                &[],
+            )?;
             Ok(Some(Value::Null))
         }
         (TEXTVIEW, "getText") | (BUTTON, "getText") if is_view(vm) => {
@@ -4762,7 +4769,9 @@ fn call_host_instance_rooted(
         (TEXTVIEW, "isSingleLine") if is_view(vm) && sig == "()Z" => {
             let max_lines = property_int(vm, recv, "MaxLines", i32::MAX);
             let min_lines = property_int(vm, recv, "MinLines", 0);
-            Ok(Some(Value::Int(i32::from(max_lines == 1 && min_lines == 1))))
+            Ok(Some(Value::Int(i32::from(
+                max_lines == 1 && min_lines == 1,
+            ))))
         }
         (TEXTVIEW, "setSingleLine") if is_view(vm) && matches!(sig, "()V" | "(Z)V") => {
             let single = sig == "()V" || args[0].as_int()? != 0;
@@ -4781,7 +4790,14 @@ fn call_host_instance_rooted(
             vm.fw.traversal_pending = true;
             vm.view_props
                 .insert((recv, "rd_layout_requested".to_string()), Value::Int(1));
-            crate::view_layout::instance_intrinsic(vm, mref_class, "requestLayout", "()V", recv, &[])?;
+            crate::view_layout::instance_intrinsic(
+                vm,
+                mref_class,
+                "requestLayout",
+                "()V",
+                recv,
+                &[],
+            )?;
             Ok(Some(Value::Null))
         }
         (TEXTVIEW, "getMinLines" | "getMaxLines") if is_view(vm) && sig == "()I" => {

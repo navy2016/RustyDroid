@@ -404,6 +404,8 @@ fn navigation_view_inflates_app_namespace_header_layout() {
             ACC_PUBLIC | ACC_CONSTRUCTOR,
             Some(dex.code(4, 2, 2, constructor)),
         );
+        let header_view_proto = dex.proto_idx(view_desc, vec!["I".into()]);
+        let header_view = dex.method_idx(navigation_desc, header_view_proto, "getHeaderView");
         let child_count_proto = dex.proto_idx("I", vec![]);
         let child_count = dex.method_idx(
             "Landroid/view/ViewGroup;",
@@ -415,6 +417,18 @@ fn navigation_view_inflates_app_namespace_header_layout() {
         header_count_code.extend(op35c(0x6E, 1, child_count, [0, 0, 0, 0, 0]));
         header_count_code.extend(op11x(0x0A, 0));
         header_count_code.extend(op11x(0x0F, 0));
+        if dex_accessor {
+            let mut getter = op11n(0x12, 0, 0);
+            getter.extend(op11x(0x11, 0));
+            dex.r#virtual(
+                navigation_class,
+                "getHeaderView",
+                view_desc,
+                vec!["I"],
+                ACC_PUBLIC,
+                Some(dex.code(2, 2, 0, getter)),
+            );
+        }
         dex.r#virtual(
             navigation_class,
             "getHeaderCount",
@@ -438,8 +452,6 @@ fn navigation_view_inflates_app_namespace_header_layout() {
             ACC_PUBLIC,
             Some(dex.code(4, 2, 2, probe_code)),
         );
-        let header_view_proto = dex.proto_idx(view_desc, vec!["I".into()]);
-        let header_view = dex.method_idx(navigation_desc, header_view_proto, "getHeaderView");
         let mut accessor_probe = op35c(0x6E, 2, header_view, [0, 1, 0, 0, 0]);
         accessor_probe.extend(op11x(0x0C, 0));
         accessor_probe.extend(op11x(0x11, 0));
@@ -451,18 +463,6 @@ fn navigation_view_inflates_app_namespace_header_layout() {
             ACC_PUBLIC,
             Some(dex.code(2, 2, 2, accessor_probe)),
         );
-        if dex_accessor {
-            let mut getter = op11n(0x12, 0, 0);
-            getter.extend(op11x(0x11, 0));
-            dex.r#virtual(
-                navigation_class,
-                "getHeaderView",
-                view_desc,
-                vec!["I"],
-                ACC_PUBLIC,
-                Some(dex.code(2, 2, 0, getter)),
-            );
-        }
         let mut vm = engine_of(&dex);
         vm.fw.current_activity = Some(
             vm.heap
