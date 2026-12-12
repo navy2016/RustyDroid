@@ -405,8 +405,11 @@ fn navigation_view_inflates_app_namespace_header_layout() {
             Some(dex.code(4, 2, 2, constructor)),
         );
         let child_count_proto = dex.proto_idx("I", vec![]);
-        let child_count =
-            dex.method_idx("Landroid/view/ViewGroup;", child_count_proto, "getChildCount");
+        let child_count = dex.method_idx(
+            "Landroid/view/ViewGroup;",
+            child_count_proto,
+            "getChildCount",
+        );
         let mut header_count_code = op22c(0x54, 0, 2, navigation_presenter_field);
         header_count_code.extend(op22c(0x54, 0, 0, presenter_header_field));
         header_count_code.extend(op35c(0x6E, 1, child_count, [0, 0, 0, 0, 0]));
@@ -485,24 +488,32 @@ fn navigation_view_inflates_app_namespace_header_layout() {
         else {
             panic!("DEX field access must return the inflated header")
         };
-        assert_eq!(vm.heap.class_of(header).unwrap(), "Landroid/widget/FrameLayout;");
+        assert_eq!(
+            vm.heap.class_of(header).unwrap(),
+            "Landroid/widget/FrameLayout;"
+        );
         for method in ["getHeaderView", "probeAccessor"] {
             assert_eq!(
                 vm.invoke_instance(view, method, "(I)Landroid/view/View;", &[Value::Int(0)])
+                    .unwrap()
+                    .as_ref()
                     .unwrap(),
-                if dex_accessor {
-                    Value::Null
-                } else {
-                    Value::Obj(header)
-                }
+                if dex_accessor { None } else { Some(header) }
             );
         }
         for index in [-1, 1] {
             for method in ["getHeaderView", "probeHeader", "probeAccessor"] {
                 assert_eq!(
-                    vm.invoke_instance(view, method, "(I)Landroid/view/View;", &[Value::Int(index)])
-                        .unwrap(),
-                    Value::Null
+                    vm.invoke_instance(
+                        view,
+                        method,
+                        "(I)Landroid/view/View;",
+                        &[Value::Int(index)]
+                    )
+                    .unwrap()
+                    .as_ref()
+                    .unwrap(),
+                    None
                 );
             }
         }
@@ -510,8 +521,9 @@ fn navigation_view_inflates_app_namespace_header_layout() {
             panic!("NavigationView header must have host view state")
         };
         assert_eq!(children.len(), 1);
+        let title = children[0];
         assert!(matches!(
-            vm.fw.get(children[0]),
+            vm.fw.get(title),
             Some(HostObj::View { id, .. }) if *id == TITLE as i32
         ));
         assert_eq!(
@@ -522,7 +534,7 @@ fn navigation_view_inflates_app_namespace_header_layout() {
                 &[Value::Int(TITLE as i32)],
             )
             .unwrap(),
-            Value::Obj(children[0])
+            Value::Obj(title)
         );
         assert!(matches!(
             vm.invoke_instance(
@@ -536,7 +548,8 @@ fn navigation_view_inflates_app_namespace_header_layout() {
         let Value::Obj(presenter) = vm.heap.get_field(view, "presenter").unwrap() else {
             panic!("NavigationView must retain its presenter")
         };
-        let Value::Obj(header_layout) = vm.heap.get_field(presenter, "headerLayout").unwrap() else {
+        let Value::Obj(header_layout) = vm.heap.get_field(presenter, "headerLayout").unwrap()
+        else {
             panic!("NavigationView presenter must retain its header layout")
         };
         assert!(matches!(

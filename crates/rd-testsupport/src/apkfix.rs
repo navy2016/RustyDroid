@@ -348,7 +348,9 @@ pub fn build_axml(root: &AxNode) -> Vec<u8> {
 }
 
 fn ix(strs: &[String], value: &str) -> u32 {
-    strs.iter().position(|item| item == value).expect("string internada") as u32
+    strs.iter()
+        .position(|item| item == value)
+        .expect("string internada") as u32
 }
 
 fn namespace_prefixes(root: &AxNode) -> Vec<(&str, &str)> {
@@ -359,11 +361,7 @@ fn namespace_prefixes(root: &AxNode) -> Vec<(&str, &str)> {
             if let (Some(prefix), Some(namespace)) =
                 (attr.namespace_prefix.as_deref(), attr.namespace.as_deref())
             {
-                if namespace != NS_ANDROID
-                    && !namespaces
-                        .iter()
-                        .any(|(_, uri)| *uri == namespace)
-                {
+                if namespace != NS_ANDROID && !namespaces.iter().any(|(_, uri)| *uri == namespace) {
                     namespaces.push((prefix, namespace));
                 }
             }

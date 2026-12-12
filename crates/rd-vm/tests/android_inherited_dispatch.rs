@@ -187,6 +187,130 @@ fn textview_wrap_content_respects_at_most_measure_specs() {
 }
 
 #[test]
+fn textview_single_line_overloads_share_state_and_limit_inherited_measurement() {
+    const TEXTVIEW: &str = "Landroid/widget/TextView;";
+    const APPCOMPAT: &str = "Landroidx/appcompat/widget/AppCompatTextView;";
+    for (receiver, owner) in [
+        (TEXTVIEW, TEXTVIEW),
+        (APPCOMPAT, TEXTVIEW),
+        ("LCustomText;", "LCustomText;"),
+    ] {
+        let mut dex = DexBuilder::new();
+        dex.class(APPCOMPAT, TEXTVIEW);
+        dex.class("LCustomText;", APPCOMPAT);
+        let caller = dex.class("LCaller;", "Ljava/lang/Object;");
+        let void = dex.proto_idx("V", vec![]);
+        let single_line = dex.method_idx(owner, void, "setSingleLine");
+        let mut code = op35c(0x6e, 1, single_line, [0, 0, 0, 0, 0]);
+        code.extend(op10x(0x0e));
+        dex.direct(
+            caller,
+            "run",
+            "V",
+            vec![receiver],
+            ACC_PUBLIC | ACC_STATIC,
+            Some(dex.code(1, 1, 1, code)),
+        );
+        let mut e = engine_of(&dex);
+        let view = e.heap.alloc_instance(receiver.into(), vec![]).unwrap();
+        e.attach_host_state(receiver, view).unwrap();
+        assert_eq!(
+            e.invoke_instance(view, "isSingleLine", "()Z", &[]).unwrap(),
+            Value::Int(0)
+        );
+        assert_eq!(
+            e.invoke_instance(view, "getMinLines", "()I", &[]).unwrap(),
+            Value::Int(0)
+        );
+        assert_eq!(
+            e.invoke_instance(view, "getMaxLines", "()I", &[]).unwrap(),
+            Value::Int(i32::MAX)
+        );
+        let text = Value::Obj(e.heap.alloc_string("first\nsecond".into()).unwrap());
+        e.invoke_instance(view, "setText", "(Ljava/lang/CharSequence;)V", &[text])
+            .unwrap();
+        let specs = [
+            Value::Int(0x4000_0000 | 64),
+            Value::Int(0x8000_0000u32 as i32 | 1000),
+        ];
+        e.invoke_instance(view, "measure", "(II)V", &specs).unwrap();
+        assert_eq!(
+            e.invoke_instance(view, "getMeasuredHeight", "()I", &[])
+                .unwrap(),
+            Value::Int(192)
+        );
+        e.fw.traversal_pending = false;
+        e.invoke_static(
+            "LCaller;",
+            "run",
+            &format!("({receiver})V"),
+            &[Value::Obj(view)],
+        )
+        .unwrap();
+        assert!(e.fw.traversal_pending);
+        for (method, expected) in [
+            ("isSingleLine", 1),
+            ("getMinLines", 1),
+            ("getMaxLines", 1),
+            ("isHorizontallyScrollable", 1),
+        ] {
+            let sig = if method.starts_with("is") { "()Z" } else { "()I" };
+            assert_eq!(
+                e.invoke_instance(view, method, sig, &[]).unwrap(),
+                Value::Int(expected)
+            );
+        }
+        e.invoke_instance(view, "measure", "(II)V", &specs).unwrap();
+        assert_eq!(
+            e.invoke_instance(view, "getMeasuredHeight", "()I", &[])
+                .unwrap(),
+            Value::Int(48)
+        );
+        let Value::Obj(text) = e
+            .invoke_instance(view, "getText", "()Ljava/lang/CharSequence;", &[])
+            .unwrap()
+        else {
+            panic!("TextView must preserve its source text")
+        };
+        assert_eq!(e.heap.as_str(text).unwrap(), "first\nsecond");
+        for single in [false, true] {
+            e.fw.traversal_pending = false;
+            e.invoke_instance(view, "setSingleLine", "(Z)V", &[Value::Int(i32::from(single))])
+                .unwrap();
+            assert!(e.fw.traversal_pending);
+            assert_eq!(
+                e.invoke_instance(view, "isSingleLine", "()Z", &[]).unwrap(),
+                Value::Int(i32::from(single))
+            );
+            assert_eq!(
+                e.invoke_instance(view, "isHorizontallyScrollable", "()Z", &[])
+                    .unwrap(),
+                Value::Int(i32::from(single))
+            );
+            assert_eq!(
+                e.invoke_instance(view, "getMaxLines", "()I", &[]).unwrap(),
+                Value::Int(if single { 1 } else { i32::MAX })
+            );
+            assert_eq!(
+                e.invoke_instance(view, "getMinLines", "()I", &[]).unwrap(),
+                Value::Int(1)
+            );
+            e.invoke_instance(view, "measure", "(II)V", &specs).unwrap();
+            assert_eq!(
+                e.invoke_instance(view, "getMeasuredHeight", "()I", &[])
+                    .unwrap(),
+                Value::Int(if single { 48 } else { 192 })
+            );
+        }
+        e.invoke_instance(view, "setSingleLine", "()V", &[]).unwrap();
+        assert_eq!(
+            e.invoke_instance(view, "isSingleLine", "()Z", &[]).unwrap(),
+            Value::Int(1)
+        );
+    }
+}
+
+#[test]
 fn progressbar_wrap_content_respects_at_most_measure_specs() {
     let mut e = engine_of(&DexBuilder::new());
     let view = e

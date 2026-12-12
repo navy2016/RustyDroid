@@ -56,6 +56,9 @@ jobs:
       - name: Build rd
         run: cargo build --release --locked -p rd-cli
 
+      - name: VM layout and inherited widget regressions
+        run: cargo test --locked -p rd-vm --test app_xml --test android_inherited_dispatch
+
       - name: Fetch the golden APK suite
         # The three golden APKs of the M1 gate (F-Droid client + two OSS apps).
         run: ./golden-apks/fetch.sh org.schabi.newpipe org.tasks

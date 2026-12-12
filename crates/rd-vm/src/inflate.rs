@@ -584,8 +584,7 @@ fn inflate_element_depth(
                     namespace == "http://schemas.android.com/apk/res-auto"
                         || namespace.starts_with("http://schemas.android.com/apk/res/")
                 })
-        })
-        {
+        }) {
             let layout_resid = match &attr.value {
                 AttrValue::Reference(resid) => *resid,
                 _ => {
@@ -643,14 +642,8 @@ fn inflate_element_depth(
             }
             let document = load_layout_document(vm, layout_resid)?;
             let header_caps = caps_for_parent_obj(vm, header_layout);
-            let header = inflate_element_depth(
-                vm,
-                &document.root,
-                depth + 1,
-                count,
-                context,
-                header_caps,
-            )?;
+            let header =
+                inflate_element_depth(vm, &document.root, depth + 1, count, context, header_caps)?;
             assign_layout_params(vm, header_layout, header, &[&document.root], header_caps)?;
             framework::attach_child(vm, header_layout, header)?;
         }

@@ -122,8 +122,7 @@ fn newpipe_attach_base_context_does_not_regress_preferences_and_arrays() {
         "CheckedTextView host inflation regressed: {combined}"
     );
     assert!(
-        !combined
-            .contains("invoke em receiver null: Landroid/view/View;->setOnClickListener"),
+        !combined.contains("invoke em receiver null: Landroid/view/View;->setOnClickListener"),
         "RecyclerView.ViewHolder.itemView was not initialized: {combined}"
     );
     assert!(

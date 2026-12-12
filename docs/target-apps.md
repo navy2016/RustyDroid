@@ -6,16 +6,20 @@
 > NewPipe v0.29.3 tem uma execução parcial com APK upstream verificado por SHA-256.
 > Uma execução anterior chegou a `NavigationMenuAdapter.onCreateViewHolder` e parou
 > porque `RecyclerView.ViewHolder.itemView` estava nulo; o host passou a preencher o
-> campo lido pelo DEX. A execução de CI mais recente para o APK v0.29.3 ainda terminou
-> em `MainActivity.onCreate`, com receiver nulo em `View.getResources()`. O teste antigo
-> informou sucesso apesar da saída 1, pois só verificava markers negativos; agora exige
-> `rd app run` bem-sucedido. A rota de `NavigationView app:headerLayout` reconhece o
+> campo lido pelo DEX. Outra execução terminou em `MainActivity.onCreate`, com receiver
+> nulo em `View.getResources()`. O teste antigo informou sucesso apesar da saída 1,
+> pois só verificava markers negativos; agora exige `rd app run` bem-sucedido.
+> A rota de `NavigationView app:headerLayout` reconhece o
 > namespace `res-auto`, resolve o typed reference do AXML e infla `drawer_header` em
 > `presenter.headerLayout`, o campo que `MainActivity` acessa diretamente. Contêineres
 > existentes são reutilizados; os ainda sem parent são anexados à árvore host. O host
 > também implementa `getHeaderView(int)` quando o DEX não fornece o método, sem
-> substituir implementações DEX. Essas correções ainda aguardam nova execução;
-> o app não alcançou o primeiro frame.
+> substituir implementações DEX. No commit `8268b49`, o [Nightly 48953344721](https://github.com/navy2016/RustyDroid/actions/runs/48953344721)
+> compilou e executou o APK fixado, passou pelo binding do header e falhou corretamente:
+> `TextView.setSingleLine()V` não resolvido em `Toolbar.setTitle`, ainda em
+> `MainActivity.onCreate`. O host passou a modelar as duas sobrecargas de `setSingleLine`
+> com estado consultável e medida de uma linha; essa correção e os testes de inflação
+> ainda aguardam nova execução. O app não alcançou o primeiro frame.
 > Os demais itens mantêm os estados abaixo.
 > Nenhum status parcial significa compatibilidade completa.
 

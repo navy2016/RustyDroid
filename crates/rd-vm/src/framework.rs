@@ -4756,6 +4756,36 @@ fn call_host_instance_rooted(
             let s = vm.view_text(recv)?;
             Ok(Some(Value::Obj(intrinsics::alloc_string(vm, s)?)))
         }
+        (TEXTVIEW, "setSingleLine") if is_view(vm) && matches!(sig, "()V" | "(Z)V") => {
+            let single = sig == "()V" || args[0].as_int()? != 0;
+            for property in ["SingleLine", "HorizontallyScrolling"] {
+                vm.view_props
+                    .insert((recv, property.to_string()), Value::Int(i32::from(single)));
+            }
+            if single {
+                vm.view_props
+                    .insert((recv, "MinLines".to_string()), Value::Int(1));
+            }
+            vm.view_props.insert(
+                (recv, "MaxLines".to_string()),
+                Value::Int(if single { 1 } else { i32::MAX }),
+            );
+            vm.fw.traversal_pending = true;
+            Ok(Some(Value::Null))
+        }
+        (TEXTVIEW, "getMinLines" | "getMaxLines") if is_view(vm) && sig == "()I" => {
+            let (property, default) = if name == "getMinLines" {
+                ("MinLines", 0)
+            } else {
+                ("MaxLines", i32::MAX)
+            };
+            Ok(Some(Value::Int(property_int(vm, recv, property, default))))
+        }
+        (TEXTVIEW, "isHorizontallyScrollable") if is_view(vm) && sig == "()Z" => {
+            Ok(Some(Value::Int(i32::from(
+                property_int(vm, recv, "HorizontallyScrolling", 0) != 0,
+            ))))
+        }
         (TEXTVIEW, "getKeyListener")
             if sig == "()Landroid/text/method/KeyListener;" && is_view(vm) =>
         {
@@ -4916,11 +4946,28 @@ fn call_host_instance_rooted(
                         .max(1) as usize;
                 let mut lines = 0usize;
                 let mut widest_line = 0usize;
-                for line in text.split('\n') {
-                    let chars = line.chars().count();
-                    widest_line = widest_line.max(chars.min(max_chars));
-                    lines = lines.saturating_add(chars.max(1).div_ceil(max_chars));
+                if property_int(vm, recv, "SingleLine", 0) != 0 {
+                    lines = 1;
+                    widest_line = text.chars().count();
+                } else {
+                    let horizontal = property_int(vm, recv, "HorizontallyScrolling", 0) != 0;
+                    for line in text.split('\n') {
+                        let chars = line.chars().count();
+                        widest_line = widest_line.max(if horizontal {
+                            chars
+                        } else {
+                            chars.min(max_chars)
+                        });
+                        lines = lines.saturating_add(if horizontal {
+                            1
+                        } else {
+                            chars.max(1).div_ceil(max_chars)
+                        });
+                    }
                 }
+                let min_lines = property_int(vm, recv, "MinLines", 0).max(0) as usize;
+                let max_lines = property_int(vm, recv, "MaxLines", i32::MAX).max(0) as usize;
+                lines = lines.max(1).min(max_lines).max(min_lines);
                 let text_width = (widest_line as i32)
                     .saturating_mul(16)
                     .saturating_add(horizontal_padding)
