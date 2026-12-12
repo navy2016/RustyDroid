@@ -4,11 +4,18 @@
 > no RustyDroid. Este documento registra escopo e status com base em evidência
 > reproduzível: Comprix tem um fluxo MCP parcial em [comprix-e2e.md](comprix-e2e.md);
 > NewPipe v0.29.3 tem uma execução parcial com APK upstream verificado por SHA-256.
-> A última execução chegou a `MainActivity.onCreate`, passou por `AppCompatEditText`,
-> `Toolbar`, `DrawerLayout`, `PathInterpolator` e inflou `CheckedTextView`; parou em
-> `NavigationMenuAdapter.onCreateViewHolder` porque `RecyclerView.ViewHolder.itemView`
-> estava nulo; o host passou a preencher o campo lido pelo DEX, mas essa correção ainda
-> aguarda uma nova execução. O app não alcançou o primeiro frame.
+> Uma execução anterior chegou a `NavigationMenuAdapter.onCreateViewHolder` e parou
+> porque `RecyclerView.ViewHolder.itemView` estava nulo; o host passou a preencher o
+> campo lido pelo DEX. A execução de CI mais recente para o APK v0.29.3 ainda terminou
+> em `MainActivity.onCreate`, com receiver nulo em `View.getResources()`. O teste antigo
+> informou sucesso apesar da saída 1, pois só verificava markers negativos; agora exige
+> `rd app run` bem-sucedido. A rota de `NavigationView app:headerLayout` reconhece o
+> namespace `res-auto`, resolve o typed reference do AXML e infla `drawer_header` em
+> `presenter.headerLayout`, o campo que `MainActivity` acessa diretamente. Contêineres
+> existentes são reutilizados; os ainda sem parent são anexados à árvore host. O host
+> também implementa `getHeaderView(int)` quando o DEX não fornece o método, sem
+> substituir implementações DEX. Essas correções ainda aguardam nova execução;
+> o app não alcançou o primeiro frame.
 > Os demais itens mantêm os estados abaixo.
 > Nenhum status parcial significa compatibilidade completa.
 

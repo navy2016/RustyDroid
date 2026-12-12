@@ -1,15 +1,10 @@
 //! E2E regression for the real NewPipe `Application.onCreate`.
 //!
-//! Three gaps discovered by running the golden APK end to end are pinned here,
-//! because each one stopped the app *before* any UI existed and each has a
-//! unit test only at the intrinsic level:
+//! The golden APK run surfaced initialization and UI compatibility gaps; pin
+//! those regressions here alongside the intrinsic-level tests.
 //!
-//! 1. `Collections.binarySearch(List, Object)` — used by
-//!    `PreferenceManager.setDefaultValues` (PR #506);
-//! 2. `TypedArray.getTextArray(int)` over ARSC array resources — used by
-//!    `MultiSelectListPreference.onGetDefaultValue` (PR #507);
-//! 3. Java field hiding on the VM heap — `SwitchPreference.mListener` used to
-//!    collapse into `Preference.mListener` (PR #506).
+//! Pinned regressions include initialization, the drawer header binding,
+//! and preferences during `Application.onCreate`.
 //!
 //! The APK is not versioned (GH-05 policy), so the test skips when it is not
 //! present, like the F-Droid `onCreate` E2E and the README smoke tests. CI can
@@ -69,19 +64,15 @@ fn newpipe_attach_base_context_does_not_regress_preferences_and_arrays() {
     }
 
     // NewPipe 0.29.3 (versionCode 1017) calls super.attachBaseContext via
-    // an Application method reference. A negative-only test could pass when
-    // the app failed even earlier, so require evidence that the override ran
-    // when launch itself has not yet succeeded. This does not claim that the
-    // app reaches onCreate or a first frame.
+    // an Application method reference. Require evidence that the override ran;
+    // the launch-success assertion below separately rejects later failures.
     let version = rd_apk::Apk::open(&apk)
         .expect("parse golden APK")
         .manifest
         .version_code;
     if version == Some(1017) {
         assert!(
-            out.status.success()
-                || combined
-                    .contains("T/RustyDroid: call Lorg/schabi/newpipe/App;->attachBaseContext"),
+            combined.contains("T/RustyDroid: call Lorg/schabi/newpipe/App;->attachBaseContext"),
             "NewPipe stopped before its Application override: {combined}"
         );
         assert!(
@@ -95,12 +86,18 @@ fn newpipe_attach_base_context_does_not_regress_preferences_and_arrays() {
         !combined.contains("Collections;->binarySearch"),
         "Collections.binarySearch voltou a faltar no launch: {combined}"
     );
-    // 2. array resources / getTextArray gap
+    // 2. NavigationView's app:headerLayout must be inflated for the binding
+    //    to find its drawer_header_* children.
+    assert!(
+        !combined.contains("invoke em receiver null: Landroid/view/View;->getResources"),
+        "NewPipe drawer header binding used a null view receiver: {combined}"
+    );
+    // 3. array resources / getTextArray gap
     assert!(
         !combined.contains("array-length em null"),
         "TypedArray.getTextArray voltou a devolver null: {combined}"
     );
-    // 3. field hiding: the preference stack must not throw from the inflate
+    // 4. field hiding: the preference stack must not throw from the inflate
     assert!(
         !combined.contains("Error inflating class SwitchPreferenceCompat"),
         "field hiding regrediu (SwitchPreference.mListener): {combined}"
@@ -109,7 +106,7 @@ fn newpipe_attach_base_context_does_not_regress_preferences_and_arrays() {
         !combined.contains("Error inflating class MultiSelectListPreference"),
         "ARSC array resources regrediram: {combined}"
     );
-    // 4. the socket factories must exist (okhttp builds its client eagerly);
+    // 5. the socket factories must exist (okhttp builds its client eagerly);
     //    the modelled gap is the I/O itself, not the configuration.
     assert!(
         !combined.contains("SocketFactory;->getDefault"),
@@ -129,7 +126,9 @@ fn newpipe_attach_base_context_does_not_regress_preferences_and_arrays() {
             .contains("invoke em receiver null: Landroid/view/View;->setOnClickListener"),
         "RecyclerView.ViewHolder.itemView was not initialized: {combined}"
     );
-    // These are regression markers, not proof of a successful launch. The last
-    // run inflated CheckedTextView and then failed when Material's adapter read
-    // the DEX-visible RecyclerView.ViewHolder.itemView field.
+    assert!(
+        out.status.success(),
+        "NewPipe app run did not complete successfully: {combined}"
+    );
+    // A successful launch is required; this test still does not claim a first frame.
 }

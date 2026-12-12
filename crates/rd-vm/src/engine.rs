@@ -875,6 +875,15 @@ impl Engine {
                 {
                     return Ok(v);
                 }
+                if class == "Lcom/google/android/material/navigation/NavigationView;"
+                    && method == "getHeaderView"
+                {
+                    if let Some(value) = crate::androidx_widgets::call_instance(
+                        self, &class, method, sig, recv, &args,
+                    )? {
+                        return Ok(value);
+                    }
+                }
                 if let Some(v) =
                     crate::interp::inherited_android_host(self, &class, method, sig, recv, &args)?
                 {

@@ -380,6 +380,23 @@ fn assign_layout_params(
     Ok(())
 }
 
+fn layout_resource_id(vm: &Engine, key: &str) -> Result<u32, VmExit> {
+    let arsc = vm
+        .resources()?
+        .arsc
+        .as_ref()
+        .ok_or_else(|| inflate_error("APK sem resources.arsc"))?;
+    let name = format!("@layout/{key}");
+    for package in &arsc.packages {
+        for id in package.resource_ids() {
+            if package.resolve_name(id).as_deref() == Some(name.as_str()) {
+                return Ok(id);
+            }
+        }
+    }
+    Err(inflate_error(format!("layout '{key}' não existe")))
+}
+
 fn load_layout_document(
     vm: &Engine,
     layout_resid: u32,
@@ -556,6 +573,88 @@ fn inflate_element_depth(
     }
     construct_inflated_view(vm, &desc, r, context)?;
     apply_attrs(vm, r, el, caps, context)?;
+    if vm.cp.is_subtype(
+        &desc,
+        "Lcom/google/android/material/navigation/NavigationView;",
+    ) {
+        if let Some(attr) = el.attrs.iter().find(|attr| {
+            !attr.is_android()
+                && attr.name == "headerLayout"
+                && attr.ns.as_deref().is_some_and(|namespace| {
+                    namespace == "http://schemas.android.com/apk/res-auto"
+                        || namespace.starts_with("http://schemas.android.com/apk/res/")
+                })
+        })
+        {
+            let layout_resid = match &attr.value {
+                AttrValue::Reference(resid) => *resid,
+                _ => {
+                    let key = attr
+                        .raw
+                        .as_deref()
+                        .and_then(|raw| raw.strip_prefix("@layout/"))
+                        .ok_or_else(|| {
+                            inflate_error("NavigationView app:headerLayout sem valor")
+                        })?;
+                    layout_resource_id(vm, key)?
+                }
+            };
+            let presenter = match vm.heap.get_field(r, "presenter") {
+                Ok(Value::Obj(presenter)) => presenter,
+                Ok(Value::Null) | Err(_) => {
+                    let presenter = vm.heap.alloc_instance(
+                        "Lcom/google/android/material/internal/NavigationMenuPresenter;".into(),
+                        Vec::new(),
+                    )?;
+                    crate::err::put_field_result(vm.heap.put_field(
+                        r,
+                        "presenter",
+                        Value::Obj(presenter),
+                    ))?;
+                    presenter
+                }
+                Ok(_) => return Err(inflate_error("NavigationView presenter is invalid")),
+            };
+            let header_layout = match vm.heap.get_field(presenter, "headerLayout") {
+                Ok(Value::Obj(header_layout)) => header_layout,
+                Ok(Value::Null) | Err(_) => {
+                    let header_layout = vm
+                        .heap
+                        .alloc_instance("Landroid/widget/LinearLayout;".into(), Vec::new())?;
+                    vm.attach_host_state("Landroid/widget/LinearLayout;", header_layout)?;
+                    crate::err::put_field_result(vm.heap.put_field(
+                        presenter,
+                        "headerLayout",
+                        Value::Obj(header_layout),
+                    ))?;
+                    header_layout
+                }
+                Ok(_) => {
+                    return Err(inflate_error(
+                        "NavigationView presenter headerLayout is invalid",
+                    ));
+                }
+            };
+            if matches!(
+                vm.fw.get(header_layout),
+                Some(framework::HostObj::View { parent: None, .. })
+            ) {
+                framework::attach_child(vm, r, header_layout)?;
+            }
+            let document = load_layout_document(vm, layout_resid)?;
+            let header_caps = caps_for_parent_obj(vm, header_layout);
+            let header = inflate_element_depth(
+                vm,
+                &document.root,
+                depth + 1,
+                count,
+                context,
+                header_caps,
+            )?;
+            assign_layout_params(vm, header_layout, header, &[&document.root], header_caps)?;
+            framework::attach_child(vm, header_layout, header)?;
+        }
+    }
     let child_caps = caps_for_desc(vm, &desc, caps);
     // issue #45: attach SEM re-layout — o setContentView leita a raiz
     // UMA vez (O(N)); re-layout por filho era O(N²). `<include>` é expandido

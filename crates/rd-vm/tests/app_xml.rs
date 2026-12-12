@@ -290,6 +290,304 @@ fn inflation_supports_custom_layout_params_with_noarg_constructor() {
 }
 
 #[test]
+fn navigation_view_inflates_app_namespace_header_layout() {
+    const NAVIGATION: u32 = 0x7F01_0000;
+    const HEADER: u32 = 0x7F01_0001;
+    const TITLE: u32 = 0x7F02_0000;
+    const RES_AUTO: &str = "http://schemas.android.com/apk/res-auto";
+
+    let navigation = AxNode::new(
+        "com.google.android.material.navigation.NavigationView",
+        vec![common::apkfix::a_ns(
+            "app",
+            RES_AUTO,
+            "headerLayout",
+            AxVal::Ref(HEADER),
+        )],
+        vec![],
+    );
+    let header = AxNode::new(
+        "FrameLayout",
+        vec![],
+        vec![AxNode::new(
+            "TextView",
+            vec![a(true, "id", AxVal::Ref(TITLE))],
+            vec![],
+        )],
+    );
+    let mut arsc = common::apkfix::ArscFix::new();
+    let navigation_id = arsc.add_layout_file("navigation");
+    let header_id = arsc.add_layout_file("header");
+    let title_id = arsc.add_id("header_title");
+    let mut zip = common::apkfix::ZipFix::new();
+    zip.add(
+        "AndroidManifest.xml",
+        common::apkfix::build_manifest_axml("com.test.xml", "LMain;"),
+    );
+    zip.add("resources.arsc", arsc.build());
+    zip.add("res/layout/navigation.xml", build_axml(&navigation));
+    zip.add("res/layout/header.xml", build_axml(&header));
+    let apk = zip.build();
+    let layout_bytes = build_axml(&navigation);
+    let document = rd_apk::axml::parse(&layout_bytes).expect("AXML parseia");
+    assert_eq!(document.root.attrs[0].ns.as_deref(), Some(RES_AUTO));
+    assert_eq!(document.root.attrs[0].raw, None);
+    assert_eq!(
+        document.root.attrs[0].value,
+        rd_apk::axml::AttrValue::Reference(header_id)
+    );
+    assert_eq!(navigation_id, NAVIGATION);
+    assert_eq!(title_id, TITLE);
+    for (initialize_presenter, initialize_header, attach_header, dex_accessor) in [
+        (false, false, false, false),
+        (true, false, false, false),
+        (true, true, false, false),
+        (true, true, true, false),
+        (true, true, true, true),
+    ] {
+        let mut dex = DexBuilder::new();
+        let navigation_desc = "Lcom/google/android/material/navigation/NavigationView;";
+        let presenter_desc = "Lcom/google/android/material/internal/NavigationMenuPresenter;";
+        let linear_layout_desc = "Landroid/widget/LinearLayout;";
+        let view_desc = "Landroid/view/View;";
+        let navigation_class = dex.class(navigation_desc, "Landroid/widget/FrameLayout;");
+        let presenter_class = dex.class(presenter_desc, "Ljava/lang/Object;");
+        dex.instance_field(navigation_class, "presenter", presenter_desc);
+        dex.instance_field(navigation_class, "initialHeaderLayout", linear_layout_desc);
+        dex.instance_field(presenter_class, "headerLayout", linear_layout_desc);
+        dex.direct(
+            presenter_class,
+            "<init>",
+            "V",
+            vec![],
+            ACC_PUBLIC | ACC_CONSTRUCTOR,
+            Some(dex.code(1, 1, 0, op10x(0x0E))),
+        );
+        let presenter_init_proto = dex.proto_idx("V", vec![]);
+        let presenter_init = dex.method_idx(presenter_desc, presenter_init_proto, "<init>");
+        let context_init_proto = dex.proto_idx("V", vec!["Landroid/content/Context;".into()]);
+        let linear_layout_init = dex.method_idx(linear_layout_desc, context_init_proto, "<init>");
+        let frame_layout_desc = "Landroid/widget/FrameLayout;";
+        let frame_layout_init = dex.method_idx(frame_layout_desc, context_init_proto, "<init>");
+        let add_view_proto = dex.proto_idx("V", vec![view_desc.into()]);
+        let add_view = dex.method_idx("Landroid/view/ViewGroup;", add_view_proto, "addView");
+        let navigation_presenter_field =
+            dex.field_idx(navigation_desc, presenter_desc, "presenter");
+        let initial_header_field =
+            dex.field_idx(navigation_desc, linear_layout_desc, "initialHeaderLayout");
+        let presenter_header_field =
+            dex.field_idx(presenter_desc, linear_layout_desc, "headerLayout");
+        let mut constructor = Vec::new();
+        if initialize_presenter {
+            constructor.extend(op21c(0x22, 0, dex.type_idx(presenter_desc)));
+            constructor.extend(op35c(0x70, 1, presenter_init, [0, 0, 0, 0, 0]));
+            constructor.extend(op22c(0x5B, 0, 2, navigation_presenter_field));
+        }
+        if initialize_header {
+            constructor.extend(op21c(0x22, 1, dex.type_idx(linear_layout_desc)));
+            constructor.extend(op35c(0x70, 2, linear_layout_init, [1, 3, 0, 0, 0]));
+            constructor.extend(op22c(0x5B, 1, 0, presenter_header_field));
+            constructor.extend(op22c(0x5B, 1, 2, initial_header_field));
+        }
+        if attach_header {
+            constructor.extend(op21c(0x22, 0, dex.type_idx(frame_layout_desc)));
+            constructor.extend(op35c(0x70, 2, frame_layout_init, [0, 3, 0, 0, 0]));
+            constructor.extend(op35c(0x6E, 2, add_view, [0, 1, 0, 0, 0]));
+            constructor.extend(op35c(0x6E, 2, add_view, [2, 0, 0, 0, 0]));
+        }
+        constructor.extend(op10x(0x0E));
+        dex.direct(
+            navigation_class,
+            "<init>",
+            "V",
+            vec!["Landroid/content/Context;"],
+            ACC_PUBLIC | ACC_CONSTRUCTOR,
+            Some(dex.code(4, 2, 2, constructor)),
+        );
+        let child_count_proto = dex.proto_idx("I", vec![]);
+        let child_count =
+            dex.method_idx("Landroid/view/ViewGroup;", child_count_proto, "getChildCount");
+        let mut header_count_code = op22c(0x54, 0, 2, navigation_presenter_field);
+        header_count_code.extend(op22c(0x54, 0, 0, presenter_header_field));
+        header_count_code.extend(op35c(0x6E, 1, child_count, [0, 0, 0, 0, 0]));
+        header_count_code.extend(op11x(0x0A, 0));
+        header_count_code.extend(op11x(0x0F, 0));
+        dex.r#virtual(
+            navigation_class,
+            "getHeaderCount",
+            "I",
+            vec![],
+            ACC_PUBLIC,
+            Some(dex.code(3, 1, 1, header_count_code)),
+        );
+        let child_at_proto = dex.proto_idx(view_desc, vec!["I".into()]);
+        let child_at = dex.method_idx("Landroid/view/ViewGroup;", child_at_proto, "getChildAt");
+        let mut probe_code = op22c(0x54, 0, 2, navigation_presenter_field);
+        probe_code.extend(op22c(0x54, 0, 0, presenter_header_field));
+        probe_code.extend(op35c(0x6E, 2, child_at, [0, 3, 0, 0, 0]));
+        probe_code.extend(op11x(0x0C, 0));
+        probe_code.extend(op11x(0x11, 0));
+        dex.r#virtual(
+            navigation_class,
+            "probeHeader",
+            view_desc,
+            vec!["I"],
+            ACC_PUBLIC,
+            Some(dex.code(4, 2, 2, probe_code)),
+        );
+        let header_view_proto = dex.proto_idx(view_desc, vec!["I".into()]);
+        let header_view = dex.method_idx(navigation_desc, header_view_proto, "getHeaderView");
+        let mut accessor_probe = op35c(0x6E, 2, header_view, [0, 1, 0, 0, 0]);
+        accessor_probe.extend(op11x(0x0C, 0));
+        accessor_probe.extend(op11x(0x11, 0));
+        dex.r#virtual(
+            navigation_class,
+            "probeAccessor",
+            view_desc,
+            vec!["I"],
+            ACC_PUBLIC,
+            Some(dex.code(2, 2, 2, accessor_probe)),
+        );
+        if dex_accessor {
+            let mut getter = op11n(0x12, 0, 0);
+            getter.extend(op11x(0x11, 0));
+            dex.r#virtual(
+                navigation_class,
+                "getHeaderView",
+                view_desc,
+                vec!["I"],
+                ACC_PUBLIC,
+                Some(dex.code(2, 2, 0, getter)),
+            );
+        }
+        let mut vm = engine_of(&dex);
+        vm.fw.current_activity = Some(
+            vm.heap
+                .alloc_instance("Landroid/app/Activity;".into(), vec![])
+                .expect("alloca Activity para a inflação"),
+        );
+        vm.set_resources(rd_apk::Apk::from_bytes(apk.clone()).expect("APK sintético parseia"));
+        let view = rd_vm::inflate::inflate_resource(&mut vm, NAVIGATION)
+            .expect("NavigationView infla app:headerLayout");
+        assert_eq!(
+            vm.invoke_instance(view, "getHeaderCount", "()I", &[])
+                .unwrap(),
+            Value::Int(1)
+        );
+        let Value::Obj(header) = vm
+            .invoke_instance(
+                view,
+                "probeHeader",
+                "(I)Landroid/view/View;",
+                &[Value::Int(0)],
+            )
+            .unwrap()
+        else {
+            panic!("DEX field access must return the inflated header")
+        };
+        assert_eq!(vm.heap.class_of(header).unwrap(), "Landroid/widget/FrameLayout;");
+        for method in ["getHeaderView", "probeAccessor"] {
+            assert_eq!(
+                vm.invoke_instance(view, method, "(I)Landroid/view/View;", &[Value::Int(0)])
+                    .unwrap(),
+                if dex_accessor {
+                    Value::Null
+                } else {
+                    Value::Obj(header)
+                }
+            );
+        }
+        for index in [-1, 1] {
+            for method in ["getHeaderView", "probeHeader", "probeAccessor"] {
+                assert_eq!(
+                    vm.invoke_instance(view, method, "(I)Landroid/view/View;", &[Value::Int(index)])
+                        .unwrap(),
+                    Value::Null
+                );
+            }
+        }
+        let Some(HostObj::View { children, .. }) = vm.fw.get(header) else {
+            panic!("NavigationView header must have host view state")
+        };
+        assert_eq!(children.len(), 1);
+        assert!(matches!(
+            vm.fw.get(children[0]),
+            Some(HostObj::View { id, .. }) if *id == TITLE as i32
+        ));
+        assert_eq!(
+            vm.invoke_instance(
+                header,
+                "findViewById",
+                "(I)Landroid/view/View;",
+                &[Value::Int(TITLE as i32)],
+            )
+            .unwrap(),
+            Value::Obj(children[0])
+        );
+        assert!(matches!(
+            vm.invoke_instance(
+                header,
+                "getResources",
+                "()Landroid/content/res/Resources;",
+                &[]
+            ),
+            Ok(Value::Obj(_))
+        ));
+        let Value::Obj(presenter) = vm.heap.get_field(view, "presenter").unwrap() else {
+            panic!("NavigationView must retain its presenter")
+        };
+        let Value::Obj(header_layout) = vm.heap.get_field(presenter, "headerLayout").unwrap() else {
+            panic!("NavigationView presenter must retain its header layout")
+        };
+        assert!(matches!(
+            vm.fw.get(header_layout),
+            Some(HostObj::View { children, .. })
+                if children.len() == 1 && children[0] == header
+        ));
+        assert!(matches!(
+            vm.fw.get(header),
+            Some(HostObj::View { parent: Some(parent), .. }) if *parent == header_layout
+        ));
+        if initialize_header {
+            assert_eq!(
+                vm.heap.get_field(view, "initialHeaderLayout").unwrap(),
+                Value::Obj(header_layout)
+            );
+        }
+        let Some(HostObj::View { children, .. }) = vm.fw.get(view) else {
+            panic!("NavigationView must have host view state")
+        };
+        assert_eq!(children.len(), 1);
+        let container_parent = children[0];
+        if attach_header {
+            assert_ne!(container_parent, header_layout);
+            assert!(matches!(
+                vm.fw.get(container_parent),
+                Some(HostObj::View { children, .. })
+                    if children.as_slice() == [header_layout]
+            ));
+        } else {
+            assert_eq!(container_parent, header_layout);
+        }
+        let Value::Obj(title) = vm
+            .invoke_instance(
+                view,
+                "findViewById",
+                "(I)Landroid/view/View;",
+                &[Value::Int(TITLE as i32)],
+            )
+            .unwrap()
+        else {
+            panic!("NavigationView must expose its header subtree to findViewById")
+        };
+        assert!(matches!(
+            vm.fw.get(title),
+            Some(HostObj::View { id, .. }) if *id == TITLE as i32
+        ));
+    }
+}
+
+#[test]
 fn checked_textview_shorthand_inflates_as_a_host_textview() {
     let layout = AxNode::new("CheckedTextView", vec![], vec![]);
     let apk_bytes = build_fixture(vec![("checked", layout)]);

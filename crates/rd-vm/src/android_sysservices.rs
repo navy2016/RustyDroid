@@ -1438,7 +1438,7 @@ fn interpolator_instance(
             };
             let (mut low, mut high) = (0.0, 1.0);
             let mut t = 0.5;
-            while high - low > 0.002 {
+            while high - low > 0.000_01 {
                 let x = cubic(t, x1, x2);
                 if x < input {
                     low = t;

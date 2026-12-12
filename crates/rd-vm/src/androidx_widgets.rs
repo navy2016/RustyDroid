@@ -1,5 +1,5 @@
-//! Apêndice D (S8) — estado host de três widgets AndroidX sem modelo de
-//! estado até aqui: `DrawerLayout`, `SwipeRefreshLayout` e `CardView`.
+//! Apêndice D (S8) — estado host de widgets AndroidX e Material, incluindo
+//! `DrawerLayout`, `NavigationView`, `SwipeRefreshLayout`, `CardView` e `ViewPager2`.
 //!
 //! Estratégia `host-shim` (ADR do Apêndice D): o host intercepta só os
 //! métodos listados abaixo, com estado real consultável pelo harness e
@@ -126,7 +126,7 @@ fn put(vm: &mut Engine, r: ObjRef, field: &str, v: Value) -> Result<(), VmExit> 
     crate::err::put_field_result(vm.heap.put_field(r, field, v))
 }
 
-/// Dispatch de instância para os três widgets. `None` = não é deste módulo.
+/// Dispatch de instância para widgets AndroidX e Material deste módulo.
 pub fn call_instance(
     vm: &mut Engine,
     mref_class: &str,
@@ -135,6 +135,34 @@ pub fn call_instance(
     recv: ObjRef,
     args: &[Value],
 ) -> Result<Option<Value>, VmExit> {
+    if mref_class == "Lcom/google/android/material/navigation/NavigationView;"
+        && name == "getHeaderView"
+        && sig == "(I)Landroid/view/View;"
+    {
+        let Some(index) = args.first().and_then(|value| value.as_int().ok()) else {
+            return Err(crate::err::vm_error(
+                "INVALID_ARG",
+                "NavigationView.getHeaderView requires a header index",
+            )
+            .into());
+        };
+        let header_layout = vm
+            .heap
+            .get_field(recv, "presenter")
+            .ok()
+            .and_then(|presenter| presenter.as_ref().ok().flatten())
+            .and_then(|presenter| vm.heap.get_field(presenter, "headerLayout").ok())
+            .and_then(|layout| layout.as_ref().ok().flatten());
+        let Some(header_layout) = header_layout else {
+            return Ok(Some(Value::Null));
+        };
+        return Ok(Some(vm.invoke_instance(
+            header_layout,
+            "getChildAt",
+            "(I)Landroid/view/View;",
+            &[Value::Int(index)],
+        )?));
+    }
     let recv_class = vm.heap.class_of(recv).unwrap_or("").to_string();
     let Some(fam) = family_of(vm, mref_class, &recv_class) else {
         return Ok(None);

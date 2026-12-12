@@ -93,6 +93,8 @@ pub enum AxVal {
 
 pub struct AxAttr {
     pub android: bool,
+    pub namespace: Option<String>,
+    pub namespace_prefix: Option<String>,
     pub name: String,
     pub val: AxVal,
 }
@@ -100,6 +102,18 @@ pub struct AxAttr {
 pub fn a(android: bool, name: &str, val: AxVal) -> AxAttr {
     AxAttr {
         android,
+        namespace: android.then(|| NS_ANDROID.to_string()),
+        namespace_prefix: android.then(|| "android".to_string()),
+        name: name.to_string(),
+        val,
+    }
+}
+
+pub fn a_ns(prefix: &str, namespace: &str, name: &str, val: AxVal) -> AxAttr {
+    AxAttr {
+        android: false,
+        namespace: Some(namespace.to_string()),
+        namespace_prefix: Some(prefix.to_string()),
         name: name.to_string(),
         val,
     }
@@ -137,14 +151,17 @@ fn collect_strings(node: &AxNode, strs: &mut Vec<String>) {
     while let Some(node) = pending.pop() {
         idx_of(strs, &node.name);
         for at in &node.attrs {
-            if at.android {
-                // uri + prefix (a URI fica no slot 0 — os attrs android apontam p/ ela)
-                if !strs.contains(&NS_ANDROID.to_string()) {
-                    strs.insert(0, NS_ANDROID.to_string());
-                    strs.insert(1, "android".to_string());
-                }
+            if at.android && !strs.contains(&NS_ANDROID.to_string()) {
+                strs.insert(0, NS_ANDROID.to_string());
+                strs.insert(1, "android".to_string());
             }
             idx_of(strs, &at.name);
+            if let Some(namespace) = &at.namespace {
+                idx_of(strs, namespace);
+            }
+            if let Some(prefix) = &at.namespace_prefix {
+                idx_of(strs, prefix);
+            }
             if let AxVal::Str(s) = &at.val {
                 idx_of(strs, s);
             }
@@ -157,13 +174,7 @@ fn emit_start_element(node: &AxNode, strs: &[String], out: &mut Vec<u8>) {
     // Todas as strings já foram internadas por collect_strings.
     let ix =
         |s: &str| -> u32 { strs.iter().position(|x| x == s).expect("string internada") as u32 };
-    let ns_idx = |android: bool| -> u32 {
-        if android {
-            ix(NS_ANDROID)
-        } else {
-            NO_INDEX
-        }
-    };
+    let ns_idx = |at: &AxAttr| -> u32 { at.namespace.as_deref().map_or(NO_INDEX, ix) };
     let mut el = Vec::new();
     el.extend(0x0102u16.to_le_bytes()); // RES_XML_START_ELEMENT_TYPE
     el.extend(16u16.to_le_bytes()); // headerSize (8 + line + comment)
@@ -179,7 +190,7 @@ fn emit_start_element(node: &AxNode, strs: &[String], out: &mut Vec<u8>) {
     el.extend(0u16.to_le_bytes()); // classIndex
     el.extend(0u16.to_le_bytes()); // styleIndex
     for at in &node.attrs {
-        el.extend(ns_idx(at.android).to_le_bytes());
+        el.extend(ns_idx(at).to_le_bytes());
         el.extend(ix(&at.name).to_le_bytes());
         match &at.val {
             AxVal::Str(s) => {
@@ -285,14 +296,19 @@ pub fn build_axml(root: &AxNode) -> Vec<u8> {
         &strs.iter().map(String::as_str).collect::<Vec<_>>(),
     ));
 
-    // START_NAMESPACE — o aapt abre antes do root (uri slot 0, prefix slot 1)
-    out.extend(0x0100u16.to_le_bytes()); // RES_XML_START_NAMESPACE_TYPE
-    out.extend(16u16.to_le_bytes()); // headerSize
-    out.extend(24u32.to_le_bytes()); // size
-    out.extend(1u32.to_le_bytes()); // line
-    out.extend(NO_INDEX.to_le_bytes()); // comment
-    out.extend(1u32.to_le_bytes()); // prefix idx ("android")
-    out.extend(0u32.to_le_bytes()); // uri idx (NS_ANDROID)
+    // START_NAMESPACE — o aapt abre antes do root.
+    for (prefix, namespace) in [("android", NS_ANDROID)]
+        .into_iter()
+        .chain(namespace_prefixes(root))
+    {
+        out.extend(0x0100u16.to_le_bytes());
+        out.extend(16u16.to_le_bytes());
+        out.extend(24u32.to_le_bytes());
+        out.extend(1u32.to_le_bytes());
+        out.extend(NO_INDEX.to_le_bytes());
+        out.extend(ix(&strs, prefix).to_le_bytes());
+        out.extend(ix(&strs, namespace).to_le_bytes());
+    }
 
     // resource map (0x0180) — um u32 por string do pool; id plausível
     // (0x0101_0000+n) para nomes de attrs android, 0 para os demais
@@ -311,18 +327,50 @@ pub fn build_axml(root: &AxNode) -> Vec<u8> {
 
     emit_node(root, &strs, &mut out);
 
-    // END_NAMESPACE — o aapt fecha depois do root
-    out.extend(0x0101u16.to_le_bytes()); // RES_XML_END_NAMESPACE_TYPE
-    out.extend(16u16.to_le_bytes());
-    out.extend(24u32.to_le_bytes());
-    out.extend(1u32.to_le_bytes());
-    out.extend(NO_INDEX.to_le_bytes());
-    out.extend(1u32.to_le_bytes()); // prefix
-    out.extend(0u32.to_le_bytes()); // uri
+    // END_NAMESPACE — fecha as declarações em ordem inversa.
+    for (prefix, namespace) in namespace_prefixes(root)
+        .into_iter()
+        .rev()
+        .chain(std::iter::once(("android", NS_ANDROID)))
+    {
+        out.extend(0x0101u16.to_le_bytes());
+        out.extend(16u16.to_le_bytes());
+        out.extend(24u32.to_le_bytes());
+        out.extend(1u32.to_le_bytes());
+        out.extend(NO_INDEX.to_le_bytes());
+        out.extend(ix(&strs, prefix).to_le_bytes());
+        out.extend(ix(&strs, namespace).to_le_bytes());
+    }
 
     let total = out.len() as u32;
     out[4..8].copy_from_slice(&total.to_le_bytes());
     out
+}
+
+fn ix(strs: &[String], value: &str) -> u32 {
+    strs.iter().position(|item| item == value).expect("string internada") as u32
+}
+
+fn namespace_prefixes(root: &AxNode) -> Vec<(&str, &str)> {
+    let mut namespaces = Vec::new();
+    let mut pending = vec![root];
+    while let Some(node) = pending.pop() {
+        for attr in &node.attrs {
+            if let (Some(prefix), Some(namespace)) =
+                (attr.namespace_prefix.as_deref(), attr.namespace.as_deref())
+            {
+                if namespace != NS_ANDROID
+                    && !namespaces
+                        .iter()
+                        .any(|(_, uri)| *uri == namespace)
+                {
+                    namespaces.push((prefix, namespace));
+                }
+            }
+        }
+        pending.extend(node.children.iter().rev());
+    }
+    namespaces
 }
 
 fn collect_android_attr_names(node: &AxNode, out: &mut Vec<String>) {
