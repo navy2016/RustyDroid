@@ -300,7 +300,17 @@ fn textview_single_line_overloads_share_state_and_limit_inherited_measurement() 
                 e.invoke_instance(view, "getMinLines", "()I", &[]).unwrap(),
                 Value::Int(if single { 1 } else { 0 })
             );
+            assert_eq!(
+                e.invoke_instance(view, "isLayoutRequested", "()Z", &[])
+                    .unwrap(),
+                Value::Int(1)
+            );
             e.invoke_instance(view, "measure", "(II)V", &specs).unwrap();
+            assert_eq!(
+                e.invoke_instance(view, "isLayoutRequested", "()Z", &[])
+                    .unwrap(),
+                Value::Int(0)
+            );
             assert_eq!(
                 e.invoke_instance(view, "getMeasuredHeight", "()I", &[])
                     .unwrap(),
