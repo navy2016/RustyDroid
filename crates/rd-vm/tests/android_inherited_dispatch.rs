@@ -159,8 +159,9 @@ fn platform_underline_span_constructor_is_available_and_has_character_style_type
 #[test]
 fn textview_typeface_defaults_and_round_trips_for_platform_and_inherited_views() {
     const TEXTVIEW: &str = "Landroid/widget/TextView;";
+    const CHECKED: &str = "Landroid/widget/CheckedTextView;";
     const APPCOMPAT: &str = "Landroidx/appcompat/widget/AppCompatTextView;";
-    for receiver in [TEXTVIEW, APPCOMPAT, "LCustomText;"] {
+    for receiver in [TEXTVIEW, CHECKED, APPCOMPAT, "LCustomText;"] {
         let mut dex = DexBuilder::new();
         dex.class(APPCOMPAT, TEXTVIEW);
         dex.class("LCustomText;", APPCOMPAT);
@@ -168,13 +169,8 @@ fn textview_typeface_defaults_and_round_trips_for_platform_and_inherited_views()
         let view = e.heap.alloc_instance(receiver.into(), vec![]).unwrap();
         e.attach_host_state(receiver, view).unwrap();
         assert_eq!(
-            e.invoke_instance(
-                view,
-                "getTypeface",
-                "()Landroid/graphics/Typeface;",
-                &[],
-            )
-            .unwrap(),
+            e.invoke_instance(view, "getTypeface", "()Landroid/graphics/Typeface;", &[],)
+                .unwrap(),
             Value::Null
         );
         let bold = e
@@ -196,13 +192,8 @@ fn textview_typeface_defaults_and_round_trips_for_platform_and_inherited_views()
             Value::Null
         );
         assert_eq!(
-            e.invoke_instance(
-                view,
-                "getTypeface",
-                "()Landroid/graphics/Typeface;",
-                &[],
-            )
-            .unwrap(),
+            e.invoke_instance(view, "getTypeface", "()Landroid/graphics/Typeface;", &[],)
+                .unwrap(),
             bold
         );
         assert_eq!(
@@ -216,13 +207,8 @@ fn textview_typeface_defaults_and_round_trips_for_platform_and_inherited_views()
             Value::Null
         );
         assert_eq!(
-            e.invoke_instance(
-                view,
-                "getTypeface",
-                "()Landroid/graphics/Typeface;",
-                &[],
-            )
-            .unwrap(),
+            e.invoke_instance(view, "getTypeface", "()Landroid/graphics/Typeface;", &[],)
+                .unwrap(),
             Value::Null
         );
     }
@@ -231,8 +217,9 @@ fn textview_typeface_defaults_and_round_trips_for_platform_and_inherited_views()
 #[test]
 fn textview_compound_drawables_relative_and_absolute_map_through_layout_direction() {
     const TEXTVIEW: &str = "Landroid/widget/TextView;";
+    const CHECKED: &str = "Landroid/widget/CheckedTextView;";
     const APPCOMPAT: &str = "Landroidx/appcompat/widget/AppCompatTextView;";
-    for receiver in [TEXTVIEW, APPCOMPAT, "LCustomText;"] {
+    for receiver in [TEXTVIEW, CHECKED, APPCOMPAT, "LCustomText;"] {
         let mut dex = DexBuilder::new();
         dex.class(APPCOMPAT, TEXTVIEW);
         dex.class("LCustomText;", APPCOMPAT);
@@ -249,7 +236,7 @@ fn textview_compound_drawables_relative_and_absolute_map_through_layout_directio
         let drawable = "Landroid/graphics/drawable/Drawable;";
         let setter_sig = format!("({drawable}{drawable}{drawable}{drawable})V");
         let relative: Vec<Value> = drawables.iter().copied().map(Value::Obj).collect();
-        e.invoke_instance(view, "setCompoundDrawablesRelative", setter_sig, &relative)
+        e.invoke_instance(view, "setCompoundDrawablesRelative", &setter_sig, &relative)
             .unwrap();
         let get_relative = "()[Landroid/graphics/drawable/Drawable;";
         let Value::Obj(relative_array) = e
@@ -263,7 +250,8 @@ fn textview_compound_drawables_relative_and_absolute_map_through_layout_directio
             relative.as_slice()
         );
         assert_eq!(
-            e.invoke_instance(view, "getLayoutDirection", "()I", &[]).unwrap(),
+            e.invoke_instance(view, "getLayoutDirection", "()I", &[])
+                .unwrap(),
             Value::Int(0)
         );
         e.invoke_instance(view, "setLayoutDirection", "(I)V", &[Value::Int(1)])
@@ -276,12 +264,7 @@ fn textview_compound_drawables_relative_and_absolute_map_through_layout_directio
         };
         assert_eq!(
             e.heap.as_array_elems(rtl_array).unwrap().0,
-            [
-                Value::Obj(drawables[2]),
-                Value::Obj(drawables[1]),
-                Value::Obj(drawables[0]),
-                Value::Obj(drawables[3])
-            ]
+            relative.as_slice()
         );
         let Value::Obj(absolute_array) = e
             .invoke_instance(view, "getCompoundDrawables", get_relative, &[])
@@ -291,9 +274,14 @@ fn textview_compound_drawables_relative_and_absolute_map_through_layout_directio
         };
         assert_eq!(
             e.heap.as_array_elems(absolute_array).unwrap().0,
-            relative.as_slice()
+            [
+                Value::Obj(drawables[2]),
+                Value::Obj(drawables[1]),
+                Value::Obj(drawables[0]),
+                Value::Obj(drawables[3])
+            ]
         );
-        e.invoke_instance(view, "setCompoundDrawables", setter_sig, &relative)
+        e.invoke_instance(view, "setCompoundDrawables", &setter_sig, &relative)
             .unwrap();
         let Value::Obj(relative_array) = e
             .invoke_instance(view, "getCompoundDrawablesRelative", get_relative, &[])

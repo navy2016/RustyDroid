@@ -260,10 +260,7 @@ fn state_list_dispatch(
                 return Ok(None);
             }
             let Some(Value::Obj(drawable)) = args.get(1) else {
-                return Err(VmExit::Exception(crate::err::Throwable::new(
-                    "Ljava/lang/IllegalArgumentException;",
-                    "StateListDrawable.addState requires a non-null Drawable",
-                )));
+                return Ok(Some(Value::Null));
             };
             let mut specs = specs;
             let mut children = children;
@@ -315,17 +312,32 @@ fn state_list_dispatch(
             Ok(Some(current))
         }
         ("getStateCount", "()I") => Ok(Some(Value::Int(specs.len() as i32))),
-        ("isStateful", "()Z") => {
-            let children_stateful = children.iter().any(|child| {
-                matches!(
-                    vm.invoke_instance(*child, "isStateful", "()Z", &[]),
-                    Ok(Value::Int(value)) if value != 0
-                )
-            });
-            Ok(Some(Value::Int(i32::from(
-                children_stateful || specs.iter().any(|spec| !spec.is_empty()),
-            ))))
+        ("getStateSet", "(I)[I") => {
+            let index = int(args, 0);
+            let Some(spec) = specs.get(index as usize) else {
+                return Err(VmExit::Exception(crate::err::Throwable::new(
+                    "Ljava/lang/ArrayIndexOutOfBoundsException;",
+                    format!("index={index}"),
+                )));
+            };
+            Ok(Some(Value::Obj(new_int_array(vm, spec)?)))
         }
+        ("getStateDrawable", "(I)Landroid/graphics/drawable/Drawable;") => {
+            let index = int(args, 0);
+            Ok(Some(
+                children
+                    .get(index as usize)
+                    .copied()
+                    .map(Value::Obj)
+                    .unwrap_or(Value::Null),
+            ))
+        }
+        ("findStateDrawableIndex", "([I)I") => {
+            let state = int_array(vm, args.first());
+            let index = specs.iter().position(|spec| state_matches(spec, &state));
+            Ok(Some(Value::Int(index.map_or(-1, |index| index as i32))))
+        }
+        ("isStateful", "()Z") => Ok(Some(Value::Int(1))),
         ("setState", "([I)Z") => {
             let state = match args.first() {
                 Some(Value::Obj(state)) => *state,
@@ -542,10 +554,7 @@ pub fn instance_intrinsic(
         Some(Value::Obj(o)) => Some(*o),
         _ => None,
     };
-    if mref_class == STATE_LIST {
-        return state_list_dispatch(vm, name, sig, recv, args);
-    }
-    if kind == STATE_LIST || vm.cp.is_subtype(recv_class, STATE_LIST) {
+    if mref_class == STATE_LIST || vm.cp.is_subtype(recv_class, STATE_LIST) {
         if let Some(value) = state_list_dispatch(vm, name, sig, recv, args)? {
             return Ok(Some(value));
         }
@@ -666,14 +675,17 @@ pub fn instance_intrinsic(
         ("setState", _) => {
             let previous = int_array(vm, vm.heap.get_field(recv, "rd_state").ok().as_ref());
             let next = int_array(vm, args.first());
-            let changed = previous != next;
+            if previous == next {
+                return Ok(Some(Value::Int(0)));
+            }
             put(
                 vm,
                 recv,
                 "rd_state",
                 args.first().cloned().unwrap_or(Value::Null),
             )?;
-            Value::Int(i32::from(changed))
+            crate::jcollections::guest_call(vm, recv, "onStateChange", "([I)Z", args)?
+                .unwrap_or(Value::Int(0))
         }
         ("getState", _) => match vm.heap.get_field(recv, "rd_state") {
             Ok(Value::Obj(a)) => Value::Obj(a),

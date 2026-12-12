@@ -4779,9 +4779,14 @@ fn call_host_instance_rooted(
             if sig != expected_sig {
                 return Ok(None);
             }
-            let stale_slots = if relative { ["Left", "Right"] } else { ["Start", "End"] };
+            let stale_slots = if relative {
+                ["Left", "Right"]
+            } else {
+                ["Start", "End"]
+            };
             for slot in stale_slots {
-                vm.view_props.remove(&(recv, format!("CompoundDrawable{slot}")));
+                vm.view_props
+                    .remove(&(recv, format!("CompoundDrawable{slot}")));
             }
             let slots = if relative {
                 ["Start", "Top", "End", "Bottom"]
@@ -4836,31 +4841,11 @@ fn call_host_instance_rooted(
                 .unwrap_or(0)
                 != 0;
             let keys: [Option<&str>; 4] = match (relative, mode_relative, direction == 1) {
-                (true, true, _) => [
-                    Some("Start"),
-                    Some("Top"),
-                    Some("End"),
-                    Some("Bottom"),
-                ],
+                (true, true, _) => [Some("Start"), Some("Top"), Some("End"), Some("Bottom")],
                 (true, false, _) => [None, Some("Top"), None, Some("Bottom")],
-                (false, false, _) => [
-                    Some("Left"),
-                    Some("Top"),
-                    Some("Right"),
-                    Some("Bottom"),
-                ],
-                (false, true, true) => [
-                    Some("End"),
-                    Some("Top"),
-                    Some("Start"),
-                    Some("Bottom"),
-                ],
-                (false, true, false) => [
-                    Some("Start"),
-                    Some("Top"),
-                    Some("End"),
-                    Some("Bottom"),
-                ],
+                (false, false, _) => [Some("Left"), Some("Top"), Some("Right"), Some("Bottom")],
+                (false, true, true) => [Some("End"), Some("Top"), Some("Start"), Some("Bottom")],
+                (false, true, false) => [Some("Start"), Some("Top"), Some("End"), Some("Bottom")],
             };
             let drawables = keys.map(|slot| {
                 slot.and_then(|slot| {
@@ -4895,9 +4880,12 @@ fn call_host_instance_rooted(
                 }
             };
             let typeface = if sig == "(Landroid/graphics/Typeface;I)V" {
-                let style = args.get(1).ok_or_else(|| {
-                    crate::err::vm_error("INVALID_ARG", "TextView.setTypeface requires a style")
-                })?.as_int()?;
+                let style = args
+                    .get(1)
+                    .ok_or_else(|| {
+                        crate::err::vm_error("INVALID_ARG", "TextView.setTypeface requires a style")
+                    })?
+                    .as_int()?;
                 if style > 0 {
                     crate::graphics::static_intrinsic(
                         vm,
@@ -4918,7 +4906,9 @@ fn call_host_instance_rooted(
         }
         (TEXTVIEW, "getTypeface") if is_view(vm) && sig == "()Landroid/graphics/Typeface;" => {
             Ok(Some(
-                vm.heap.get_field(recv, "textTypeface").unwrap_or(Value::Null),
+                vm.heap
+                    .get_field(recv, "textTypeface")
+                    .unwrap_or(Value::Null),
             ))
         }
         (TEXTVIEW, "isSingleLine") if is_view(vm) && sig == "()Z" => {

@@ -1514,9 +1514,15 @@ pub(crate) fn builtin_hierarchy(class: &str) -> Option<&'static [&'static str]> 
         "Landroid/graphics/drawable/ColorDrawable;"
         | "Landroid/graphics/drawable/VectorDrawable;"
         | "Landroid/graphics/drawable/GradientDrawable;"
-        | "Landroid/graphics/drawable/LayerDrawable;" => {
+        | "Landroid/graphics/drawable/LayerDrawable;"
+        | "Landroid/graphics/drawable/DrawableContainer;" => {
             Some(&["Landroid/graphics/drawable/Drawable;", "Ljava/lang/Object;"])
         }
+        "Landroid/graphics/drawable/StateListDrawable;" => Some(&[
+            "Landroid/graphics/drawable/DrawableContainer;",
+            "Landroid/graphics/drawable/Drawable;",
+            "Ljava/lang/Object;",
+        ]),
         "Landroid/graphics/drawable/ShapeDrawable;" => {
             Some(&["Landroid/graphics/drawable/Drawable;", "Ljava/lang/Object;"])
         }
