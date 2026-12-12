@@ -78,7 +78,7 @@ fn probe() -> Engine {
         Some(b.code(2, 1, 1, bb_code)),
     );
 
-    let p_capacity = b.proto_idx("I", vec!["I"]);
+    let p_capacity = b.proto_idx("I", vec!["I".to_string()]);
     let m_capacity = b.method_idx(BATTERY_MANAGER, p_capacity, "getIntProperty");
     let mut battery_code = op35c(0x6e, 2, m_capacity, [1, 2, 0, 0, 0]);
     battery_code.extend(op11x(0x0a, 0));
@@ -137,8 +137,6 @@ fn bytecode_location_provider_is_absent_without_virtual_devices_and_present_with
     );
 }
 
-/// Software surfaces that merely *live* in the M10 modules must not be gated:
-/// `java.nio.ByteBuffer` is `camera.rs`'s neighbour, not a camera.
 #[test]
 fn battery_properties_use_android_absent_hardware_sentinel_and_virtual_values() {
     let mut e = probe();
@@ -166,6 +164,8 @@ fn battery_properties_use_android_absent_hardware_sentinel_and_virtual_values() 
     assert_eq!(capacity(&mut e, 34), Value::Int(85));
 }
 
+/// Software surfaces that merely *live* in the M10 modules must not be gated:
+/// `java.nio.ByteBuffer` is `camera.rs`'s neighbour, not a camera.
 #[test]
 fn bytecode_software_surfaces_keep_answering_without_virtual_devices() {
     let mut e = probe();

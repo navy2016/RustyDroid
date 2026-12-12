@@ -618,7 +618,11 @@ fn call_m8_instance_rooted(
         && sig == "(I)I"
         && !vm.fw.vdev.virtual_hardware_enabled
     {
-        return Ok(Some(Value::Int(if vm.target_sdk < 28 { 0 } else { i32::MIN })));
+        return Ok(Some(Value::Int(if vm.target_sdk < 28 {
+            0
+        } else {
+            i32::MIN
+        })));
     }
     // ── Drawable family / ColorStateList (android_drawable.rs) ──────────
     if let Some(v) = crate::android_drawable::instance_intrinsic(
