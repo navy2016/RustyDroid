@@ -299,12 +299,7 @@ fn textview_compound_drawables_relative_and_absolute_map_through_layout_directio
         };
         assert_eq!(
             e.heap.as_array_elems(absolute_array).unwrap().0,
-            [
-                Value::Obj(drawables[2]),
-                Value::Obj(drawables[1]),
-                Value::Obj(drawables[0]),
-                Value::Obj(drawables[3])
-            ]
+            relative.as_slice()
         );
         e.invoke_instance(view, "setCompoundDrawables", setter_sig, &relative)
             .unwrap();
@@ -312,14 +307,14 @@ fn textview_compound_drawables_relative_and_absolute_map_through_layout_directio
             .invoke_instance(view, "getCompoundDrawablesRelative", get_relative, &[])
             .unwrap()
         else {
-            panic!("absolute setter must preserve relative drawable reads")
+            panic!("absolute setter must clear previous relative start/end")
         };
         assert_eq!(
             e.heap.as_array_elems(relative_array).unwrap().0,
-            [
-                Value::Obj(drawables[0]),
+            &[
+                Value::Null,
                 Value::Obj(drawables[1]),
-                Value::Obj(drawables[2]),
+                Value::Null,
                 Value::Obj(drawables[3])
             ]
         );

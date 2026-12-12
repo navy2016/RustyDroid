@@ -242,6 +242,10 @@ fn state_list_dispatch(
     let (specs, children) = state_list_entries(vm, recv);
     match (name, sig) {
         ("<init>", _) => {
+            let class = vm.heap.class_of(recv).unwrap_or("").to_string();
+            if !vm.cp.is_subtype(&class, STATE_LIST) {
+                return Ok(None);
+            }
             state_list_store(vm, recv, &[], &[])?;
             let empty_state = new_int_array(vm, &[])?;
             put(vm, recv, "rd_state", Value::Obj(empty_state))?;
@@ -251,6 +255,10 @@ fn state_list_dispatch(
             Ok(Some(Value::Null))
         }
         ("addState", "([ILandroid/graphics/drawable/Drawable;)V") => {
+            let class = vm.heap.class_of(recv).unwrap_or("").to_string();
+            if !vm.cp.is_subtype(&class, STATE_LIST) {
+                return Ok(None);
+            }
             let Some(Value::Obj(drawable)) = args.get(1) else {
                 return Err(VmExit::Exception(crate::err::Throwable::new(
                     "Ljava/lang/IllegalArgumentException;",
@@ -307,9 +315,17 @@ fn state_list_dispatch(
             Ok(Some(current))
         }
         ("getStateCount", "()I") => Ok(Some(Value::Int(specs.len() as i32))),
-        ("isStateful", "()Z") => Ok(Some(Value::Int(i32::from(
-            specs.iter().any(|spec| !spec.is_empty()),
-        )))),
+        ("isStateful", "()Z") => {
+            let children_stateful = children.iter().any(|child| {
+                matches!(
+                    vm.invoke_instance(*child, "isStateful", "()Z", &[]),
+                    Ok(Value::Int(value)) if value != 0
+                )
+            });
+            Ok(Some(Value::Int(i32::from(
+                children_stateful || specs.iter().any(|spec| !spec.is_empty()),
+            ))))
+        }
         ("setState", "([I)Z") => {
             let state = match args.first() {
                 Some(Value::Obj(state)) => *state,
@@ -332,24 +348,6 @@ fn state_list_dispatch(
                 }
             }
             Ok(Some(Value::Null))
-        }
-        ("getConstantState", _) => Ok(Some(Value::Null)),
-        ("getStateDrawable", "(I)Landroid/graphics/drawable/Drawable;") => {
-            let index = int(args, 0);
-            let child = children
-                .get(index.max(0) as usize)
-                .copied()
-                .filter(|_| index >= 0)
-                .map(Value::Obj)
-                .unwrap_or(Value::Null);
-            Ok(Some(child))
-        }
-        ("getStateDrawableIndex", "([I)I") => {
-            let state = int_array(vm, args.first());
-            let index = specs
-                .iter()
-                .position(|spec| crate::android_util::state_set_matches(spec, &state));
-            Ok(Some(Value::Int(index.map_or(-1, |index| index as i32))))
         }
         ("setBounds", "(IIII)V") | ("setBounds", "(Landroid/graphics/Rect;)V") => {
             let bounds = if sig == "(IIII)V" {
@@ -423,7 +421,8 @@ fn state_list_store(
     for spec in specs {
         rows.push(Value::Obj(new_int_array(vm, spec)?));
     }
-    *vm.heap.array_elems_mut(spec_array)
+    *vm.heap
+        .array_elems_mut(spec_array)
         .map_err(|error| crate::err::vm_error("VM_TYPE_ERROR", error))? = rows;
     let child_array = vm
         .heap
@@ -433,7 +432,8 @@ fn state_list_store(
             "[Landroid/graphics/drawable/Drawable;",
         )
         .map_err(crate::err::oom_throwable)?;
-    *vm.heap.array_elems_mut(child_array)
+    *vm.heap
+        .array_elems_mut(child_array)
         .map_err(|error| crate::err::vm_error("VM_TYPE_ERROR", error))? =
         children.iter().copied().map(Value::Obj).collect();
     put(vm, recv, "rd_state_specs", Value::Obj(spec_array))?;

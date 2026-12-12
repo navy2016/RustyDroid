@@ -4774,6 +4774,15 @@ fn call_host_instance_rooted(
                 && sig.ends_with(")V") =>
         {
             let relative = name == "setCompoundDrawablesRelative";
+            let drawable = "Landroid/graphics/drawable/Drawable;";
+            let expected_sig = format!("({drawable}{drawable}{drawable}{drawable})V");
+            if sig != expected_sig {
+                return Ok(None);
+            }
+            let stale_slots = if relative { ["Left", "Right"] } else { ["Start", "End"] };
+            for slot in stale_slots {
+                vm.view_props.remove(&(recv, format!("CompoundDrawable{slot}")));
+            }
             let slots = if relative {
                 ["Start", "Top", "End", "Bottom"]
             } else {
@@ -4826,19 +4835,20 @@ fn call_host_instance_rooted(
                 .and_then(|value| value.as_int().ok())
                 .unwrap_or(0)
                 != 0;
-            let keys = match (relative, mode_relative, direction == 1) {
-                (true, true, _) => ["Start", "Top", "End", "Bottom"],
-                (false, false, _) => ["Left", "Top", "Right", "Bottom"],
-                (true, false, true) => ["Right", "Top", "Left", "Bottom"],
-                (true, false, false) => ["Left", "Top", "Right", "Bottom"],
-                (false, true, true) => ["End", "Top", "Start", "Bottom"],
-                (false, true, false) => ["Start", "Top", "End", "Bottom"],
+            let keys: [Option<&str>; 4] = match (relative, mode_relative, direction == 1) {
+                (true, true, _) => [Some("Start"), Some("Top"), Some("End"), Some("Bottom")],
+                (true, false, _) => [None, Some("Top"), None, Some("Bottom")],
+                (false, false, _) => [Some("Left"), Some("Top"), Some("Right"), Some("Bottom")],
+                (false, true, true) => [Some("End"), Some("Top"), Some("Start"), Some("Bottom")],
+                (false, true, false) => [Some("Start"), Some("Top"), Some("End"), Some("Bottom")],
             };
             let drawables = keys.map(|slot| {
-                vm.view_props
-                    .get(&(recv, format!("CompoundDrawable{slot}")))
-                    .cloned()
-                    .unwrap_or(Value::Null)
+                slot.and_then(|slot| {
+                    vm.view_props
+                        .get(&(recv, format!("CompoundDrawable{slot}")))
+                        .cloned()
+                })
+                .unwrap_or(Value::Null)
             });
             let array = vm
                 .heap
@@ -4848,8 +4858,9 @@ fn call_host_instance_rooted(
                     "[Landroid/graphics/drawable/Drawable;",
                 )
                 .map_err(crate::err::oom_throwable)?;
-            *vm.heap.array_elems_mut(array).map_err(crate::err::oom_throwable)? =
-                drawables.into_iter().collect();
+            *vm.heap
+                .array_elems_mut(array)
+                .map_err(crate::err::oom_throwable)? = drawables.into_iter().collect();
             Ok(Some(Value::Obj(array)))
         }
         (TEXTVIEW, "setTypeface") if is_view(vm) && sig.starts_with('(') => {
