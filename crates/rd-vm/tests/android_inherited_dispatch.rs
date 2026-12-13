@@ -695,6 +695,184 @@ fn broadcast_receiver_subclass_calls_platform_super_constructor() {
     e.invoke_instance(receiver, "<init>", "()V", &[]).unwrap();
 }
 
+const FILTER_ARRAY: &str = "[Landroid/text/InputFilter;";
+const GET_FILTERS: &str = "()[Landroid/text/InputFilter;";
+const SET_FILTERS: &str = "([Landroid/text/InputFilter;)V";
+
+#[test]
+fn inherited_textview_filters_round_trip_through_dex_override_and_super() {
+    const BASE: &str = "Landroid/widget/TextView;";
+    const COMPAT: &str = "Landroidx/appcompat/widget/AppCompatTextView;";
+    const CUSTOM: &str = "LCustomLabel;";
+    let mut b = DexBuilder::new();
+    let compat = b.class(COMPAT, BASE);
+    b.class(CUSTOM, COMPAT);
+    let caller = b.class("LFilterCaller;", "Ljava/lang/Object;");
+    let getter = b.proto_idx(FILTER_ARRAY, vec![]);
+    let get = b.method_idx(BASE, getter, "getFilters");
+    let setter = b.proto_idx("V", vec![FILTER_ARRAY.into()]);
+    let set = b.method_idx(BASE, setter, "setFilters");
+    b.instance_field(compat, "seen", FILTER_ARRAY);
+    let seen = b.field_idx(COMPAT, FILTER_ARRAY, "seen");
+    let mut code = op35c(0x6f, 2, set, [0, 1, 0, 0, 0]);
+    code.extend(op22c(0x5b, 1, 0, seen));
+    code.extend(op10x(0x0e));
+    b.r#virtual(
+        compat,
+        "setFilters",
+        "V",
+        vec![FILTER_ARRAY],
+        ACC_PUBLIC,
+        Some(b.code(2, 2, 2, code)),
+    );
+    let mut code = op35c(0x6e, 2, set, [0, 1, 0, 0, 0]);
+    code.extend(op35c(0x6e, 1, get, [0; 5]));
+    code.extend(op11x(0x0c, 1));
+    code.extend(op11x(0x11, 1));
+    b.direct(
+        caller,
+        "replace",
+        FILTER_ARRAY,
+        vec![BASE, FILTER_ARRAY],
+        ACC_PUBLIC | ACC_STATIC,
+        Some(b.code(2, 2, 2, code)),
+    );
+    let mut vm = engine_of(&b);
+    let view = vm.heap.alloc_instance(CUSTOM.into(), vec![]).unwrap();
+    vm.attach_host_state(CUSTOM, view).unwrap();
+    let other = vm.heap.alloc_instance(BASE.into(), vec![]).unwrap();
+    vm.attach_host_state(BASE, other).unwrap();
+    let read = |vm: &mut rd_vm::Engine, r| {
+        let result = vm.invoke_instance(r, "getFilters", GET_FILTERS, &[]);
+        result.unwrap()
+    };
+    let empty = read(&mut vm, view);
+    let id = empty.as_ref().unwrap().unwrap();
+    assert_eq!(vm.heap.class_of(id).unwrap(), FILTER_ARRAY);
+    assert!(vm.heap.as_array_elems(id).unwrap().0.is_empty());
+    assert_eq!(read(&mut vm, other), empty);
+    let filters = vm
+        .heap
+        .alloc_array_zeroed(rd_vm::heap::ElemKind::Obj, 1, FILTER_ARRAY)
+        .unwrap();
+    let sig = format!("({BASE}{FILTER_ARRAY}){FILTER_ARRAY}");
+    let args = [Value::Obj(view), Value::Obj(filters)];
+    let got = vm
+        .invoke_static("LFilterCaller;", "replace", &sig, &args)
+        .unwrap();
+    assert_eq!(got, Value::Obj(filters));
+    assert_eq!(vm.heap.get_field(view, "seen").unwrap(), got);
+    for null in [Value::Null, Value::Int(0)] {
+        let args = [null];
+        let err = vm.invoke_instance(view, "setFilters", SET_FILTERS, &args);
+        let expected = "Ljava/lang/IllegalArgumentException;";
+        assert!(matches!(err, Err(VmExit::Exception(t)) if t.class == expected));
+        assert_eq!(read(&mut vm, view), got);
+    }
+    assert_eq!(read(&mut vm, other), empty);
+    let args = std::slice::from_ref(&empty);
+    vm.invoke_instance(view, "setFilters", SET_FILTERS, args)
+        .unwrap();
+    assert_eq!(read(&mut vm, view), empty);
+}
+
+#[test]
+fn textview_set_text_chains_dex_filters_with_utf16_ranges_and_null_passthrough() {
+    const PROBE: &str = "LInputFilterProbe;";
+    const SEQ: &str = "Ljava/lang/CharSequence;";
+    const SPANNED: &str = "Landroid/text/Spanned;";
+    const SET_TEXT: &str = "(Ljava/lang/CharSequence;)V";
+    let mut b = DexBuilder::new();
+    let probe = b.class(PROBE, "Ljava/lang/Object;");
+    let mut code = Vec::new();
+    for (reg, name, ty) in [
+        (1, "source", SEQ),
+        (2, "start", "I"),
+        (3, "end", "I"),
+        (4, "dest", SPANNED),
+        (5, "dstart", "I"),
+        (6, "dend", "I"),
+    ] {
+        b.instance_field(probe, name, ty);
+        let field = b.field_idx(PROBE, ty, name);
+        let store = if ty == "I" { 0x59 } else { 0x5b };
+        code.extend(op22c(store, reg, 0, field));
+    }
+    b.instance_field(probe, "replacement", SEQ);
+    let replacement = b.field_idx(PROBE, SEQ, "replacement");
+    code.extend(op22c(0x54, 1, 0, replacement));
+    code.extend(op11x(0x11, 1));
+    let params = vec![SEQ, "I", "I", SPANNED, "I", "I"];
+    b.r#virtual(
+        probe,
+        "filter",
+        SEQ,
+        params.clone(),
+        ACC_PUBLIC,
+        Some(b.code(7, 7, 0, code)),
+    );
+    let fail = b.class("LFailingFilter;", "Ljava/lang/Object;");
+    let throwing = [op11n(0x12, 1, 0), op11x(0x27, 1)].concat();
+    b.r#virtual(
+        fail,
+        "filter",
+        SEQ,
+        params,
+        ACC_PUBLIC,
+        Some(b.code(7, 7, 0, throwing)),
+    );
+    let mut vm = engine_of(&b);
+    let class = "Landroid/widget/EditText;";
+    let view = vm.heap.alloc_instance(class.into(), vec![]).unwrap();
+    vm.attach_host_state(class, view).unwrap();
+    let first = vm.heap.alloc_instance(PROBE.into(), vec![]).unwrap();
+    let second = vm.heap.alloc_instance(PROBE.into(), vec![]).unwrap();
+    let source = vm.heap.alloc_string("input".into()).unwrap();
+    let next = vm.heap.alloc_string("A\u{1f642}".into()).unwrap();
+    let output = Value::Obj(next);
+    vm.heap.put_field(first, "replacement", output).unwrap();
+    let array = vm
+        .heap
+        .alloc_array_zeroed(rd_vm::heap::ElemKind::Obj, 2, FILTER_ARRAY)
+        .unwrap();
+    vm.heap.array_elems_mut(array).unwrap()[0] = Value::Obj(first);
+    vm.heap.array_elems_mut(array).unwrap()[1] = Value::Obj(second);
+    let args = [Value::Obj(array)];
+    vm.invoke_instance(view, "setFilters", SET_FILTERS, &args)
+        .unwrap();
+    let text = [Value::Obj(source)];
+    vm.invoke_instance(view, "setText", SET_TEXT, &text)
+        .unwrap();
+    for (filter, input, end) in [(first, source, 5), (second, next, 3)] {
+        let field = |name| vm.heap.get_field(filter, name).unwrap();
+        assert_eq!(field("source"), Value::Obj(input));
+        assert_eq!(field("end"), Value::Int(end));
+        for name in ["start", "dstart", "dend"] {
+            assert_eq!(field(name), Value::Int(0));
+        }
+        let dest = field("dest").as_ref().unwrap().unwrap();
+        assert!(vm.cp.is_subtype(vm.heap.class_of(dest).unwrap(), SPANNED));
+        let len = vm.invoke_instance(dest, "length", "()I", &[]).unwrap();
+        assert_eq!(len, Value::Int(0));
+    }
+    let fail = vm
+        .heap
+        .alloc_instance("LFailingFilter;".into(), vec![])
+        .unwrap();
+    for bad in [Value::Obj(fail), Value::Null] {
+        vm.heap.array_elems_mut(array).unwrap()[1] = bad;
+        let args = [Value::Null];
+        let err = vm.invoke_instance(view, "setText", SET_TEXT, &args);
+        let expected = "Ljava/lang/NullPointerException;";
+        assert!(matches!(err, Err(VmExit::Exception(t)) if t.class == expected));
+        let value = vm
+            .invoke_instance(view, "getText", "()Ljava/lang/CharSequence;", &[])
+            .unwrap();
+        let id = value.as_ref().unwrap().unwrap();
+        assert_eq!(vm.heap.as_str(id).unwrap(), "A\u{1f642}");
+    }
+}
+
 #[test]
 fn inherited_textview_key_listener_round_trips_for_dex_subclass() {
     let mut b = DexBuilder::new();

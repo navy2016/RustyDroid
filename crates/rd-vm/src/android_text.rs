@@ -1,4 +1,4 @@
-//! `android.text.TextUtils` static helpers with AOSP semantics.
+//! `android.text.TextUtils` and TextView input filters.
 //!
 //! A `CharSequence` argument is read through `object_to_string`. That covers
 //! `String`, `StringBuilder` and app classes with `toString`. Compose and
@@ -6,7 +6,8 @@
 
 use crate::engine::Engine;
 use crate::err::{Throwable, VmExit};
-use crate::framework::HostObj;
+use crate::framework::{HostObj, TEXTVIEW};
+use crate::heap::{ElemKind, ObjRef};
 use crate::value::Value;
 
 const TEXT_UTILS: &str = "Landroid/text/TextUtils;";
@@ -24,6 +25,84 @@ fn utf16(s: &str) -> Vec<u16> {
 
 fn s(vm: &mut Engine, v: String) -> Result<Value, VmExit> {
     Ok(Value::Obj(crate::intrinsics::alloc_string(vm, v)?))
+}
+
+const FILTERS: &str = "[Landroid/text/InputFilter;";
+const FILTER: &str = "(Ljava/lang/CharSequence;IILandroid/text/Spanned;II)Ljava/lang/CharSequence;";
+
+pub(crate) fn get_filters(vm: &mut Engine, view: ObjRef) -> Result<Value, VmExit> {
+    if let Some(filters) = vm.view_props.get(&(view, "rd_input_filters".into())) {
+        return Ok(filters.clone());
+    }
+    let key = (TEXTVIEW.to_string(), "NO_FILTERS".to_string());
+    if let Some(empty) = vm.statics.get(&key) {
+        return Ok(empty.clone());
+    }
+    let empty = crate::arrays::new_array(vm, FILTERS, ElemKind::Obj, vec![])?;
+    vm.statics.insert(key, empty.clone());
+    Ok(empty)
+}
+
+pub(crate) fn set_filters(vm: &mut Engine, view: ObjRef, filters: &Value) -> Result<(), VmExit> {
+    let Some(array) = filters.as_ref()? else {
+        let class = "Ljava/lang/IllegalArgumentException;";
+        return Err(vm.vm_exception(class, "filters must not be null")?.into());
+    };
+    if !vm.cp.is_subtype(vm.heap.class_of(array)?, FILTERS) {
+        return Err(crate::err::vm_error("INVALID_ARG", "expected InputFilter[]").into());
+    }
+    vm.view_props
+        .insert((view, "rd_input_filters".into()), Value::Obj(array));
+    Ok(())
+}
+
+/// A full replacement passes an empty Spanned destination, not the old view text.
+pub(crate) fn filter_set_text(
+    vm: &mut Engine,
+    view: ObjRef,
+    source: Option<ObjRef>,
+    fallback: String,
+) -> Result<String, VmExit> {
+    let key = (view, "rd_input_filters".into());
+    let (array, count) = match vm.view_props.get(&key) {
+        Some(&Value::Obj(r)) => (r, vm.heap.as_array_elems(r)?.0.len()),
+        _ => (0, 0),
+    };
+    if count == 0 {
+        return match source {
+            Some(r) => crate::intrinsics::object_to_string(vm, r),
+            None => Ok(fallback),
+        };
+    }
+    // A callback may replace the view's array or mutate subsequent entries.
+    vm.heap.gc_pin_return(array);
+    let mut current = match source {
+        Some(r) => r,
+        None => crate::intrinsics::alloc_string(vm, fallback)?,
+    };
+    let dest = vm
+        .heap
+        .alloc_instance(crate::android_spannable::SS.into(), vec![])?;
+    for i in 0..count {
+        let Some(filter) = vm.heap.as_array_elems(array)?.0[i].as_ref()? else {
+            let class = "Ljava/lang/NullPointerException;";
+            return Err(vm.vm_exception(class, "null input filter")?.into());
+        };
+        let end = vm.invoke_instance(current, "length", "()I", &[])?;
+        let args = [
+            Value::Obj(current),
+            Value::Int(0),
+            end,
+            Value::Obj(dest),
+            Value::Int(0),
+            Value::Int(0),
+        ];
+        let out = vm.invoke_instance(filter, "filter", FILTER, &args)?;
+        if let Some(replacement) = out.as_ref()? {
+            current = replacement;
+        }
+    }
+    crate::intrinsics::object_to_string(vm, current)
 }
 
 pub(crate) fn static_intrinsic(

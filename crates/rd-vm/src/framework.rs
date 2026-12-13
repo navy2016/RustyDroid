@@ -4716,8 +4716,16 @@ fn call_host_instance_rooted(
         // ── TextView/Button ─────────────────────────────────────────────────
         ("Landroid/text/Editable$Factory;", "<init>") if sig == "()V" => Ok(Some(Value::Null)),
         (TEXTVIEW, "<init>") | (BUTTON, "<init>") if is_view(vm) => Ok(Some(Value::Null)),
+        (TEXTVIEW, "getFilters") if is_view(vm) && sig == "()[Landroid/text/InputFilter;" => {
+            crate::android_text::get_filters(vm, recv).map(Some)
+        }
+        (TEXTVIEW, "setFilters") if is_view(vm) && sig == "([Landroid/text/InputFilter;)V" => {
+            let filters = args.first().unwrap_or(&Value::Null);
+            crate::android_text::set_filters(vm, recv, filters)?;
+            Ok(Some(Value::Null))
+        }
         (TEXTVIEW, "setText") | (BUTTON, "setText") if is_view(vm) => {
-            let text = match sig {
+            let (source, fallback) = match sig {
                 "(I)V" | "(ILandroid/widget/TextView$BufferType;)V" => {
                     // M3.2: setText(int resId) resolves only the resource-ID
                     // overload; ID zero remains a genuine missing-resource error.
@@ -4728,18 +4736,15 @@ fn call_host_instance_rooted(
                         )
                         .into());
                     };
-                    vm.resolve_string(*resid as u32)?
+                    (None, vm.resolve_string(*resid as u32)?)
                 }
                 "(Ljava/lang/CharSequence;)V"
                 | "(Ljava/lang/CharSequence;Landroid/widget/TextView$BufferType;)V" => {
                     match args.first() {
-                        Some(Value::Obj(value)) => match vm.heap.as_str(*value) {
-                            Ok(text) => text.to_string(),
-                            Err(_) => intrinsics::object_to_string(vm, *value)?,
-                        },
+                        Some(Value::Obj(value)) => (Some(*value), String::new()),
                         // DEX commonly represents null object arguments as
                         // Int(0); this is not the setText(int) resource overload.
-                        Some(Value::Null | Value::Int(0)) | None => String::new(),
+                        Some(Value::Null | Value::Int(0)) | None => (None, String::new()),
                         _ => {
                             return Err(crate::err::vm_error(
                                 "INVALID_FORMAT",
@@ -4751,6 +4756,7 @@ fn call_host_instance_rooted(
                 }
                 _ => return Ok(None),
             };
+            let text = crate::android_text::filter_set_text(vm, recv, source, fallback)?;
             vm.set_view_text(recv, text)?;
             vm.view_props
                 .insert((recv, "rd_layout_requested".to_string()), Value::Int(1));
