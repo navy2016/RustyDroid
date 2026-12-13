@@ -16,7 +16,8 @@
 //! - `index` é POR-IRMÃOS (reinicia 0 em cada pai), como no uiautomator real;
 //! - `focusable` é propriedade própria (não fudge de `clickable`).
 //!
-//! Atributos NCK (scrollable/checkable/checked/password/selected/long-clickable/
+//! `checkable` e `checked` refletem o estado de CompoundButton.
+//! Atributos NCK (scrollable/password/selected/long-clickable/
 //! focused/content-desc) são `false`/`""` constantes hoje: o modelo headless
 //! ainda não rastreia esses estados — compat-gap DOCUMENTADO no README (issue
 //! #54.3); `focusable` já é campo honesto do UiNode.
@@ -144,10 +145,11 @@ fn emit_node(
         push_xml_escaped(out, &n.class)?;
         push_bounded(out, "\" package=\"")?;
         push_bounded(out, pkg_esc)?;
-        push_bounded(
-            out,
-            "\" content-desc=\"\" checkable=\"false\" checked=\"false\" clickable=\"",
-        )?;
+        push_bounded(out, "\" content-desc=\"\" checkable=\"")?;
+        push_bounded(out, if n.checkable { "true" } else { "false" })?;
+        push_bounded(out, "\" checked=\"")?;
+        push_bounded(out, if n.checked { "true" } else { "false" })?;
+        push_bounded(out, "\" clickable=\"")?;
         push_bounded(out, clickable)?;
         push_bounded(out, "\" enabled=\"")?;
         push_bounded(out, enabled)?;
@@ -245,10 +247,22 @@ mod tests {
             enabled: true,
             clickable: false,
             focusable: false,
+            checkable: false,
+            checked: false,
             truncated: false,
             preview: None,
             children: Vec::new(),
         }
+    }
+
+    #[test]
+    fn checkable_and_checked_come_from_view_state() {
+        let bounds = (0, 0, 240, 48);
+        let mut view = node("android.widget.CheckBox", None, "Install", bounds);
+        view.checkable = true;
+        view.checked = true;
+        let xml = uiautomator_xml(&view, "p").unwrap();
+        assert!(xml.contains("checkable=\"true\" checked=\"true\""), "{xml}");
     }
 
     #[test]

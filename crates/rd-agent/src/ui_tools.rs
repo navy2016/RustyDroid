@@ -12,6 +12,8 @@ struct ViewQuery {
     contains: bool,
     enabled: Option<bool>,
     clickable: Option<bool>,
+    checkable: Option<bool>,
+    checked: Option<bool>,
     visible: Option<bool>,
     limit: Option<usize>,
     expected_token: Option<String>,
@@ -29,7 +31,8 @@ impl ViewQuery {
         for (key, value) in args {
             let valid = match key.as_str() {
                 "resource_id" | "text" | "class" | "expected_token" | "state" => value.is_string(),
-                "contains" | "enabled" | "clickable" | "visible" | "observe" => value.is_boolean(),
+                "contains" | "enabled" | "clickable" | "checkable" | "checked" | "visible"
+                | "observe" => value.is_boolean(),
                 "limit" | "timeout_ms" | "step_ms" => value.as_u64().is_some(),
                 _ => false,
             };
@@ -76,6 +79,8 @@ impl ViewQuery {
                 "contains",
                 "enabled",
                 "clickable",
+                "checkable",
+                "checked",
                 "visible",
                 "limit",
             ],
@@ -86,6 +91,8 @@ impl ViewQuery {
                 "contains",
                 "enabled",
                 "clickable",
+                "checkable",
+                "checked",
                 "visible",
                 "expected_token",
                 "observe",
@@ -97,6 +104,8 @@ impl ViewQuery {
                 "contains",
                 "enabled",
                 "clickable",
+                "checkable",
+                "checked",
                 "visible",
                 "timeout_ms",
                 "step_ms",
@@ -132,6 +141,8 @@ impl ViewQuery {
                 .is_none_or(|s| class_matches(&n.class, s))
             && self.enabled.is_none_or(|v| v == enabled)
             && self.clickable.is_none_or(|v| v == n.clickable)
+            && self.checkable.is_none_or(|v| v == n.checkable)
+            && self.checked.is_none_or(|v| n.checkable && v == n.checked)
             && self.visible.unwrap_or(true) == visible
     }
 }
@@ -151,7 +162,8 @@ fn node_json(n: &UiNode) -> serde_json::Value {
 
     serde_json::json!({"class":n.class,"resource_id":n.resource_id,"text":&n.text[..end],"text_bytes":n.text.len(),"text_truncated":end<n.text.len(),
         "bounds_xywh":[n.bounds.0,n.bounds.1,n.bounds.2,n.bounds.3],
-        "enabled":n.enabled,"clickable":n.clickable,"visible":n.visibility == rd_vm::framework::Vis::Visible})
+        "enabled":n.enabled,"clickable":n.clickable,"checkable":n.checkable,"checked":n.checked,
+        "visible":n.visibility == rd_vm::framework::Vis::Visible})
 }
 
 #[cfg(test)]
@@ -206,6 +218,8 @@ fn query_roots(
         visible.hash(&mut hasher);
         enabled.hash(&mut hasher);
         n.clickable.hash(&mut hasher);
+        n.checkable.hash(&mut hasher);
+        n.checked.hash(&mut hasher);
         n.truncated.hash(&mut hasher);
         n.children.len().hash(&mut hasher);
         result.truncated |= n.truncated;
@@ -222,6 +236,8 @@ fn query_roots(
                     enabled: n.enabled,
                     clickable: n.clickable,
                     focusable: n.focusable,
+                    checkable: n.checkable,
+                    checked: n.checked,
                     truncated: n.truncated,
                     preview: n.preview.clone(),
                     children: Vec::new(),
@@ -251,7 +267,10 @@ fn ui_tool_defs() -> Vec<ToolDef> {
     let common = serde_json::json!({
         "resource_id":{"type":"string","minLength":1},"text":{"type":"string","minLength":1},
         "class":{"type":"string","minLength":1},"contains":{"type":"boolean","default":false},
-        "enabled":{"type":"boolean"},"clickable":{"type":"boolean"},"visible":{"type":"boolean","default":true}
+        "enabled":{"type":"boolean"},"clickable":{"type":"boolean"},
+        "checkable":{"type":"boolean"},
+        "checked":{"type":"boolean","description":"Match only checkable views in this state."},
+        "visible":{"type":"boolean","default":true}
     });
     [
         ("find_views", "Find structured host views by AND-combined selectors. Text is exact by default; contains=true opts into substring. Reports bounded matches, total, truncation, xywh bounds and an opaque session/revision token. Snapshots visit at most 10000 nodes; returned text is a UTF-8 prefix of at most 4096 bytes with explicit text_bytes/text_truncated. Tokens expire after potentially mutating tools, including waits and failed attempts. Not a Canvas/Compose query: use observe for those.", serde_json::json!({"limit":{"type":"integer","minimum":1,"maximum":200}})),
@@ -355,6 +374,8 @@ impl AgentSession {
         if actual.as_ref().is_none_or(|hit| {
             hit.enabled != n.enabled
                 || hit.clickable != n.clickable
+                || hit.checkable != n.checkable
+                || hit.checked != n.checked
                 || hit.visibility != n.visibility
                 || hit.resource_id != n.resource_id
                 || hit.class != n.class

@@ -1041,6 +1041,7 @@ pub(crate) fn builtin_hierarchy(class: &str) -> Option<&'static [&'static str]> 
     ];
     const COMPOUND_BUTTON: &[&str] = &[
         "Landroid/widget/CompoundButton;",
+        "Landroid/widget/Button;",
         "Landroid/widget/TextView;",
         "Landroid/view/View;",
         "Ljava/lang/Object;",
@@ -1048,6 +1049,7 @@ pub(crate) fn builtin_hierarchy(class: &str) -> Option<&'static [&'static str]> 
     const RADIO_BUTTON: &[&str] = &[
         "Landroid/widget/RadioButton;",
         "Landroid/widget/CompoundButton;",
+        "Landroid/widget/Button;",
         "Landroid/widget/TextView;",
         "Landroid/view/View;",
         "Ljava/lang/Object;",
@@ -2009,6 +2011,7 @@ pub(crate) fn builtin_hierarchy(class: &str) -> Option<&'static [&'static str]> 
         "Landroid/widget/Chronometer;" => Some(CHRONOMETER),
         "Landroid/widget/ProgressBar;" => Some(PROGRESSBAR),
         "Landroid/widget/CompoundButton;" => Some(COMPOUND_BUTTON),
+        "Landroid/widget/CheckBox;" => Some(COMPOUND_BUTTON),
         "Landroid/widget/RadioButton;" => Some(RADIO_BUTTON),
         "Landroid/widget/Button;" => Some(BUTTON),
         "Landroid/widget/LinearLayout;" => Some(LINEARLAYOUT),
@@ -2084,7 +2087,9 @@ pub(crate) fn builtin_hierarchy(class: &str) -> Option<&'static [&'static str]> 
             "Ljava/util/AbstractCollection;",
             "Ljava/lang/Object;",
         ]),
-        "Ljava/util/AbstractMap;" => Some(OBJECT),
+        "Ljava/util/AbstractMap;"
+        | "Ljava/util/AbstractMap$SimpleEntry;"
+        | "Ljava/util/AbstractMap$SimpleImmutableEntry;" => Some(OBJECT),
         "Ljava/util/HashMap;" => Some(&["Ljava/util/AbstractMap;", "Ljava/lang/Object;"]),
         "Ljava/util/LinkedHashMap;" => Some(&[
             "Ljava/util/HashMap;",
@@ -3133,6 +3138,14 @@ fn builtin_interfaces(class: &str) -> Option<&'static [&'static str]> {
             Some(&["Landroid/os/Parcelable;", "Ljava/lang/Cloneable;"])
         }
         "Landroid/util/SparseArray;" => Some(&["Ljava/lang/Cloneable;"]),
+        "Landroid/widget/CompoundButton;"
+        | "Landroid/widget/CheckBox;"
+        | "Landroid/widget/RadioButton;"
+        | "Landroidx/appcompat/widget/AppCompatRadioButton;"
+        | "Landroidx/appcompat/widget/AppCompatCheckBox;"
+        | "Lcom/google/android/material/checkbox/MaterialCheckBox;" => {
+            Some(&["Landroid/widget/Checkable;"])
+        }
         "Landroid/text/SpannableString;" => Some(&[
             "Landroid/text/Spannable;",
             "Landroid/text/Spanned;",
@@ -3306,6 +3319,9 @@ fn builtin_interfaces(class: &str) -> Option<&'static [&'static str]> {
         ]),
         "Ljava/util/AbstractList;" | "Ljava/util/AbstractSequentialList;" => Some(LIST_IFACES),
         "Ljava/util/AbstractMap;" => Some(MAP_IFACES),
+        "Ljava/util/AbstractMap$SimpleEntry;" | "Ljava/util/AbstractMap$SimpleImmutableEntry;" => {
+            Some(&["Ljava/util/Map$Entry;", "Ljava/io/Serializable;"])
+        }
         "Ljava/util/EnumMap;" => Some(MAP_IFACES),
         "Ljava/util/HashMap;" => Some(&[
             "Ljava/util/Map;",

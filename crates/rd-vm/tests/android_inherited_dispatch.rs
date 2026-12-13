@@ -2226,6 +2226,307 @@ fn view_compute_system_window_insets_clears_local_rect_and_returns_consumed_inse
 }
 
 #[test]
+fn checkbox_dex_callbacks_run_in_order_and_recover_after_a_throw() {
+    const BOX: &str = "Landroid/widget/CheckBox;";
+    const BASE: &str = "Landroid/widget/CompoundButton;";
+    const PROBE: &str = "LCheckedProbe;";
+    const FAIL: &str = "LFailingProbe;";
+    const LISTEN: &str = "setOnCheckedChangeListener";
+    const SIG: &str = "(Landroid/widget/CompoundButton$OnCheckedChangeListener;)V";
+    let mut b = DexBuilder::new();
+    let probe = b.class(PROBE, "Ljava/lang/Object;");
+    for field in ["calls", "atClick", "flag"] {
+        b.instance_field(probe, field, "I");
+    }
+    let calls = b.field_idx(PROBE, "I", "calls");
+    let flag = b.field_idx(PROBE, "I", "flag");
+    let at_click = b.field_idx(PROBE, "I", "atClick");
+    let toggle = b.method_idx(BASE, 0, "toggle");
+    let mut code = op22c(0x52, 0, 1, calls);
+    code.extend(op22b(0xd8, 0, 0, 1));
+    code.extend(op22c(0x59, 0, 1, calls));
+    code.extend(op22c(0x59, 3, 1, flag));
+    // Undo the change from inside the callback. A second broadcast would recurse.
+    code.extend(op35c(0x6e, 1, toggle, [2, 0, 0, 0, 0]));
+    code.extend(op10x(0x0e));
+    b.r#virtual(
+        probe,
+        "onCheckedChanged",
+        "V",
+        vec![BASE, "Z"],
+        ACC_PUBLIC,
+        Some(b.code(4, 3, 1, code)),
+    );
+    let mut code = op22c(0x52, 0, 1, calls);
+    code.extend(op22c(0x59, 0, 1, at_click));
+    code.extend(op10x(0x0e));
+    b.r#virtual(
+        probe,
+        "onClick",
+        "V",
+        vec!["Landroid/view/View;"],
+        ACC_PUBLIC,
+        Some(b.code(3, 2, 0, code)),
+    );
+    let fail = b.class(FAIL, "Ljava/lang/Object;");
+    let throwing = [op11n(0x12, 1, 0), op11x(0x27, 1)].concat();
+    b.r#virtual(
+        fail,
+        "onCheckedChanged",
+        "V",
+        vec![BASE, "Z"],
+        ACC_PUBLIC,
+        Some(b.code(3, 3, 0, throwing)),
+    );
+    let mut vm = engine_of(&b);
+    let view = vm.heap.alloc_instance(BOX.into(), vec![]).unwrap();
+    vm.attach_host_state(BOX, view).unwrap();
+    let probe = vm.heap.alloc_instance(PROBE.into(), vec![]).unwrap();
+    let fail = vm.heap.alloc_instance(FAIL.into(), vec![]).unwrap();
+    vm.heap.put_field(probe, "calls", Value::Int(0)).unwrap();
+    let listener = [Value::Obj(probe)];
+    let click = "(Landroid/view/View$OnClickListener;)V";
+    vm.invoke_instance(view, "setOnClickListener", click, &listener)
+        .unwrap();
+    vm.invoke_instance(view, LISTEN, SIG, &listener).unwrap();
+    let off = [Value::Int(0)];
+    let set = "setChecked";
+    vm.invoke_instance(view, set, "(Z)V", &off).unwrap();
+    let hit = vm.invoke_instance(view, "performClick", "()Z", &[]);
+    assert_eq!(hit.unwrap(), Value::Int(1));
+    for field in ["calls", "atClick", "flag"] {
+        assert_eq!(vm.heap.get_field(probe, field).unwrap(), Value::Int(1));
+    }
+    let state = vm.invoke_instance(view, "isChecked", "()Z", &[]).unwrap();
+    assert_eq!(state, Value::Int(0));
+    let failing = [Value::Obj(fail)];
+    vm.invoke_instance(view, LISTEN, SIG, &failing).unwrap();
+    let err = vm.invoke_instance(view, "toggle", "()V", &[]);
+    let npe = "Ljava/lang/NullPointerException;";
+    assert!(matches!(err, Err(VmExit::Exception(t)) if t.class == npe));
+    vm.invoke_instance(view, LISTEN, SIG, &listener).unwrap();
+    vm.invoke_instance(view, "toggle", "()V", &[]).unwrap();
+    assert_eq!(vm.heap.get_field(probe, "flag").unwrap(), Value::Int(0));
+    vm.invoke_instance(view, LISTEN, SIG, &off).unwrap();
+    vm.invoke_instance(view, "toggle", "()V", &[]).unwrap();
+    assert_eq!(vm.heap.get_field(probe, "calls").unwrap(), Value::Int(2));
+}
+
+#[test]
+fn dex_simple_entries_support_interface_access_copy_and_immutability() {
+    const OBJ: &str = "Ljava/lang/Object;";
+    const ENTRY: &str = "Ljava/util/Map$Entry;";
+    const MUTABLE: &str = "Ljava/util/AbstractMap$SimpleEntry;";
+    const FIXED: &str = "Ljava/util/AbstractMap$SimpleImmutableEntry;";
+    const CALLER: &str = "LEntries;";
+    const SET: &str = "(Ljava/lang/Object;)Ljava/lang/Object;";
+    let mut b = DexBuilder::new();
+    let caller = b.class(CALLER, OBJ);
+    let init = b.proto_idx("V", vec![OBJ.into(), OBJ.into()]);
+    let ctor = b.method_idx(FIXED, init, "<init>");
+    let mut code = op21c(0x22, 0, b.type_idx(FIXED));
+    code.extend(op35c(0x70, 3, ctor, [0, 1, 2, 0, 0]));
+    code.extend(op21c(0x1f, 0, b.type_idx(ENTRY)));
+    code.extend(op11x(0x11, 0));
+    b.direct(
+        caller,
+        "pair",
+        ENTRY,
+        vec![OBJ, OBJ],
+        ACC_PUBLIC | ACC_STATIC,
+        Some(b.code(3, 2, 3, code)),
+    );
+    let getter = b.proto_idx(OBJ, vec![]);
+    for name in ["getKey", "getValue"] {
+        let method = b.method_idx(ENTRY, getter, name);
+        let mut code = op35c(0x72, 1, method, [0; 5]);
+        code.extend(op11x(0x0c, 0));
+        code.extend(op11x(0x11, 0));
+        b.direct(
+            caller,
+            name,
+            OBJ,
+            vec![ENTRY],
+            ACC_PUBLIC | ACC_STATIC,
+            Some(b.code(1, 1, 1, code)),
+        );
+    }
+    let mut vm = engine_of(&b);
+    let key = vm.heap.alloc_string("K".into()).unwrap();
+    let val = vm.heap.alloc_string("V".into()).unwrap();
+    let args = [Value::Obj(key), Value::Obj(val)];
+    let sig = format!("({OBJ}{OBJ}){ENTRY}");
+    let pair = vm.invoke_static(CALLER, "pair", &sig, &args).unwrap();
+    let fixed = pair.as_ref().unwrap().unwrap();
+    let src = std::slice::from_ref(&pair);
+    let read = format!("({ENTRY}){OBJ}");
+    for (name, expected) in [("getKey", key), ("getValue", val)] {
+        let got = vm.invoke_static(CALLER, name, &read, src).unwrap();
+        assert_eq!(got, Value::Obj(expected));
+    }
+    let copy = vm.heap.alloc_instance(MUTABLE.into(), vec![]).unwrap();
+    let ctor = "(Ljava/util/Map$Entry;)V";
+    vm.invoke_instance(copy, "<init>", ctor, src).unwrap();
+    let equals = "(Ljava/lang/Object;)Z";
+    let same = vm.invoke_instance(copy, "equals", equals, src).unwrap();
+    assert_eq!(same, Value::Int(1));
+    for obj in [fixed, copy] {
+        let hash = vm.invoke_instance(obj, "hashCode", "()I", &[]).unwrap();
+        assert_eq!(hash, Value::Int(75 ^ 86));
+    }
+    let null = [Value::Int(0)];
+    let err = vm.invoke_instance(fixed, "setValue", SET, &null);
+    let unsupported = "Ljava/lang/UnsupportedOperationException;";
+    let Err(VmExit::Exception(t)) = err else {
+        panic!("immutable entry accepted a write");
+    };
+    assert_eq!(t.class, unsupported);
+    assert!(t.obj.is_some());
+    let old = vm.invoke_instance(copy, "setValue", SET, &null).unwrap();
+    assert_eq!(old, Value::Obj(val));
+    let same = vm.invoke_instance(copy, "equals", equals, src).unwrap();
+    assert_eq!(same, Value::Int(0));
+    for (obj, expected) in [(fixed, "K=V"), (copy, "K=null")] {
+        let sig = "()Ljava/lang/String;";
+        let s = vm.invoke_instance(obj, "toString", sig, &[]).unwrap();
+        let id = s.as_ref().unwrap().unwrap();
+        assert_eq!(vm.heap.as_str(id).unwrap(), expected);
+    }
+    let empty = vm.heap.alloc_instance(FIXED.into(), vec![]).unwrap();
+    let error = vm.invoke_instance(empty, "<init>", ctor, &null);
+    let npe = "Ljava/lang/NullPointerException;";
+    assert!(matches!(error, Err(VmExit::Exception(t)) if t.class == npe));
+}
+
+#[test]
+fn dex_package_context_is_limited_to_the_running_package() {
+    const CTX: &str = "Landroid/content/Context;";
+    const STRING: &str = "Ljava/lang/String;";
+    const APP: &str = "LMyApplication;";
+    let mut b = DexBuilder::new();
+    let app = b.class(APP, "Landroid/app/Application;");
+    let proto = b.proto_idx(CTX, vec![STRING.into(), "I".into()]);
+    let create = b.method_idx(CTX, proto, "createPackageContext");
+    let mut code = op35c(0x6e, 3, create, [0, 1, 2, 0, 0]);
+    code.extend(op11x(0x0c, 0));
+    code.extend(op11x(0x11, 0));
+    b.r#virtual(
+        app,
+        "open",
+        CTX,
+        vec![STRING, "I"],
+        ACC_PUBLIC,
+        Some(b.code(3, 3, 3, code)),
+    );
+    let mut vm = engine_of(&b);
+    vm.fw.package_name = "org.example.app".into();
+    let app = vm.heap.alloc_instance(APP.into(), vec![]).unwrap();
+    vm.attach_host_state(APP, app).unwrap();
+    let sig = format!("({STRING}I){CTX}");
+    let own = vm.heap.alloc_string(vm.fw.package_name.clone()).unwrap();
+    let args = [Value::Obj(own), Value::Int(3)];
+    let result = vm.invoke_instance(app, "open", &sig, &args).unwrap();
+    let ctx = result.as_ref().unwrap().unwrap();
+    assert_ne!(app, ctx);
+    assert!(vm.cp.is_subtype(vm.heap.class_of(ctx).unwrap(), CTX));
+    let get = "()Ljava/lang/String;";
+    let name = vm.invoke_instance(ctx, "getPackageName", get, &[]).unwrap();
+    let actual = vm.heap.as_str(name.as_ref().unwrap().unwrap()).unwrap();
+    assert_eq!(actual, "org.example.app");
+    let other = vm.heap.alloc_string("org.example.other".into()).unwrap();
+    let missing = "Landroid/content/pm/PackageManager$NameNotFoundException;";
+    let npe = "Ljava/lang/NullPointerException;";
+    for (pkg, expected) in [(Value::Obj(other), missing), (Value::Int(0), npe)] {
+        let args = [pkg, Value::Int(3)];
+        let result = vm.invoke_instance(app, "open", &sig, &args);
+        let Err(VmExit::Exception(t)) = result else {
+            panic!("expected {expected}");
+        };
+        assert_eq!(t.class, expected);
+    }
+}
+
+#[test]
+fn dex_activity_accepts_inherited_window_requests() {
+    const BASE: &str = "Landroid/app/Activity;";
+    const CAMERA: &str = "LCameraActivity;";
+    let mut b = DexBuilder::new();
+    let activity = b.class(CAMERA, BASE);
+    let proto = b.proto_idx("V", vec!["Z".into()]);
+    let mut code = Vec::new();
+    for name in [
+        "setShowWhenLocked",
+        "setTurnScreenOn",
+        "setInheritShowWhenLocked",
+    ] {
+        let method = b.method_idx(BASE, proto, name);
+        code.extend(op35c(0x6e, 2, method, [0, 1, 0, 0, 0]));
+    }
+    code.extend(op10x(0x0e));
+    b.r#virtual(
+        activity,
+        "configure",
+        "V",
+        vec!["Z"],
+        ACC_PUBLIC,
+        Some(b.code(2, 2, 2, code)),
+    );
+    let mut vm = engine_of(&b);
+    let view = vm.heap.alloc_instance(CAMERA.into(), vec![]).unwrap();
+    vm.attach_host_state(CAMERA, view).unwrap();
+    for flag in [1, 0] {
+        let args = [Value::Int(flag)];
+        let result = vm.invoke_instance(view, "configure", "(Z)V", &args);
+        assert_eq!(result.unwrap(), Value::Null);
+    }
+}
+
+#[test]
+fn dex_audio_manager_reads_output_properties_from_static_keys() {
+    const AUDIO: &str = "Landroid/media/AudioManager;";
+    const STR: &str = "Ljava/lang/String;";
+    const CALLER: &str = "LAudioProbe;";
+    let mut b = DexBuilder::new();
+    let caller = b.class(CALLER, "Ljava/lang/Object;");
+    let proto = b.proto_idx(STR, vec![STR.into()]);
+    let get = b.method_idx(AUDIO, proto, "getProperty");
+    let fields = [
+        ("rate", "PROPERTY_OUTPUT_SAMPLE_RATE", "48000"),
+        ("frames", "PROPERTY_OUTPUT_FRAMES_PER_BUFFER", "192"),
+    ];
+    for (name, field, _) in fields {
+        let key = b.field_idx(AUDIO, STR, field);
+        let mut code = op21c(0x62, 0, key);
+        code.extend(op35c(0x6e, 2, get, [1, 0, 0, 0, 0]));
+        code.extend(op11x(0x0c, 0));
+        code.extend(op11x(0x11, 0));
+        b.direct(
+            caller,
+            name,
+            STR,
+            vec![AUDIO],
+            ACC_PUBLIC | ACC_STATIC,
+            Some(b.code(2, 1, 2, code)),
+        );
+    }
+    let mut vm = engine_of(&b);
+    let audio = vm.heap.alloc_instance(AUDIO.into(), vec![]).unwrap();
+    let sig = format!("({AUDIO}){STR}");
+    let args = [Value::Obj(audio)];
+    for (name, _, expected) in fields {
+        let result = vm.invoke_static(CALLER, name, &sig, &args).unwrap();
+        let id = result.as_ref().unwrap().unwrap();
+        assert_eq!(vm.heap.as_str(id).unwrap(), expected);
+    }
+    let unknown = vm.heap.alloc_string("unknown".into()).unwrap();
+    let sig = format!("({STR}){STR}");
+    for key in [Value::Obj(unknown), Value::Null] {
+        let result = vm.invoke_instance(audio, "getProperty", &sig, &[key]);
+        assert_eq!(result.unwrap(), Value::Null);
+    }
+}
+
+#[test]
 fn objects_equals_uses_guest_equals_and_handles_null_references() {
     let mut b = DexBuilder::new();
     let equals_class = b.class("LGuestEqualsValue;", "Ljava/lang/Object;");

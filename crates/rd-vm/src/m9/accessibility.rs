@@ -19,6 +19,10 @@ pub struct AccessibleNode {
     pub bounds: (i32, i32, i32, i32),
     pub enabled: bool,
     pub clickable: bool,
+    #[serde(default)]
+    pub checkable: bool,
+    #[serde(default)]
+    pub checked: bool,
     pub editable: bool,
     pub focused: bool,
     pub accessibility_focused: bool,
@@ -56,6 +60,7 @@ impl Engine {
                 text,
                 vis: Vis::Visible,
                 enabled,
+                clickable,
                 click_listener,
                 click_method,
                 x,
@@ -72,6 +77,8 @@ impl Engine {
                     .unwrap_or("Landroid/view/View;")
                     .to_string();
                 let editable = self.cp.is_subtype(&class, "Landroid/widget/EditText;");
+                let checkable = self.is_compound_button(v);
+                let checked = checkable && self.compound_checked(v);
                 let visible_children = children
                     .iter()
                     .copied()
@@ -92,7 +99,9 @@ impl Engine {
                     description: self.fw.m9.descriptions.get(&v).cloned().unwrap_or_default(),
                     bounds: (*x, *y, *w, *h),
                     enabled: *enabled,
-                    clickable: click_listener.is_some() || click_method.is_some(),
+                    clickable: *clickable || click_listener.is_some() || click_method.is_some(),
+                    checkable,
+                    checked,
                     editable,
                     focused: self.fw.m9.focused == Some(v),
                     accessibility_focused: self.fw.m9.accessibility_focus == Some(v),
@@ -157,7 +166,11 @@ impl Engine {
         }
         match action {
             16 => {
-                let clicked = self.dispatch_click(id)?;
+                if n.checkable && !n.clickable {
+                    return Ok(false);
+                }
+                let handled = self.dispatch_click(id)?;
+                let clicked = handled || (n.checkable && self.compound_checked(id) != n.checked);
                 if clicked {
                     self.m9_accessibility_event(id, 1)?;
                 }
@@ -384,6 +397,8 @@ pub(super) fn instance_call(
             }
             "isEnabled" => Value::Int(n.enabled as i32),
             "isClickable" => Value::Int(n.clickable as i32),
+            "isCheckable" => Value::Int(n.checkable as i32),
+            "isChecked" => Value::Int(n.checked as i32),
             "isEditable" | "isFocusable" => Value::Int(n.editable as i32),
             "isFocused" => Value::Int(n.focused as i32),
             "isAccessibilityFocused" => Value::Int(n.accessibility_focused as i32),

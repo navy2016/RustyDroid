@@ -9,6 +9,8 @@ fn selector_node(text: &str) -> UiNode {
         enabled: true,
         clickable: false,
         focusable: false,
+        checkable: false,
+        checked: false,
         truncated: false,
         preview: None,
         children: Vec::new(),
@@ -52,6 +54,92 @@ fn view_query_visibility_inherits_but_enabled_is_per_view() {
     assert_ne!(m.nodes[0].visibility, rd_vm::framework::Vis::Visible);
 }
 #[test]
+fn view_query_selects_checkable_state() {
+    let mut node = selector_node("package");
+    node.class = "android.widget.CheckBox".into();
+    node.checkable = true;
+    node.checked = true;
+    let criteria = serde_json::json!({"class":"CheckBox","checkable":true,"checked":true});
+    let q = selector_query(criteria);
+    let matches = query_tree(&node, &q, 0, "session", None);
+    assert_eq!(matches.total, 1);
+    assert!(matches.nodes[0].checkable);
+    assert!(matches.nodes[0].checked);
+    assert_eq!(node_json(&matches.nodes[0])["checked"], true);
+    node.checked = false;
+    let misses = query_tree(&node, &q, 0, "session", None);
+    assert_eq!(misses.total, 0);
+    assert_ne!(matches.token, misses.token);
+    let unchecked = selector_query(serde_json::json!({"text":"package","checked":false}));
+    assert_eq!(query_tree(&node, &unchecked, 0, "s", None).total, 1);
+    let label = selector_node("package");
+    assert_eq!(query_tree(&label, &unchecked, 0, "s", None).total, 0);
+}
+
+#[test]
+fn checkbox_mcp_tap_updates_the_tree_wait_and_cached_png() {
+    let _guard = SESSION_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+    let (arsc, _, dex) = fixture_parts();
+    let layout = AxNode::new(
+        "CheckBox",
+        vec![
+            a(true, "text", AxVal::Str("Audio".into())),
+            a(true, "checked", AxVal::Bool(true)),
+            a(true, "layout_width", AxVal::Int(-1)),
+            a(true, "layout_height", AxVal::Int(96)),
+        ],
+        vec![],
+    );
+    let files = vec![
+        ("res/layout/activity_main.xml", build_axml(&layout)),
+        ("classes.dex", dex),
+    ];
+    let apk = fixture_apk_write(rd_testsupport::apkfix::build_apk_sdk(
+        "com.test.mcp",
+        "com.test.mcp.Main",
+        arsc,
+        files,
+        26,
+        30,
+    ));
+    let mut s = AgentSession::new();
+    install_ok(&mut s, &apk);
+    launch_ok(&mut s, serde_json::json!({}));
+    let mut images = Vec::new();
+    for checked in [true, false, true] {
+        let query = serde_json::json!({"class":"CheckBox","checkable":true,"checked":checked});
+        let (found, err) = call(&mut s, "find_views", query.clone());
+        assert!(!err, "{found}");
+        assert_eq!(found["total"], 1);
+        assert_eq!(found["matches"][0]["checked"], checked);
+        let (xml, err) = call(&mut s, "ui_tree", serde_json::json!({"format":"xml"}));
+        assert!(!err, "{xml}");
+        let state = format!("checkable=\"true\" checked=\"{checked}\"");
+        assert!(xml.as_str().unwrap().contains(&state));
+        let shot = s.call_tool("screenshot", &serde_json::json!({}));
+        assert!(!shot.is_error);
+        let [ToolContent::Image { data_b64, mime }] = shot.content.as_slice() else {
+            panic!("expected one screenshot without draw warnings");
+        };
+        assert_eq!(*mime, "image/png");
+        images.push(data_b64.clone());
+        if images.len() == 3 {
+            break;
+        }
+        let (tap, err) = call(&mut s, "tap_view", query);
+        assert!(!err, "{tap}");
+        assert_eq!(tap["listener_acionado"], false);
+        let wait = serde_json::json!({"class":"CheckBox","checked":!checked,"timeout_ms":0});
+        let (result, err) = call(&mut s, "wait_for_view", wait);
+        assert!(!err, "{result}");
+        assert_eq!(result["condition_met"], true);
+    }
+    assert!(images[0] != images[1]);
+    assert!(images[0] == images[2]);
+    std::fs::remove_file(apk).unwrap();
+}
+
+#[test]
 fn view_query_limits_results_without_fabricating_complete_counts() {
     let mut n = selector_node("parent");
     n.children = vec![selector_node("child"); 300];
@@ -93,6 +181,8 @@ fn new_view_tools_reject_unknown_null_wrong_type_and_unbounded_arguments() {
             serde_json::json!({"text":1}),
             serde_json::json!({"text":"x","unknown":true}),
             serde_json::json!({"text":"x","visible":null}),
+            serde_json::json!({"text":"x","checked":1}),
+            serde_json::json!({"checked":false}),
             serde_json::json!({"text":"x","contains":"yes"}),
         ] {
             let (v, err) = call(&mut s, tool, args);

@@ -621,6 +621,31 @@ fn checked_textview_shorthand_inflates_as_a_host_textview() {
 }
 
 #[test]
+fn checkbox_shorthand_inflates_with_checked_and_clickable_state() {
+    let layout = AxNode::new(
+        "CheckBox",
+        vec![a(true, "checked", AxVal::Bool(true))],
+        vec![],
+    );
+    let bytes = build_fixture(vec![("checkbox", layout)]);
+    let mut vm = engine_of(&DexBuilder::new());
+    vm.set_resources(rd_apk::Apk::from_bytes(bytes).unwrap());
+    let view = rd_vm::inflate::inflate_resource(&mut vm, LAYOUT_MAIN as u32).unwrap();
+    let class = vm.heap.class_of(view).unwrap();
+    assert_eq!(class, "Landroid/widget/CheckBox;");
+    assert!(vm.cp.is_subtype(class, "Landroid/widget/Button;"));
+    assert!(vm.cp.is_subtype(class, "Landroid/widget/Checkable;"));
+    for getter in ["isChecked", "isClickable"] {
+        let state = vm.invoke_instance(view, getter, "()Z", &[]).unwrap();
+        assert_eq!(state, Value::Int(1));
+    }
+    let hit = vm.invoke_instance(view, "performClick", "()Z", &[]);
+    assert_eq!(hit.unwrap(), Value::Int(0)); // No OnClickListener, but still a toggle.
+    let state = vm.invoke_instance(view, "isChecked", "()Z", &[]).unwrap();
+    assert_eq!(state, Value::Int(0));
+}
+
+#[test]
 fn scroll_progress_and_radio_shorthands_inflate_as_host_views() {
     let radio_group = AxNode::new(
         "RadioGroup",

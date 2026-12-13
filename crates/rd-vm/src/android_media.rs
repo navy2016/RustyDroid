@@ -24,6 +24,10 @@ use crate::err::{put_field_result, VmExit};
 use crate::heap::ObjRef;
 use crate::value::Value;
 
+const AUDIO_MANAGER: &str = "Landroid/media/AudioManager;";
+const GET_PROPERTY: &str = "(Ljava/lang/String;)Ljava/lang/String;";
+const SAMPLE_RATE: &str = "android.media.property.OUTPUT_SAMPLE_RATE";
+const FRAMES: &str = "android.media.property.OUTPUT_FRAMES_PER_BUFFER";
 pub(crate) const SOUND_POOL: &str = "Landroid/media/SoundPool;";
 pub(crate) const SOUND_POOL_BUILDER: &str = "Landroid/media/SoundPool$Builder;";
 pub(crate) const AUDIO_ATTRIBUTES: &str = "Landroid/media/AudioAttributes;";
@@ -73,8 +77,14 @@ pub(crate) fn host_static(
     owner: &str,
     field: &str,
 ) -> Result<Option<Value>, VmExit> {
-    let _ = vm;
     let v = match (owner, field) {
+        (AUDIO_MANAGER, "PROPERTY_OUTPUT_SAMPLE_RATE" | "PROPERTY_OUTPUT_FRAMES_PER_BUFFER") => {
+            let key = match field {
+                "PROPERTY_OUTPUT_SAMPLE_RATE" => SAMPLE_RATE,
+                _ => FRAMES,
+            };
+            return Ok(Some(Value::Obj(vm.heap.alloc_string(key.into())?)));
+        }
         (AUDIO_ATTRIBUTES, "USAGE_UNKNOWN") => 0,
         (AUDIO_ATTRIBUTES, "USAGE_MEDIA") => 1,
         (AUDIO_ATTRIBUTES, "USAGE_VOICE_COMMUNICATION") => 2,
@@ -99,12 +109,12 @@ pub(crate) fn host_static(
         (AUDIO_ATTRIBUTES, "FLAG_AUDIBILITY_ENFORCED") => 0x1,
         (AUDIO_ATTRIBUTES, "FLAG_HW_AV_SYNC") => 0x10,
         (AUDIO_ATTRIBUTES, "FLAG_LOW_LATENCY") => 0x100,
-        ("Landroid/media/AudioManager;", "STREAM_VOICE_CALL") => 0,
-        ("Landroid/media/AudioManager;", "STREAM_SYSTEM") => 1,
-        ("Landroid/media/AudioManager;", "STREAM_RING") => 2,
-        ("Landroid/media/AudioManager;", "STREAM_MUSIC") => 3,
-        ("Landroid/media/AudioManager;", "STREAM_ALARM") => 4,
-        ("Landroid/media/AudioManager;", "STREAM_NOTIFICATION") => 5,
+        (AUDIO_MANAGER, "STREAM_VOICE_CALL") => 0,
+        (AUDIO_MANAGER, "STREAM_SYSTEM") => 1,
+        (AUDIO_MANAGER, "STREAM_RING") => 2,
+        (AUDIO_MANAGER, "STREAM_MUSIC") => 3,
+        (AUDIO_MANAGER, "STREAM_ALARM") => 4,
+        (AUDIO_MANAGER, "STREAM_NOTIFICATION") => 5,
         _ => return Ok(None),
     };
     Ok(Some(Value::Int(v)))
@@ -136,6 +146,18 @@ pub(crate) fn instance(
     args: &[Value],
 ) -> Result<Option<Value>, VmExit> {
     match recv_class {
+        AUDIO_MANAGER if name == "getProperty" && sig == GET_PROPERTY => {
+            let Some(Value::Obj(key)) = args.first() else {
+                return Ok(Some(Value::Null));
+            };
+            // Same virtual output rate as AudioTrack, with a 4 ms mixer period.
+            let output = match vm.heap.as_str(*key)? {
+                SAMPLE_RATE => "48000",
+                FRAMES => "192",
+                _ => return Ok(Some(Value::Null)),
+            };
+            Ok(Some(Value::Obj(vm.heap.alloc_string(output.into())?)))
+        }
         SOUND_POOL => sound_pool(vm, name, sig, recv, args),
         SOUND_POOL_BUILDER => sound_pool_builder(vm, name, sig, recv, args),
         AUDIO_ATTRIBUTES => audio_attributes(vm, name, sig, recv),

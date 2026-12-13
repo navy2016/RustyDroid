@@ -29,6 +29,8 @@ const ATOMIC_REF_ARRAY: &str = "Ljava/util/concurrent/atomic/AtomicReferenceArra
 /// documentado); ordem = ordem de inserção (estado é Vec).
 const VIEW_SET: &str = "Ljava/util/HashSet;";
 const MAP_ENTRY: &str = "Ljava/util/Map$Entry;";
+const SIMPLE_ENTRY: &str = "Ljava/util/AbstractMap$SimpleEntry;";
+const IMMUTABLE_ENTRY: &str = "Ljava/util/AbstractMap$SimpleImmutableEntry;";
 const ITERATOR: &str = "Ljava/util/Iterator;";
 const EXECUTORS: &str = "Ljava/util/concurrent/Executors;";
 /// Fábrica de threads do `Executors.defaultThreadFactory()` (host).
@@ -3154,43 +3156,83 @@ fn iterator_intrinsic(
     crate::jiterator::navigate(vm, recv, name)
 }
 
-/// (name, sig) de Map.Entry host suportados (M8).
-fn entry_supported(name: &str, sig: &str) -> bool {
-    matches!(
-        (name, sig),
-        ("getKey", "()Ljava/lang/Object;")
-            | ("getValue", "()Ljava/lang/Object;")
-            | ("setValue", "(Ljava/lang/Object;)Ljava/lang/Object;")
-    )
+fn entry_ref(value: &Value) -> Value {
+    match value {
+        Value::Int(0) => Value::Null,
+        other => other.clone(),
+    }
 }
 
-/// Map.Entry host (M8): campos de heap do snapshot. setValue atualiza o par
-/// do snapshot (não propaga ao Map de origem — view independente, documentado).
+/// Entries from entrySet are independent snapshots, just like SimpleEntry copies.
 fn entry_intrinsic(
     vm: &mut Engine,
     recv: crate::heap::ObjRef,
     name: &str,
+    sig: &str,
     args: &[Value],
 ) -> Result<Option<Value>, VmExit> {
-    match name {
-        "getKey" => Ok(Some(
-            vm.heap.get_field(recv, "entry_key").unwrap_or(Value::Null),
-        )),
-        "getValue" => Ok(Some(
-            vm.heap
-                .get_field(recv, "entry_value")
-                .unwrap_or(Value::Null),
-        )),
-        "setValue" => {
-            let old = vm
-                .heap
-                .get_field(recv, "entry_value")
-                .unwrap_or(Value::Null);
-            crate::err::put_field_result(vm.heap.put_field(recv, "entry_value", args[0].clone()))?;
-            Ok(Some(old))
-        }
-        _ => Ok(None),
+    use crate::arrays::{obj_equals, obj_hash};
+    use crate::err::put_field_result;
+    const GET: &str = "()Ljava/lang/Object;";
+    if name == "<init>" && vm.heap.class_of(recv)? != MAP_ENTRY {
+        let (key, value) = match (sig, args) {
+            ("(Ljava/lang/Object;Ljava/lang/Object;)V", [k, v]) => (entry_ref(k), entry_ref(v)),
+            ("(Ljava/util/Map$Entry;)V", [entry]) => {
+                let Some(src) = entry.as_ref()? else {
+                    let npe = "Ljava/lang/NullPointerException;";
+                    return Err(vm.vm_exception(npe, "entry")?.into());
+                };
+                let k = vm.invoke_instance(src, "getKey", GET, &[])?;
+                let v = vm.invoke_instance(src, "getValue", GET, &[])?;
+                (entry_ref(&k), entry_ref(&v))
+            }
+            _ => return Ok(None),
+        };
+        put_field_result(vm.heap.put_field(recv, "entry_key", key))?;
+        put_field_result(vm.heap.put_field(recv, "entry_value", value))?;
+        return Ok(Some(Value::Null));
     }
+    let key = vm.heap.get_field(recv, "entry_key")?;
+    let value = vm.heap.get_field(recv, "entry_value")?;
+    let result = match (name, sig, args) {
+        ("getKey", GET, []) => key,
+        ("getValue", GET, []) => value,
+        ("setValue", "(Ljava/lang/Object;)Ljava/lang/Object;", [v]) => {
+            if vm.cp.is_subtype(vm.heap.class_of(recv)?, IMMUTABLE_ENTRY) {
+                let class = "Ljava/lang/UnsupportedOperationException;";
+                return Err(vm.vm_exception(class, "setValue")?.into());
+            }
+            put_field_result(vm.heap.put_field(recv, "entry_value", entry_ref(v)))?;
+            value
+        }
+        ("equals", "(Ljava/lang/Object;)Z", [other]) => {
+            let Some(obj) = other.as_ref()? else {
+                return Ok(Some(Value::Int(0)));
+            };
+            if !vm.cp.is_subtype(vm.heap.class_of(obj)?, MAP_ENTRY) {
+                return Ok(Some(Value::Int(0)));
+            }
+            let k = vm.invoke_instance(obj, "getKey", GET, &[])?;
+            if !obj_equals(vm, &key, &entry_ref(&k))? {
+                return Ok(Some(Value::Int(0)));
+            }
+            let v = vm.invoke_instance(obj, "getValue", GET, &[])?;
+            Value::Int(i32::from(obj_equals(vm, &value, &entry_ref(&v))?))
+        }
+        ("hashCode", "()I", []) => Value::Int(obj_hash(vm, &key)? ^ obj_hash(vm, &value)?),
+        ("toString", "()Ljava/lang/String;", []) => {
+            let render = |vm: &mut Engine, v: Value| match v {
+                Value::Obj(r) => object_to_string(vm, r),
+                Value::Null => Ok("null".to_string()),
+                other => Ok(format!("{other:?}")),
+            };
+            let k = render(vm, key)?;
+            let v = render(vm, value)?;
+            Value::Obj(alloc_string(vm, format!("{k}={v}"))?)
+        }
+        _ => return Ok(None),
+    };
+    Ok(Some(result))
 }
 
 /// (name, sig) de Thread host suportados (M8).
@@ -7824,9 +7866,8 @@ fn instance_intrinsic_core(
         (c, name, sig) if c == ITERATOR && iterator_supported(name, sig) => {
             iterator_intrinsic(vm, recv, name)
         }
-        // Map.Entry host (M8): par chave/valor do snapshot de entrySet
-        (c, name, sig) if c == MAP_ENTRY && entry_supported(name, sig) => {
-            entry_intrinsic(vm, recv, name, args)
+        (MAP_ENTRY | SIMPLE_ENTRY | IMMUTABLE_ENTRY, name, sig) => {
+            entry_intrinsic(vm, recv, name, sig, args)
         }
 
         (SB, "<init>", "()V") => {

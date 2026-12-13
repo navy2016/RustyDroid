@@ -783,6 +783,7 @@ fn view_desc_of(name: &str) -> Result<String, VmExit> {
         "ImageView" => "Landroid/widget/ImageView;",
         "EditText" => "Landroid/widget/EditText;",
         "Button" => framework::BUTTON,
+        "CheckBox" => "Landroid/widget/CheckBox;",
         "LinearLayout" => framework::LINEARLAYOUT,
         "androidx.recyclerview.widget.RecyclerView" => crate::m8::RECYCLER,
         "RecyclerView" => crate::m8::RECYCLER,
@@ -931,6 +932,13 @@ fn apply_attrs(
                 if let Some(framework::HostObj::View { vis, .. }) = vm.fw.objects.get_mut(&r) {
                     *vis = vis_state;
                 }
+            }
+            "checked" if vm.is_compound_button(r) => {
+                let checked = match &a.value {
+                    AttrValue::Reference(res) => ref_bool(vm, "checked", *res)?,
+                    value => value.as_bool().unwrap_or(false),
+                };
+                vm.set_compound_checked(r, checked)?;
             }
             "enabled" => {
                 // issue #61: referência @bool/@string RESOLVE no arsc (o deferral

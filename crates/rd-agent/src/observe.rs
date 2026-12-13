@@ -264,13 +264,22 @@ pub(crate) struct ScreenState {
     last_tool_ms: f64,
 }
 
-fn host_collect(n: &UiNode, texts: &mut Vec<ScreenItem>, targets: &mut Vec<HostTarget>) {
+fn host_collect(
+    n: &UiNode,
+    texts: &mut Vec<ScreenItem>,
+    targets: &mut Vec<HostTarget>,
+    frame: &mut impl std::hash::Hasher,
+) {
     if !matches!(n.visibility, rd_vm::framework::Vis::Visible) {
         return;
     }
     let (x, y, w, h) = n.bounds;
-    let b = [x, y, x + w, y + h];
+    let b = [x, y, x.saturating_add(w), y.saturating_add(h)];
     if w > 0 && h > 0 {
+        // A mark can change without any label, hit rectangle or guest draw command changing.
+        if n.checkable {
+            std::hash::Hash::hash(&(b, n.checked), frame);
+        }
         // AndroidComposeView & co. paint through the frame; host-painted
         // widgets (TextView, Button, EditText) only through the host renderer
         if !n.text.trim().is_empty() {
@@ -296,7 +305,7 @@ fn host_collect(n: &UiNode, texts: &mut Vec<ScreenItem>, targets: &mut Vec<HostT
         }
     }
     for c in &n.children {
-        host_collect(c, texts, targets);
+        host_collect(c, texts, targets, frame);
     }
 }
 
@@ -439,12 +448,13 @@ impl AgentSession {
                 Err(e) => draw_error = Some(format!("accessibility provider: {e}{}", eng.exit_trace(&e))),
             }
         }
+        let mut hs = std::collections::hash_map::DefaultHasher::new();
         let mut host_texts = Vec::new();
         let mut host_targets = Vec::new();
         let mut dialogs = 0;
         if let Some(tree) = eng.view_tree().filter(|_| !finished) {
             dialogs = tree.children.iter().filter(|c| c.class.contains("Dialog") || c.class.contains("DecorView")).count();
-            host_collect(&tree, &mut host_texts, &mut host_targets);
+            host_collect(&tree, &mut host_texts, &mut host_targets, &mut hs);
         }
         // host text already drawn in the frame (same text, overlapping) → once
         host_texts.retain(|h| {
@@ -458,7 +468,6 @@ impl AgentSession {
         });
         let fingerprint = {
             use std::hash::{Hash, Hasher};
-            let mut hs = std::collections::hash_map::DefaultHasher::new();
             model.fingerprint.hash(&mut hs);
             for t in &model.targets {t.label.hash(&mut hs);t.bounds.hash(&mut hs);}
             for t in &host_texts {

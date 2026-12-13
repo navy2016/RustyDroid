@@ -53,6 +53,8 @@ pub(crate) const VIEW_ON_TOUCH_LISTENER: &str = "view:on_touch_listener";
 pub const VIEWGROUP: &str = "Landroid/view/ViewGroup;";
 pub const TEXTVIEW: &str = "Landroid/widget/TextView;";
 pub const BUTTON: &str = "Landroid/widget/Button;";
+const COMPOUND_BUTTON: &str = "Landroid/widget/CompoundButton;";
+const CHECKED_LISTENER_SIG: &str = "(Landroid/widget/CompoundButton$OnCheckedChangeListener;)V";
 pub const LINEARLAYOUT: &str = "Landroid/widget/LinearLayout;";
 pub const FRAMELAYOUT: &str = "Landroid/widget/FrameLayout;";
 pub const HANDLER: &str = "Landroid/os/Handler;";
@@ -1316,9 +1318,9 @@ impl Engine {
             );
         } else if self.cp.is_subtype(class, VIEW) {
             let mut v = new_view();
-            // TextView/Button têm altura de touch target por default
-            if self.cp.is_subtype(class, TEXTVIEW) {
-                if let HostObj::View { h, .. } = &mut v {
+            if let HostObj::View { clickable, h, .. } = &mut v {
+                *clickable = self.cp.is_subtype(class, COMPOUND_BUTTON);
+                if self.cp.is_subtype(class, TEXTVIEW) {
                     *h = ROW_H;
                 }
             }
@@ -2078,6 +2080,9 @@ impl Engine {
                         }
                         return Ok(consumed);
                     }
+                    if let Some(hit) = self.host_compound_click(t)? {
+                        return Ok(hit);
+                    }
                     if self.click_listener_of(t).is_some() || self.click_method_of(t).is_some() {
                         return self.dispatch_click(t);
                     }
@@ -2139,6 +2144,9 @@ impl Engine {
                 return self.dispatch_click(target);
             }
             return Ok(consumed);
+        }
+        if let Some(hit) = self.host_compound_click(target)? {
+            return Ok(hit);
         }
         if self.click_listener_of(target).is_some() || self.click_method_of(target).is_some() {
             return self.dispatch_click(target);
@@ -2211,8 +2219,11 @@ impl Engine {
     /// M3.2: dispatch do clique em `target` — listener do app
     /// (setOnClickListener → onClick(View)) OU android:onClick="método"
     /// (resolve no contexto da ACTIVITY corrente, semântica Android XML).
-    /// `false` = view sem nenhum dos dois (nunca silencioso com RD_FW_DEBUG).
+    /// CompoundButton changes state before the application's click handler runs.
     pub(crate) fn dispatch_click(&mut self, target: ObjRef) -> Result<bool, VmExit> {
+        if self.is_compound_button(target) {
+            self.invoke_instance(target, "toggle", "()V", &[])?;
+        }
         if let Some(listener) = self.click_listener_of(target) {
             let lclass = self.heap.class_of(listener)?.to_string();
             // View.OnClickListener.onClick(View) — o DEX do app implementa
@@ -2258,6 +2269,63 @@ impl Engine {
             eprintln!("[fw] touch: alvo #{target} ({cls}) sem listener nem android:onClick");
         }
         Ok(false)
+    }
+
+    // For a platform widget, consuming DOWN is not evidence of an onClick callback.
+    // Leave DEX subclasses on their normal MotionEvent/performClick path.
+    fn host_compound_click(&mut self, view: ObjRef) -> Result<Option<bool>, VmExit> {
+        if !self.is_compound_button(view) {
+            return Ok(None);
+        }
+        let class = self.heap.class_of(view)?;
+        if self.cp.find_class(class).is_some() {
+            return Ok(None);
+        }
+        if let Some(HostObj::View { clickable, .. }) = self.fw.get(view) {
+            if !clickable {
+                return Ok(Some(false));
+            }
+        }
+        self.dispatch_click(view).map(Some)
+    }
+
+    pub(crate) fn is_compound_button(&self, view: ObjRef) -> bool {
+        let class = self.heap.class_of(view).unwrap_or(VIEW);
+        self.cp.is_subtype(class, COMPOUND_BUTTON)
+    }
+
+    pub(crate) fn compound_checked(&self, view: ObjRef) -> bool {
+        property_int(self, view, "rd_checked", 0) != 0
+    }
+
+    pub(crate) fn set_compound_checked(
+        &mut self,
+        view: ObjRef,
+        checked: bool,
+    ) -> Result<(), VmExit> {
+        if self.compound_checked(view) == checked {
+            return Ok(());
+        }
+        let key = (view, "rd_checked".to_string());
+        self.view_props.insert(key, Value::Int(i32::from(checked)));
+        // Reentrant writes update the state but must not broadcast recursively.
+        if property_int(self, view, "rd_checked_broadcast", 0) != 0 {
+            return Ok(());
+        }
+        let key = (view, "rd_checked_listener".into());
+        if let Some(Value::Obj(listener)) = self.view_props.get(&key).cloned() {
+            let active = (view, "rd_checked_broadcast".to_string());
+            self.view_props.insert(active.clone(), Value::Int(1));
+            let result = self.invoke_instance(
+                listener,
+                "onCheckedChanged",
+                "(Landroid/widget/CompoundButton;Z)V",
+                &[Value::Obj(view), Value::Int(i32::from(checked))],
+            );
+            self.view_props.remove(&active);
+            result?;
+        }
+        Ok(())
     }
 
     /// M5 — swipe determinístico do agente: amostra o caminho em passos
@@ -3965,6 +4033,25 @@ fn call_host_instance_rooted(
         (ACTIVITY, "getApplication") if sig == "()Landroid/app/Application;" && is_activity(vm) => {
             Ok(Some(Value::Obj(vm.application_obj()?)))
         }
+        (CONTEXT, "createPackageContext")
+            if sig == "(Ljava/lang/String;I)Landroid/content/Context;"
+                && vm.cp.is_subtype(&recv_class, CONTEXT) =>
+        {
+            let Some(Value::Obj(pkg)) = args.first() else {
+                let npe = "Ljava/lang/NullPointerException;";
+                return Err(vm.vm_exception(npe, "packageName")?.into());
+            };
+            let package = vm.heap.as_str(*pkg)?;
+            // Flags apply within this one installed package, never to host resources.
+            if package.is_empty() || package != vm.fw.package_name {
+                let class = "Landroid/content/pm/PackageManager$NameNotFoundException;";
+                let missing = package.to_string();
+                return Err(vm.vm_exception(class, &missing)?.into());
+            }
+            let class = intrinsics::CONTEXT_IMPL;
+            let context = vm.heap.alloc_instance(class.into(), vec![])?;
+            Ok(Some(Value::Obj(context)))
+        }
         // ── M8 (39º gap real): Context.getApplicationContext — para
         // activities é a mesma Application canônica de getApplication.
         (ACTIVITY, "getApplicationContext") | (CONTEXT, "getApplicationContext")
@@ -4187,6 +4274,19 @@ fn call_host_instance_rooted(
         (ACTIVITY, "isInMultiWindowMode" | "isInPictureInPictureMode") if sig == "()Z" => {
             Ok(Some(Value::Int(0)))
         }
+        (ACTIVITY, "setShowWhenLocked" | "setTurnScreenOn" | "setInheritShowWhenLocked")
+            if sig == "(Z)V" && vm.cp.is_subtype(&recv_class, ACTIVITY) =>
+        {
+            // Per-activity requests, independent of Window flags and the host display.
+            let [flag] = args else {
+                let err = crate::err::vm_error("INVALID_ARG", "expected one boolean");
+                return Err(err.into());
+            };
+            let key = (recv, format!("activity:{name}"));
+            let enabled = i32::from(flag.as_int()? != 0);
+            vm.view_props.insert(key, Value::Int(enabled));
+            Ok(Some(Value::Null))
+        }
         // `setRequestedOrientation` registra o valor (sem girar a tela); padrão -1
         // (SCREEN_ORIENTATION_UNSPECIFIED), como o AOSP.
         (ACTIVITY, "setRequestedOrientation") if sig == "(I)V" => {
@@ -4376,6 +4476,46 @@ fn call_host_instance_rooted(
             let color = args.first().cloned().unwrap_or(Value::Int(0));
             vm.view_props
                 .insert((recv, "view:backgroundColor".to_string()), color);
+            Ok(Some(Value::Null))
+        }
+        (COMPOUND_BUTTON, "isChecked") if sig == "()Z" && vm.is_compound_button(recv) => {
+            Ok(Some(Value::Int(i32::from(vm.compound_checked(recv)))))
+        }
+        (COMPOUND_BUTTON, "setChecked") if sig == "(Z)V" && vm.is_compound_button(recv) => {
+            let [flag] = args else {
+                let err = crate::err::vm_error("INVALID_ARG", "expected one boolean");
+                return Err(err.into());
+            };
+            vm.set_compound_checked(recv, flag.as_int()? != 0)?;
+            Ok(Some(Value::Null))
+        }
+        (COMPOUND_BUTTON, "toggle") if sig == "()V" && vm.is_compound_button(recv) => {
+            let was_checked = vm.compound_checked(recv);
+            if !was_checked || !vm.cp.is_subtype(&recv_class, "Landroid/widget/RadioButton;") {
+                let args = [Value::Int(i32::from(!was_checked))];
+                vm.invoke_instance(recv, "setChecked", "(Z)V", &args)?;
+            }
+            Ok(Some(Value::Null))
+        }
+        (COMPOUND_BUTTON, "setOnCheckedChangeListener")
+            if sig == CHECKED_LISTENER_SIG && vm.is_compound_button(recv) =>
+        {
+            match args.first() {
+                Some(Value::Obj(listener)) => {
+                    let key = (recv, "rd_checked_listener".into());
+                    vm.view_props.insert(key, Value::Obj(*listener));
+                }
+                Some(Value::Null | Value::Int(0)) | None => {
+                    vm.view_props.remove(&(recv, "rd_checked_listener".into()));
+                }
+                _ => {
+                    return Err(crate::err::vm_error(
+                        "INVALID_FORMAT",
+                        "checked listener must be an object",
+                    )
+                    .into())
+                }
+            }
             Ok(Some(Value::Null))
         }
         (VIEW, "setId") if is_view(vm) => {
@@ -6277,6 +6417,8 @@ pub struct UiNode {
     /// EditText é focável sem ser clicável). O modelo host ainda não rastreia
     /// foco — honesto = false (documentado no README do formato).
     pub focusable: bool,
+    pub checkable: bool,
+    pub checked: bool,
     /// issue #62: subárvore cortada pelo cap de profundidade — o dump emite
     /// marcador para o agente NÃO ler a árvore como completa.
     pub truncated: bool,
@@ -6465,6 +6607,8 @@ impl Engine {
             .iter()
             .map(|c| self.build_ui_node(*c, depth + 1))
             .collect();
+        let checkable = self.is_compound_button(v);
+        let checked = checkable && self.compound_checked(v);
         let focusable = cfg!(feature = "advanced-components") && class.ends_with("EditText");
         let preview = self.fw.vdev.preview.frame_of(v).cloned();
         UiNode {
@@ -6476,6 +6620,8 @@ impl Engine {
             enabled,
             clickable,
             focusable,
+            checkable,
+            checked,
             truncated,
             preview,
             children,
@@ -6548,6 +6694,24 @@ fn run_main_idle_handlers(vm: &mut Engine) -> Result<(), VmExit> {
 #[cfg(test)]
 mod point_hit_tests {
     use super::*;
+    #[test]
+    fn activity_window_requests_are_independent_and_scoped_to_the_receiver() {
+        let mut vm = Engine::new(vec![], crate::VmConfig::default());
+        let a = vm.new_object(ACTIVITY).unwrap();
+        let b = vm.new_object(ACTIVITY).unwrap();
+        let show = "setShowWhenLocked";
+        let turn = "setTurnScreenOn";
+        let requests = [(a, show, 1), (b, show, 1), (a, turn, 1), (a, show, 0)];
+        for (activity, name, flag) in requests {
+            let args = [Value::Int(flag)];
+            vm.invoke_instance(activity, name, "(Z)V", &args).unwrap();
+        }
+        assert_eq!(property_int(&vm, a, "activity:setShowWhenLocked", -1), 0);
+        assert_eq!(property_int(&vm, b, "activity:setShowWhenLocked", -1), 1);
+        assert_eq!(property_int(&vm, a, "activity:setTurnScreenOn", -1), 1);
+        assert_eq!(property_int(&vm, b, "activity:setTurnScreenOn", -1), -1);
+    }
+
     #[test]
     fn bounded_windows_include_dialogs_without_activity_content() {
         let mut vm = Engine::new(vec![], crate::VmConfig::default());

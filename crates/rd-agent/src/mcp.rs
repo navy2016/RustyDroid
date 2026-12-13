@@ -3282,6 +3282,8 @@ fn collect_matches(
             "text": n.text,
             "bounds": [n.bounds.0, n.bounds.1, n.bounds.2, n.bounds.3],
             "clickable": n.clickable,
+            "checkable": n.checkable,
+            "checked": n.checked,
             "enabled": n.enabled,
         }));
     }

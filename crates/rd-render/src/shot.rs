@@ -248,9 +248,22 @@ fn paint(n: &UiNode, fb: &mut Canvas, depth: usize) {
     if n.clickable {
         fb.rect_border(x, y, w, h, (0x60, 0x60, 0x60));
     }
+    let show_mark = n.checkable && w >= 32 && h >= 32;
+    if show_mark {
+        let bx = x.saturating_add(4);
+        let by = y.saturating_add((h - 24) / 2);
+        fb.rect_border(bx, by, 24, 24, (0x48, 0x48, 0x48));
+        if n.checked {
+            let ink = (0x26, 0x76, 0xD2);
+            let left = bx.saturating_add(6);
+            let top = by.saturating_add(6);
+            fb.fill_rect(left, top, 12, 12, ink);
+        }
+    }
     if !n.text.is_empty() {
         // issue #62: offsets/centralização saturados (bounds hostis)
-        fb.text_in_box(x.saturating_add(4), y, h, &n.text, (0x1B, 0x1B, 0x1B));
+        let tx = x.saturating_add(if show_mark { 36 } else { 4 });
+        fb.text_in_box(tx, y, h, &n.text, (0x1B, 0x1B, 0x1B));
     }
     for c in &n.children {
         paint(c, fb, depth + 1);
@@ -271,10 +284,23 @@ mod tests {
             enabled: true,
             clickable: false,
             focusable: false,
+            checkable: false,
+            checked: false,
             truncated: false,
             preview: None,
             children: Vec::new(),
         }
+    }
+
+    #[test]
+    fn checkbox_mark_changes_when_checked() {
+        let mut unchecked = node("android.widget.CheckBox", "Install", (0, 0, 240, 48));
+        unchecked.checkable = true;
+        let mut checked = unchecked.clone();
+        checked.checked = true;
+        let a = render_snapshot_sized(&unchecked, 260, 64);
+        let b = render_snapshot_sized(&checked, 260, 64);
+        assert_ne!(a.px, b.px);
     }
 
     #[test]
