@@ -39,6 +39,15 @@ impl Engine {
     }
 
     pub fn set_runtime_sdk(&mut self, runtime_sdk: u32) {
+        // Cached SDK constants otherwise outlive their public field metadata.
+        let device = crate::android_media::DEVICE;
+        if runtime_sdk < self.runtime_sdk && self.cp.find_class(device).is_none() {
+            self.statics.retain(|(owner, name), _| {
+                owner != device
+                    || !name.starts_with("TYPE_")
+                    || crate::android_media::device_types(runtime_sdk).any(|(key, _)| key == name)
+            });
+        }
         self.runtime_sdk = runtime_sdk;
     }
 

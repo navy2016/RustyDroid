@@ -294,57 +294,98 @@ fn layout_params_class(vm: &Engine, parent: ObjRef) -> Result<String, VmExit> {
     .to_string())
 }
 
-/// Android's LayoutInflater asks the supplied parent to generate params even
-/// when `attachToRoot` is false. Keep them on the View heap object so normal
-/// View.getLayoutParams() and GC reachability both see the same object.
-fn assign_layout_params(
+fn fallback_params(
     vm: &mut Engine,
     parent: ObjRef,
-    child: ObjRef,
-    elements: &[&XmlElement],
-    caps: AxisCaps,
-) -> Result<(), VmExit> {
+    metrics: LayoutMetrics,
+) -> Result<ObjRef, VmExit> {
     let params_class = layout_params_class(vm, parent)?;
-    let width = layout_param_size(vm, elements, "layout_width", caps.w, -2)?;
-    let height = layout_param_size(vm, elements, "layout_height", caps.h, -2)?;
     let params = vm
         .heap
         .alloc_instance(params_class.clone(), Vec::new())
         .map_err(crate::err::oom_throwable)?;
-    let has_dex_size_ctor = vm
-        .cp
-        .find_own_method(&params_class, "<init>", "(II)V")
-        .is_some();
-    let has_dex_default_ctor = vm
-        .cp
-        .find_own_method(&params_class, "<init>", "()V")
-        .is_some();
     if vm.cp.find_class(&params_class).is_none() && !params_class.starts_with("Landroid/") {
-        // S7: LayoutParams de lib conhecido só pela hierarquia builtin
-        // (ConstraintLayout, DrawerLayout…) sem DEX no APK — não há corpo
-        // de construtor para executar; semeia width/height herdados, tal
-        // como o ramo do construtor no-arg abaixo.
-        crate::err::put_field_result(vm.heap.put_field(params, "width", Value::Int(width)))?;
-        crate::err::put_field_result(vm.heap.put_field(params, "height", Value::Int(height)))?;
-    } else if vm.cp.find_class(&params_class).is_some()
-        && !has_dex_size_ctor
-        && has_dex_default_ctor
-    {
-        // AndroidX ViewPager.LayoutParams has only a no-arg DEX constructor;
-        // the host inflater still has to seed the inherited width/height fields.
+        metrics.apply(vm, params)?;
+        return Ok(params);
+    }
+    let size_ctor = vm.cp.find_own_method(&params_class, "<init>", "(II)V");
+    let default_ctor = vm.cp.find_own_method(&params_class, "<init>", "()V");
+    if size_ctor.is_none() && default_ctor.is_some() {
         vm.invoke_instance(params, "<init>", "()V", &[])?;
-        crate::err::put_field_result(vm.heap.put_field(params, "width", Value::Int(width)))?;
-        crate::err::put_field_result(vm.heap.put_field(params, "height", Value::Int(height)))?;
+        metrics.apply(vm, params)?;
     } else {
-        vm.invoke_instance(
-            params,
-            "<init>",
-            "(II)V",
-            &[Value::Int(width), Value::Int(height)],
-        )?;
+        let args = [Value::Int(metrics.width), Value::Int(metrics.height)];
+        vm.invoke_instance(params, "<init>", "(II)V", &args)?;
+        metrics.apply_margins(vm, params)?;
+    }
+    Ok(params)
+}
+
+#[derive(Clone, Copy, Debug)]
+pub(crate) struct LayoutMetrics {
+    width: i32,
+    height: i32,
+    margins: [i32; 4],
+}
+
+impl LayoutMetrics {
+    pub(crate) fn apply(self, vm: &mut Engine, params: ObjRef) -> Result<(), VmExit> {
+        let width = Value::Int(self.width);
+        let height = Value::Int(self.height);
+        crate::err::put_field_result(vm.heap.put_field(params, "width", width))?;
+        crate::err::put_field_result(vm.heap.put_field(params, "height", height))?;
+        self.apply_margins(vm, params)
     }
 
-    if params_class == crate::window::RELATIVE_PARAMS {
+    fn apply_margins(self, vm: &mut Engine, params: ObjRef) -> Result<(), VmExit> {
+        let [left, top, right, bottom] = self.margins;
+        for (field, value) in [
+            ("leftMargin", left),
+            ("topMargin", top),
+            ("rightMargin", right),
+            ("bottomMargin", bottom),
+        ] {
+            crate::err::put_field_result(vm.heap.put_field(params, field, Value::Int(value)))?;
+        }
+        Ok(())
+    }
+}
+
+fn generated_params(
+    vm: &mut Engine,
+    parent: ObjRef,
+    elements: &[&XmlElement],
+    metrics: LayoutMetrics,
+) -> Result<Option<ObjRef>, VmExit> {
+    const METHOD: &str = "generateLayoutParams";
+    const PARAMS: &str = "Landroid/view/ViewGroup$LayoutParams;";
+    const SIG: &str = "(Landroid/util/AttributeSet;)Landroid/view/ViewGroup$LayoutParams;";
+    let class = vm.heap.class_of(parent)?;
+    let Some((_, _, method)) = vm.cp.resolve_method(class, METHOD, SIG) else {
+        return Ok(None);
+    };
+    if method.access_flags & crate::engine::ACC_ABSTRACT != 0 {
+        return Ok(None);
+    }
+    let attrs = crate::xml_res::layout_attrs(vm, elements, metrics)?;
+    let result = vm.invoke_instance(parent, METHOD, SIG, &[attrs])?;
+    let Some(params) = result.as_ref()? else {
+        return Err(inflate_error("generateLayoutParams returned null"));
+    };
+    let actual = vm.heap.class_of(params)?;
+    if !vm.cp.is_subtype(actual, PARAMS) {
+        let message = format!("generateLayoutParams returned {actual}");
+        return Err(inflate_error(message));
+    }
+    Ok(Some(params))
+}
+
+fn apply_relative_rules(
+    vm: &mut Engine,
+    params: ObjRef,
+    elements: &[&XmlElement],
+) -> Result<(), VmExit> {
+    if vm.heap.class_of(params)? == crate::window::RELATIVE_PARAMS {
         use crate::window::{ABOVE, ALIGN_PARENT_BOTTOM, ALIGN_PARENT_TOP, BELOW};
         for (name, verb) in [("layout_above", ABOVE), ("layout_below", BELOW)] {
             if let Some(attr) = layout_param_attr(elements, name) {
@@ -366,6 +407,19 @@ fn assign_layout_params(
             }
         }
     }
+    Ok(())
+}
+
+/// The parent supplies parameters even for inflate(..., root, false).
+fn assign_layout_params(
+    vm: &mut Engine,
+    parent: ObjRef,
+    child: ObjRef,
+    elements: &[&XmlElement],
+    caps: AxisCaps,
+) -> Result<(), VmExit> {
+    let width = layout_param_size(vm, elements, "layout_width", caps.w, -2)?;
+    let height = layout_param_size(vm, elements, "layout_height", caps.h, -2)?;
     let margin_cap = caps.w.max(caps.h);
     let all = layout_margin(vm, elements, "layout_margin", margin_cap, 0)?;
     let horizontal = layout_margin(vm, elements, "layout_marginHorizontal", caps.w, all)?;
@@ -376,22 +430,24 @@ fn assign_layout_params(
     let bottom = layout_margin(vm, elements, "layout_marginBottom", caps.h, vertical)?;
     let left = layout_margin(vm, elements, "layout_marginStart", caps.w, left)?;
     let right = layout_margin(vm, elements, "layout_marginEnd", caps.w, right)?;
-    for (field, value) in [
-        ("leftMargin", left),
-        ("topMargin", top),
-        ("rightMargin", right),
-        ("bottomMargin", bottom),
-    ] {
-        crate::err::put_field_result(vm.heap.put_field(params, field, Value::Int(value)))?;
-    }
-    let parent_class = vm.heap.class_of(parent)?;
-    if vm
-        .cp
-        .is_subtype(parent_class, "Landroid/widget/LinearLayout;")
-    {
-        let weight = layout_param_weight(elements)?;
-        crate::err::put_field_result(vm.heap.put_field(params, "weight", Value::Float(weight)))?;
-    }
+    let metrics = LayoutMetrics {
+        width,
+        height,
+        margins: [left, top, right, bottom],
+    };
+    let params = if let Some(params) = generated_params(vm, parent, elements, metrics)? {
+        params
+    } else {
+        let params = fallback_params(vm, parent, metrics)?;
+        apply_relative_rules(vm, params, elements)?;
+        let parent_class = vm.heap.class_of(parent)?;
+        if vm.cp.is_subtype(parent_class, framework::LINEARLAYOUT) {
+            let weight = layout_param_weight(elements)?;
+            let write = vm.heap.put_field(params, "weight", Value::Float(weight));
+            crate::err::put_field_result(write)?;
+        }
+        params
+    };
     crate::err::put_field_result(
         vm.heap
             .put_field(child, "mLayoutParams", Value::Obj(params)),

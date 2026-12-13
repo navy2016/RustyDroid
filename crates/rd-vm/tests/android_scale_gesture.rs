@@ -97,7 +97,51 @@ fn probe_engine() -> Engine {
         Some(b.code(3, 1, 1, fac)),
     );
 
+    let proto = b.proto_idx("V", vec!["Z".into()]);
+    let set = b.method_idx(SGD, proto, "setQuickScaleEnabled");
+    let get = b.method_idx(SGD, p_ip, "isQuickScaleEnabled");
+    let mut toggle = op35c(0x6e, 2, set, [0, 1, 0, 0, 0]);
+    toggle.extend(op35c(0x6e, 1, get, [0, 0, 0, 0, 0]));
+    toggle.extend(op11x(0x0a, 1));
+    toggle.extend(op11x(0x0f, 1));
+    b.direct(
+        cls,
+        "toggle",
+        "Z",
+        vec![SGD, "Z"],
+        ACC_PUBLIC | ACC_STATIC,
+        Some(b.code(2, 2, 2, toggle)),
+    );
     engine_of(&b)
+}
+
+#[test]
+fn dex_quick_scale_defaults_to_target_sdk_and_is_per_detector() {
+    let mut vm = probe_engine();
+    let listener = vm.heap.alloc_instance(LISTENER.into(), vec![]).unwrap();
+    let make = |vm: &mut Engine, target| {
+        vm.set_target_sdk(target);
+        let sig = format!("({CONTEXT}{LISTENER})Ljava/lang/Object;");
+        let args = [Value::Null, Value::Obj(listener)];
+        object(vm.invoke_static("LScaleProbe;", "make", &sig, &args).unwrap())
+    };
+    let old = make(&mut vm, 18);
+    let current = make(&mut vm, 19);
+    let other = make(&mut vm, 37);
+    let read = |vm: &mut Engine, detector| {
+        vm.invoke_instance(detector, "isQuickScaleEnabled", "()Z", &[])
+            .unwrap()
+    };
+    assert_eq!(read(&mut vm, old), Value::Int(0));
+    assert_eq!(read(&mut vm, current), Value::Int(1));
+    let sig = format!("({SGD}Z)Z");
+    for enabled in [0, 0, 1] {
+        let args = [Value::Obj(current), Value::Int(enabled)];
+        let result = vm.invoke_static("LScaleProbe;", "toggle", &sig, &args);
+        assert_eq!(result.unwrap(), Value::Int(enabled));
+        assert_eq!(read(&mut vm, other), Value::Int(1));
+        assert_eq!(read(&mut vm, old), Value::Int(0));
+    }
 }
 
 /// `new ScaleGestureDetector(context, listener)` must construct — this is the

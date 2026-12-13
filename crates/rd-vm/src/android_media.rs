@@ -26,7 +26,7 @@ use crate::heap::{ElemKind, ObjRef};
 use crate::value::Value;
 
 const AUDIO_MANAGER: &str = "Landroid/media/AudioManager;";
-const DEVICE: &str = "Landroid/media/AudioDeviceInfo;";
+pub(crate) const DEVICE: &str = "Landroid/media/AudioDeviceInfo;";
 const DEVICES: &str = "[Landroid/media/AudioDeviceInfo;";
 const GET_DEVICES: &str = "(I)[Landroid/media/AudioDeviceInfo;";
 const INPUTS: i32 = 1;
@@ -79,6 +79,51 @@ pub(crate) fn deliver_load_completions(vm: &mut Engine) -> Result<usize, VmExit>
     Ok(delivered)
 }
 
+// The SDK exposes type constants even when no hardware is connected.
+pub(crate) fn device_types(sdk: u32) -> impl Iterator<Item = (&'static str, i32)> {
+    const TYPES: &[(&str, i32, u32)] = &[
+        ("TYPE_UNKNOWN", 0, 23),
+        ("TYPE_BUILTIN_EARPIECE", 1, 23),
+        ("TYPE_BUILTIN_SPEAKER", SPEAKER, 23),
+        ("TYPE_WIRED_HEADSET", 3, 23),
+        ("TYPE_WIRED_HEADPHONES", 4, 23),
+        ("TYPE_LINE_ANALOG", 5, 23),
+        ("TYPE_LINE_DIGITAL", 6, 23),
+        ("TYPE_BLUETOOTH_SCO", 7, 23),
+        ("TYPE_BLUETOOTH_A2DP", 8, 23),
+        ("TYPE_HDMI", 9, 23),
+        ("TYPE_HDMI_ARC", 10, 23),
+        ("TYPE_USB_DEVICE", 11, 23),
+        ("TYPE_USB_ACCESSORY", 12, 23),
+        ("TYPE_DOCK", 13, 23),
+        ("TYPE_FM", 14, 23),
+        ("TYPE_BUILTIN_MIC", MIC, 23),
+        ("TYPE_FM_TUNER", 16, 23),
+        ("TYPE_TV_TUNER", 17, 23),
+        ("TYPE_TELEPHONY", 18, 23),
+        ("TYPE_AUX_LINE", 19, 23),
+        ("TYPE_IP", 20, 23),
+        ("TYPE_BUS", 21, 23),
+        ("TYPE_USB_HEADSET", 22, 26),
+        ("TYPE_HEARING_AID", 23, 28),
+        ("TYPE_BUILTIN_SPEAKER_SAFE", 24, 30),
+        ("TYPE_REMOTE_SUBMIX", 25, 31),
+        ("TYPE_BLE_HEADSET", 26, 31),
+        ("TYPE_BLE_SPEAKER", 27, 31),
+        ("TYPE_HDMI_EARC", 29, 31),
+        ("TYPE_BLE_BROADCAST", 30, 33),
+        ("TYPE_DOCK_ANALOG", 31, 34),
+        ("TYPE_MULTICHANNEL_GROUP", 32, 36),
+        ("TYPE_BLE_HEARING_AID", 33, 37),
+        ("TYPE_BLE_CENTRAL", 34, 37),
+        ("TYPE_BLE_CENTRAL_BROADCAST", 35, 37),
+    ];
+    TYPES
+        .iter()
+        .filter(move |(_, _, since)| *since <= sdk)
+        .map(|&(name, value, _)| (name, value))
+}
+
 /// Static constants of the media classes modeled here.
 pub(crate) fn host_static(
     vm: &mut Engine,
@@ -120,8 +165,11 @@ pub(crate) fn host_static(
         (AUDIO_MANAGER, "GET_DEVICES_INPUTS") => INPUTS,
         (AUDIO_MANAGER, "GET_DEVICES_OUTPUTS") => OUTPUTS,
         (AUDIO_MANAGER, "GET_DEVICES_ALL") => INPUTS | OUTPUTS,
-        (DEVICE, "TYPE_BUILTIN_MIC") => MIC,
-        (DEVICE, "TYPE_BUILTIN_SPEAKER") => SPEAKER,
+        (DEVICE, _) => {
+            return Ok(device_types(vm.runtime_sdk)
+                .find(|(name, _)| *name == field)
+                .map(|(_, value)| Value::Int(value)));
+        }
         (AUDIO_MANAGER, "STREAM_VOICE_CALL") => 0,
         (AUDIO_MANAGER, "STREAM_SYSTEM") => 1,
         (AUDIO_MANAGER, "STREAM_RING") => 2,

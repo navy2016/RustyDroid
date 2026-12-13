@@ -1263,6 +1263,174 @@ fn find_by_id_set_text_resid_and_get_string() {
 }
 
 #[test]
+fn inherited_dex_factory_receives_included_attrs_and_preserves_its_params() {
+    const BASE: &str = "Lsample/Group;";
+    const LP: &str = "Landroid/view/ViewGroup$LayoutParams;";
+    const MARGIN: &str = "Landroid/view/ViewGroup$MarginLayoutParams;";
+    const CTX: &str = "Landroid/content/Context;";
+    const ATTRS: &str = "Landroid/util/AttributeSet;";
+    const TYPED: &str = "Landroid/content/res/TypedArray;";
+    const START: i32 = 0x0080_0003;
+    const END: i32 = 0x0080_0005;
+    for desc in ["Lx/y;", "Landroidx/sample/Group$LayoutParams;"] {
+        let included = AxNode::new(
+            "TextView",
+            vec![
+                a(true, "layout_gravity", AxVal::Int(START)),
+                a(true, "layout_width", AxVal::Int(-1)),
+                a(true, "layout_height", AxVal::Int(48)),
+                a(true, "layout_marginStart", AxVal::Int(7)),
+            ],
+            vec![],
+        );
+        // The fixture generates attribute IDs by ordinal within each document.
+        let doc = rd_apk::axml::parse(&build_axml(&included)).unwrap();
+        let gravity_id = doc.root.attrs[0].res_id.unwrap();
+        let layout = || a(false, "layout", AxVal::Ref(LAYOUT_BAD as u32));
+        let override_attrs = vec![layout(), a(true, "layout_gravity", AxVal::Int(END))];
+        let children = vec![
+            AxNode::new("include", vec![layout()], vec![]),
+            AxNode::new("include", override_attrs, vec![]),
+        ];
+        let root = AxNode::new("sample.Derived", vec![], children);
+        let apk = build_fixture(vec![("main", root), ("included", included)]);
+        let mut b = DexBuilder::new();
+        let base = b.class(BASE, "Landroid/view/ViewGroup;");
+        let derived = b.class("Lsample/Derived;", BASE);
+        let params = b.class(desc, MARGIN);
+        let ctor_flags = ACC_PUBLIC | ACC_CONSTRUCTOR;
+        let body = b.code(2, 2, 0, op10x(0x0e));
+        b.direct(derived, "<init>", "V", vec![CTX], ctor_flags, Some(body));
+        b.instance_field(base, "last", LP);
+        let last = b.field_idx(BASE, LP, "last");
+        b.instance_field(params, "gravity", "I");
+        let gravity = b.field_idx(desc, "I", "gravity");
+        let height = b.field_idx(LP, "I", "height");
+        let init = b.proto_idx("V", vec![CTX.into(), ATTRS.into()]);
+        let super_init = b.method_idx(MARGIN, init, "<init>");
+        let proto = b.proto_idx(TYPED, vec![ATTRS.into(), "[I".into()]);
+        let obtain = b.method_idx(CTX, proto, "obtainStyledAttributes");
+        let proto = b.proto_idx("I", vec!["I".into(), "I".into()]);
+        let get = b.method_idx(TYPED, proto, "getInt");
+        let void = b.proto_idx("V", vec![]);
+        let recycle = b.method_idx(TYPED, void, "recycle");
+        let mut code = op35c(0x70, 3, super_init, [3, 4, 5, 0, 0]);
+        code.extend(op31i(0x14, 0, gravity_id as i32));
+        code.extend(op35c(0x24, 1, b.type_idx("[I"), [0, 0, 0, 0, 0]));
+        code.extend(op11x(0x0c, 0));
+        code.extend(op35c(0x6e, 3, obtain, [4, 5, 0, 0, 0]));
+        code.extend(op11x(0x0c, 0));
+        code.extend(op11n(0x12, 1, 0));
+        code.extend(op35c(0x6e, 3, get, [0, 1, 1, 0, 0]));
+        code.extend(op11x(0x0a, 2));
+        code.extend(op22c(0x59, 2, 3, gravity));
+        code.extend(op35c(0x6e, 1, recycle, [0, 0, 0, 0, 0]));
+        code.extend(op22c(0x52, 2, 3, height));
+        code.extend(op22b(0xd8, 2, 2, 1));
+        code.extend(op22c(0x59, 2, 3, height));
+        code.extend(op10x(0x0e));
+        let body = b.code(6, 3, 3, code);
+        let args = vec![CTX, ATTRS];
+        b.direct(params, "<init>", "V", args, ctor_flags, Some(body));
+
+        let context = b.proto_idx(CTX, vec![]);
+        let context = b.method_idx("Landroid/view/View;", context, "getContext");
+        let ctor = b.method_idx(desc, init, "<init>");
+        let mut code = op21c(0x22, 0, b.type_idx(desc));
+        code.extend(op35c(0x6e, 1, context, [2, 0, 0, 0, 0]));
+        code.extend(op11x(0x0c, 1));
+        code.extend(op35c(0x70, 3, ctor, [0, 1, 3, 0, 0]));
+        code.extend(op22c(0x5b, 0, 2, last));
+        code.extend(op11x(0x11, 0));
+        let body = b.code(4, 2, 3, code);
+        b.r#virtual(
+            base,
+            "generateLayoutParams",
+            LP,
+            vec![ATTRS],
+            ACC_PUBLIC,
+            Some(body),
+        );
+        let mut vm = engine_of(&b);
+        vm.set_resources(rd_apk::Apk::from_bytes(apk).unwrap());
+        vm.fw.current_activity = Some(vm.heap.alloc_instance(CTX.into(), vec![]).unwrap());
+        let root = rd_vm::inflate::inflate_resource(&mut vm, LAYOUT_MAIN as u32).unwrap();
+        let Some(HostObj::View { children, .. }) = vm.fw.get(root) else {
+            panic!("expected parent");
+        };
+        let children = children.clone();
+        assert_eq!(children.len(), 2);
+        let mut previous = None;
+        for (child, expected) in children.into_iter().zip([START, END]) {
+            let sig = format!("(){LP}");
+            let result = vm.invoke_instance(child, "getLayoutParams", &sig, &[]);
+            let obj = result.unwrap().as_ref().unwrap().unwrap();
+            assert_ne!(previous, Some(obj));
+            previous = Some(obj);
+            assert_eq!(vm.heap.class_of(obj).unwrap(), desc);
+            let gravity = vm.heap.get_field(obj, "gravity").unwrap();
+            assert_eq!(gravity, Value::Int(expected));
+            assert_eq!(vm.heap.get_field(obj, "width").unwrap(), Value::Int(-1));
+            assert_eq!(vm.heap.get_field(obj, "height").unwrap(), Value::Int(49));
+            assert_eq!(vm.heap.get_field(obj, "leftMargin").unwrap(), Value::Int(7));
+        }
+        let last = vm.heap.get_field(root, "last").unwrap();
+        assert_eq!(last.as_ref().unwrap(), previous);
+
+        let id = LAYOUT_BAD as u32;
+        let detached = rd_vm::inflate::inflate_resource_into(&mut vm, id, Some(root), false);
+        let child = detached.unwrap();
+        let params = vm.heap.get_field(child, "mLayoutParams").unwrap();
+        assert_ne!(params, last);
+        assert_eq!(params, vm.heap.get_field(root, "last").unwrap());
+        let obj = params.as_ref().unwrap().unwrap();
+        assert_eq!(vm.heap.get_field(obj, "gravity").unwrap(), Value::Int(START));
+        let Some(HostObj::View { children, .. }) = vm.fw.get(root) else {
+            panic!("expected parent");
+        };
+        assert_eq!(children.len(), 2);
+    }
+}
+
+#[test]
+fn layout_factory_failures_propagate_before_attachment() {
+    const GROUP: &str = "Lsample/InvalidGroup;";
+    for throws in [true, false] {
+        let mut b = DexBuilder::new();
+        let group = b.class(GROUP, "Landroid/view/ViewGroup;");
+        let mut code = op11n(0x12, 0, 0);
+        code.extend(op11x(if throws { 0x27 } else { 0x11 }, 0));
+        b.r#virtual(
+            group,
+            "generateLayoutParams",
+            "Landroid/view/ViewGroup$LayoutParams;",
+            vec!["Landroid/util/AttributeSet;"],
+            ACC_PUBLIC,
+            Some(b.code(3, 2, 0, code)),
+        );
+        let mut vm = engine_of(&b);
+        let view = AxNode::new("View", vec![], vec![]);
+        let apk = build_fixture(vec![("main", view)]);
+        vm.set_resources(rd_apk::Apk::from_bytes(apk).unwrap());
+        let root = vm.heap.alloc_instance(GROUP.into(), vec![]).unwrap();
+        vm.attach_host_state(GROUP, root).unwrap();
+        let id = LAYOUT_MAIN as u32;
+        let result = rd_vm::inflate::inflate_resource_into(&mut vm, id, Some(root), true);
+        match result.unwrap_err() {
+            VmExit::Exception(t) if throws => {
+                assert_eq!(t.class, "Ljava/lang/NullPointerException;");
+            }
+            VmExit::Error(e) if !throws => assert_eq!(e.code, "INFLATE"),
+            other => panic!("unexpected factory result: {other:?}"),
+        }
+        let Some(HostObj::View { children, .. }) = vm.fw.get(root) else {
+            panic!("expected parent");
+        };
+        assert!(children.is_empty());
+    }
+}
+
+#[test]
 fn coordinator_layout_children_receive_coordinator_layout_params() {
     use rd_vm::intrinsics::call_instance_intrinsic;
 

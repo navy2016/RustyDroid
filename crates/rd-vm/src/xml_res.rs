@@ -26,6 +26,7 @@ use rd_apk::axml::{AttrValue, XmlAttribute, XmlElement};
 use crate::engine::Engine;
 use crate::err::{Throwable, VmExit};
 use crate::heap::ObjRef;
+use crate::inflate::LayoutMetrics;
 use crate::value::Value;
 
 pub(crate) const PARSER: &str = "Landroid/content/res/XmlResourceParser;";
@@ -52,6 +53,7 @@ pub(crate) struct ParserState {
     events: Vec<Ev>,
     /// -1 = START_DOCUMENT, events.len() = END_DOCUMENT.
     pos: isize,
+    metrics: Option<LayoutMetrics>,
 }
 
 /// Estimativa dos bytes de host de um parser: caminho, eventos, nomes, textos e atributos.
@@ -196,6 +198,48 @@ fn open_xml(vm: &mut Engine, id: i32) -> Result<Value, VmExit> {
     })?;
     let mut events = Vec::new();
     flatten(&doc.root, 1, &mut events);
+    register_parser(vm, path, events, -1, None)
+}
+
+// A layout factory sees only its child's tag, with include overrides first.
+pub(crate) fn layout_attrs(
+    vm: &mut Engine,
+    elements: &[&XmlElement],
+    metrics: LayoutMetrics,
+) -> Result<Value, VmExit> {
+    let mut seen = std::collections::HashSet::new();
+    let attrs = elements
+        .iter()
+        .flat_map(|el| &el.attrs)
+        .filter(|&a| seen.insert((&a.ns, &a.name)))
+        .cloned()
+        .collect();
+    let Some(root) = elements.last() else {
+        return Err(crate::err::vm_error("INFLATE", "missing layout element").into());
+    };
+    let tag = Ev::Start {
+        name: root.name.clone(),
+        attrs,
+        depth: 1,
+    };
+    register_parser(vm, "layout".into(), vec![tag], 0, Some(metrics))
+}
+
+pub(crate) fn layout_metrics(vm: &Engine, attrs: ObjRef) -> Option<LayoutMetrics> {
+    let state = vm.fw.xml.parsers.get(&attrs)?;
+    if state.pos != 0 || state.events.is_empty() {
+        return None;
+    }
+    state.metrics
+}
+
+fn register_parser(
+    vm: &mut Engine,
+    path: String,
+    events: Vec<Ev>,
+    pos: isize,
+    metrics: Option<LayoutMetrics>,
+) -> Result<Value, VmExit> {
     // #370: a árvore vive no host com pouco custo no heap guest; cobra-se o
     // total retido contra o orçamento antes de guardar o parser.
     let cost = parser_host_cost(&path, &events);
@@ -219,7 +263,8 @@ fn open_xml(vm: &mut Engine, id: i32) -> Result<Value, VmExit> {
             ParserState {
                 file: path,
                 events,
-                pos: -1,
+                pos,
+                metrics,
             },
         )
     };

@@ -2602,6 +2602,111 @@ fn dex_audio_manager_reads_output_properties_from_static_keys() {
 }
 
 #[test]
+fn dex_audio_types_are_reflectable_before_static_reads() {
+    const DEVICE: &str = "Landroid/media/AudioDeviceInfo;";
+    const CLASS: &str = "Ljava/lang/Class;";
+    const FIELD: &str = "Ljava/lang/reflect/Field;";
+    const FIELDS: &str = "[Ljava/lang/reflect/Field;";
+    const PROBE: &str = "LAudioTypes;";
+    let mut b = DexBuilder::new();
+    let probe = b.class(PROBE, "Ljava/lang/Object;");
+    let ty = b.type_idx(DEVICE);
+    let proto = b.proto_idx(FIELDS, vec![]);
+    let fields = b.method_idx(CLASS, proto, "getDeclaredFields");
+    let mut code = op21c(0x1c, 0, ty);
+    code.extend(op35c(0x6e, 1, fields, [0, 0, 0, 0, 0]));
+    code.extend(op11x(0x0c, 0));
+    code.extend(op11x(0x11, 0));
+    let flags = ACC_PUBLIC | ACC_STATIC;
+    let body = b.code(1, 0, 1, code);
+    b.direct(probe, "fields", FIELDS, vec![], flags, Some(body));
+    let proto = b.proto_idx("I", vec!["Ljava/lang/Object;".into()]);
+    let get = b.method_idx(FIELD, proto, "getInt");
+    let mut code = op11n(0x12, 0, 0);
+    code.extend(op35c(0x6e, 2, get, [1, 0, 0, 0, 0]));
+    code.extend(op11x(0x0a, 0));
+    code.extend(op11x(0x0f, 0));
+    let body = b.code(2, 1, 2, code);
+    b.direct(probe, "read", "I", vec![FIELD], flags, Some(body));
+    let mic = b.field_idx(DEVICE, "I", "TYPE_BUILTIN_MIC");
+    let mut code = op21c(0x60, 0, mic);
+    code.extend(op11x(0x0f, 0));
+    let body = b.code(1, 0, 0, code);
+    b.direct(probe, "mic", "I", vec![], flags, Some(body));
+
+    for sdk in 26..=37 {
+        let mut vm = engine_of(&b);
+        vm.set_runtime_sdk(sdk);
+        let sig = format!("(){FIELDS}");
+        let result = vm.invoke_static(PROBE, "fields", &sig, &[]).unwrap();
+        let array = result.as_ref().unwrap().unwrap();
+        let fields = vm.heap.as_array_elems(array).unwrap().0.to_vec();
+        let mut types = std::collections::BTreeMap::new();
+        let read = format!("({FIELD})I");
+        for field in &fields {
+            let obj = field.as_ref().unwrap().unwrap();
+            let name = vm
+                .invoke_instance(obj, "getName", "()Ljava/lang/String;", &[])
+                .unwrap();
+            let name = vm.heap.as_str(name.as_ref().unwrap().unwrap()).unwrap();
+            let name = name.to_string();
+            let key = (DEVICE.to_string(), name.clone());
+            assert!(!vm.statics.contains_key(&key));
+            let args = std::slice::from_ref(field);
+            let value = vm.invoke_static(PROBE, "read", &read, args).unwrap();
+            assert_eq!(vm.statics.get(&key), Some(&value));
+            let mods = vm.invoke_instance(obj, "getModifiers", "()I", &[]);
+            assert_eq!(mods.unwrap(), Value::Int(0x19));
+            assert!(types.insert(name, value.as_int().unwrap()).is_none());
+        }
+        assert_eq!(types["TYPE_BUILTIN_MIC"], 15);
+        assert_eq!(types["TYPE_BUILTIN_SPEAKER"], 2);
+        assert_eq!(types.contains_key("TYPE_HEARING_AID"), sdk >= 28);
+        assert_eq!(types.contains_key("TYPE_BLE_HEADSET"), sdk >= 31);
+        assert_eq!(types.contains_key("TYPE_DOCK_ANALOG"), sdk >= 34);
+        assert_eq!(types.contains_key("TYPE_BLE_HEARING_AID"), sdk >= 37);
+        let direct = vm.invoke_static(PROBE, "mic", "()I", &[]).unwrap();
+        assert_eq!(direct, Value::Int(types["TYPE_BUILTIN_MIC"]));
+        let binary = "android.media.AudioDeviceInfo";
+        let device_name = vm.heap.alloc_string(binary.into()).unwrap();
+        let by_name = "(Ljava/lang/String;)Ljava/lang/Class;";
+        let args = [Value::Obj(device_name)];
+        let class = vm.invoke_static(CLASS, "forName", by_name, &args).unwrap();
+        let class = class.as_ref().unwrap().unwrap();
+        let public = vm.invoke_instance(class, "getFields", &sig, &[]).unwrap();
+        let public = public.as_ref().unwrap().unwrap();
+        let count = vm.heap.as_array_elems(public).unwrap().0.len();
+        assert_eq!(count, fields.len());
+        let lookup = format!("(Ljava/lang/String;){FIELD}");
+        for method in ["getDeclaredField", "getField"] {
+            let name = vm.heap.alloc_string("TYPE_BUILTIN_MIC".into()).unwrap();
+            let args = [Value::Obj(name)];
+            let field = vm.invoke_instance(class, method, &lookup, &args).unwrap();
+            let field = field.as_ref().unwrap().unwrap();
+            let wide_sig = "(Ljava/lang/Object;)J";
+            let wide = vm.invoke_instance(field, "getLong", wide_sig, &[Value::Null]);
+            assert_eq!(wide.unwrap(), Value::Long(15));
+        }
+        if sdk == 37 {
+            let name = vm.heap.alloc_string("TYPE_BLE_HEARING_AID".into()).unwrap();
+            let args = [Value::Obj(name)];
+            vm.set_runtime_sdk(26);
+            for method in ["getDeclaredField", "getField"] {
+                let error = vm.invoke_instance(class, method, &lookup, &args).unwrap_err();
+                let VmExit::Exception(t) = error else {
+                    panic!("expected NoSuchFieldException");
+                };
+                assert_eq!(t.class, "Ljava/lang/NoSuchFieldException;");
+            }
+            vm.set_runtime_sdk(37);
+            let restored = vm.invoke_instance(class, "getField", &lookup, &args).unwrap();
+            let result = vm.invoke_static(PROBE, "read", &read, &[restored]);
+            assert_eq!(result.unwrap(), Value::Int(33));
+        }
+    }
+}
+
+#[test]
 fn dex_audio_device_enumeration_respects_the_hardware_profile_and_masks() {
     const AUDIO: &str = "Landroid/media/AudioManager;";
     const ARRAY: &str = "[Landroid/media/AudioDeviceInfo;";

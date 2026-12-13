@@ -1941,6 +1941,15 @@ fn type_parameters_of(
         .map_err(crate::err::oom_throwable)
 }
 
+fn reflected_fields(vm: &mut Engine, desc: &str) -> Vec<(String, String, String, u32, bool)> {
+    if desc == crate::android_media::DEVICE && vm.cp.find_class(desc).is_none() {
+        return crate::android_media::device_types(vm.runtime_sdk)
+            .map(|(name, _)| (desc.into(), name.into(), "I".into(), 0x0019, true))
+            .collect();
+    }
+    vm.cp.declared_fields_info(desc)
+}
+
 fn class_intrinsic(
     vm: &mut Engine,
     recv: crate::heap::ObjRef,
@@ -1999,9 +2008,7 @@ fn class_intrinsic(
                 break;
             }
             depth += 1;
-            if let Some(f) = vm
-                .cp
-                .declared_fields_info(&c)
+            if let Some(f) = reflected_fields(vm, &c)
                 .into_iter()
                 .find(|(_, n, _, m, _)| n == &field_name && m & 0x0001 != 0)
             {
@@ -2044,8 +2051,7 @@ fn class_intrinsic(
         let metadata = if desc == UNSAFE_CLASS && field_name == "theUnsafe" {
             Some((desc.clone(), field_name.clone(), desc.clone(), 0x001A, true))
         } else {
-            vm.cp
-                .declared_fields_info(&desc)
+            reflected_fields(vm, &desc)
                 .into_iter()
                 .find(|(_, name, _, _, _)| name == &field_name)
         };
@@ -2087,7 +2093,7 @@ fn class_intrinsic(
             }
             depth += 1;
             for (declaring_class, field_name, field_type, modifiers, is_static) in
-                vm.cp.declared_fields_info(&c)
+                reflected_fields(vm, &c)
             {
                 if modifiers & 0x0001 != 0 {
                     fields.push((
@@ -2130,7 +2136,7 @@ fn class_intrinsic(
         return Ok(Some(Value::Obj(array)));
     }
     if name == "getDeclaredFields" {
-        let mut fields = vm.cp.declared_fields_info(&desc);
+        let mut fields = reflected_fields(vm, &desc);
         // Host Unsafe classes carry no DEX field metadata; protobuf's
         // UnsafeUtil scans getDeclaredFields() for theUnsafe and calls
         // Field.get(null) on it, so it must be listed (Field.get has the
@@ -2581,10 +2587,7 @@ fn reflect_field_intrinsic(
         }
         ("getInt", "(Ljava/lang/Object;)I") | ("getLong", "(Ljava/lang/Object;)J") => {
             let value = if is_static {
-                vm.statics
-                    .get(&(declaring_class, field_name))
-                    .cloned()
-                    .unwrap_or(Value::Int(0))
+                platform_static(vm, &declaring_class, &field_name)?.unwrap_or(Value::Int(0))
             } else {
                 let Some(target) = args.first().and_then(|v| v.as_ref().ok().flatten()) else {
                     return Err(VmExit::Exception(Throwable::new(
@@ -2597,7 +2600,11 @@ fn reflect_field_intrinsic(
                     .unwrap_or(Value::Int(0))
             };
             if sig.ends_with(")J") {
-                Ok(Some(Value::Long(value.as_long().unwrap_or(0))))
+                let wide = match value {
+                    Value::Int(i) => i64::from(i),
+                    _ => value.as_long().unwrap_or(0),
+                };
+                Ok(Some(Value::Long(wide)))
             } else {
                 Ok(Some(Value::Int(value.as_int().unwrap_or(0))))
             }

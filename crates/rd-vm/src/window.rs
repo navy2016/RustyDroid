@@ -383,6 +383,14 @@ pub(crate) fn layout_params_intrinsic(
     if !platform_layout_params && !androidx_layout_params {
         return Ok(None);
     }
+    const XML_CTOR: &str = "(Landroid/content/Context;Landroid/util/AttributeSet;)V";
+    if androidx_layout_params
+        && name == "<init>"
+        && sig == XML_CTOR
+        && vm.cp.find_own_method(mref_class, name, sig).is_some()
+    {
+        return Ok(None);
+    }
     if mref_class == RELATIVE_PARAMS && name != "<init>" {
         if let Some(v) = relative_rule_call(vm, recv, name, sig, args)? {
             return Ok(Some(v));
@@ -426,8 +434,18 @@ pub(crate) fn layout_params_intrinsic(
                     put(vm, "width", Value::Int(-1))?;
                     put(vm, "height", Value::Int(-1))?;
                 }
+                XML_CTOR => {
+                    let attrs = args.get(1).and_then(|v| v.as_ref().ok().flatten());
+                    let metrics = attrs.and_then(|a| crate::xml_res::layout_metrics(vm, a));
+                    if let Some(metrics) = metrics {
+                        metrics.apply(vm, recv)?;
+                    } else {
+                        put(vm, "width", Value::Int(-2))?;
+                        put(vm, "height", Value::Int(-2))?;
+                    }
+                }
                 _ => {
-                    // copy ctor (LayoutParams source) or (Context, AttributeSet)
+                    // copy ctor (LayoutParams source)
                     let src = args.first().and_then(|v| v.as_ref().ok().flatten());
                     let from = |f: &str| src.and_then(|s| vm.heap.get_field(s, f).ok());
                     let (w, h) = (from("width"), from("height"));
