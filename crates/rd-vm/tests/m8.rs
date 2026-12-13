@@ -1176,6 +1176,17 @@ fn m8_recyclerview_populates_from_dex_adapter() {
         .alloc_instance(RECYCLER.to_string(), Vec::new())
         .unwrap();
     e.attach_host_state(RECYCLER, recycler).unwrap();
+    let ctor = "(Landroid/content/Context;Landroid/util/AttributeSet;I)V";
+    let fallback = call_m8_instance(
+        &mut e,
+        RECYCLER,
+        "<init>",
+        ctor,
+        recycler,
+        &[Value::Null, Value::Null, Value::Int(0)],
+    )
+    .unwrap();
+    assert_eq!(fallback, Some(Value::Null));
     let adapter = e.new_dex_instance_pub("LAdapter;").unwrap();
     call_m8_instance(
         &mut e,

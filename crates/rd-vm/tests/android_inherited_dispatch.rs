@@ -2602,6 +2602,102 @@ fn dex_audio_manager_reads_output_properties_from_static_keys() {
 }
 
 #[test]
+fn recycler_constructor_executes_its_dex_field_initialization() {
+    const RECYCLER: &str = "Landroidx/recyclerview/widget/RecyclerView;";
+    const BACKING: &str = "Landroidx/recyclerview/widget/RecyclerView$Recycler;";
+    const CONTEXT: &str = "Landroid/content/Context;";
+    const ATTRS: &str = "Landroid/util/AttributeSet;";
+    const PROBE: &str = "LRecyclerCtorProbe;";
+    let mut b = DexBuilder::new();
+    let recycler = b.class(RECYCLER, "Landroid/view/ViewGroup;");
+    b.instance_field(recycler, "mRecycler", BACKING);
+    let backing = b.class(BACKING, "Ljava/lang/Object;");
+    let probe = b.class(PROBE, "Ljava/lang/Object;");
+    b.instance_field(backing, "initialized", "I");
+    let field = b.field_idx(BACKING, "I", "initialized");
+    let m_recycler = b.field_idx(RECYCLER, BACKING, "mRecycler");
+    let recycler_type = b.type_idx(RECYCLER);
+    let proto = b.proto_idx("V", vec![RECYCLER.into()]);
+    let backing_ctor = b.method_idx(BACKING, proto, "<init>");
+    let mut code = op11n(0x12, 0, 1);
+    code.extend(op22c(0x59, 0, 1, field));
+    code.extend(op10x(0x0e));
+    b.direct(
+        backing,
+        "<init>",
+        "V",
+        vec![RECYCLER],
+        ACC_PUBLIC | ACC_CONSTRUCTOR,
+        Some(b.code(3, 2, 0, code)),
+    );
+    let proto = b.proto_idx("V", vec![]);
+    let pooling = b.method_idx(BACKING, proto, "maybeSendPoolingContainerAttach");
+    let mut code = op11n(0x12, 0, 2);
+    code.extend(op22c(0x59, 0, 1, field));
+    code.extend(op10x(0x0e));
+    b.r#virtual(
+        backing,
+        "maybeSendPoolingContainerAttach",
+        "V",
+        vec![],
+        ACC_PUBLIC,
+        Some(b.code(2, 1, 0, code)),
+    );
+
+    let proto = b.proto_idx("V", vec![CONTEXT.into(), ATTRS.into(), "I".into()]);
+    let recycler_ctor = b.method_idx(RECYCLER, proto, "<init>");
+    let mut code = op21c(0x22, 0, b.type_idx(BACKING));
+    code.extend(op35c(0x70, 2, backing_ctor, [0, 1, 0, 0, 0]));
+    code.extend(op22c(0x5b, 0, 1, m_recycler));
+    code.extend(op10x(0x0e));
+    b.direct(
+        recycler,
+        "<init>",
+        "V",
+        vec![CONTEXT, ATTRS, "I"],
+        ACC_PUBLIC | ACC_CONSTRUCTOR,
+        Some(b.code(5, 4, 2, code)),
+    );
+    let mut code = op22c(0x54, 0, 1, m_recycler);
+    code.extend(op35c(0x6e, 1, pooling, [0, 0, 0, 0, 0]));
+    code.extend(op10x(0x0e));
+    b.r#virtual(
+        recycler,
+        "onAttachedToWindow",
+        "V",
+        vec![],
+        ACC_PUBLIC,
+        Some(b.code(2, 1, 1, code)),
+    );
+    let mut code = op21c(0x22, 0, recycler_type);
+    code.extend(op11n(0x12, 1, 0));
+    code.extend(op35c(0x70, 4, recycler_ctor, [0, 2, 3, 1, 0]));
+    code.extend(op11x(0x11, 0));
+    b.direct(
+        probe,
+        "create",
+        RECYCLER,
+        vec![CONTEXT, ATTRS],
+        ACC_PUBLIC | ACC_STATIC,
+        Some(b.code(4, 2, 4, code)),
+    );
+    let mut vm = engine_of(&b);
+    let context = vm.heap.alloc_instance(CONTEXT.into(), vec![]).unwrap();
+    let attrs = vm.heap.alloc_instance(ATTRS.into(), vec![]).unwrap();
+    let sig = format!("({CONTEXT}{ATTRS}){RECYCLER}");
+    let args = [Value::Obj(context), Value::Obj(attrs)];
+    let result = vm.invoke_static(PROBE, "create", &sig, &args).unwrap();
+    let recycler = result.as_ref().unwrap().unwrap();
+    let backing = vm.heap.get_field(recycler, "mRecycler").unwrap();
+    let backing = backing.as_ref().unwrap().unwrap();
+    assert_eq!(vm.heap.class_of(backing).unwrap(), BACKING);
+    assert_eq!(vm.heap.get_field(backing, "initialized").unwrap(), Value::Int(1));
+    vm.invoke_instance(recycler, "onAttachedToWindow", "()V", &[])
+        .unwrap();
+    assert_eq!(vm.heap.get_field(backing, "initialized").unwrap(), Value::Int(2));
+}
+
+#[test]
 fn recycler_layout_manager_is_visible_to_its_dex_layout_factory() {
     const RECYCLER: &str = "Landroidx/recyclerview/widget/RecyclerView;";
     const MANAGER: &str = "Landroidx/recyclerview/widget/RecyclerView$LayoutManager;";
@@ -2614,7 +2710,48 @@ fn recycler_layout_manager_is_visible_to_its_dex_layout_factory() {
     let recycler_class = b.class(RECYCLER, "Landroid/view/ViewGroup;");
     let menu = b.class(MENU, RECYCLER);
     let manager_class = b.class(MANAGER, "Ljava/lang/Object;");
-    b.class(LINEAR, MANAGER);
+    b.instance_field(manager_class, "initialized", "I");
+    let initialized = b.field_idx(MANAGER, "I", "initialized");
+    let base_proto = b.proto_idx("V", vec![]);
+    let base_ctor = b.method_idx(MANAGER, base_proto, "<init>");
+    let mut code = op11n(0x12, 0, 1);
+    code.extend(op22c(0x59, 0, 1, initialized));
+    code.extend(op10x(0x0e));
+    b.direct(
+        manager_class,
+        "<init>",
+        "V",
+        vec![],
+        ACC_PUBLIC | ACC_CONSTRUCTOR,
+        Some(b.code(2, 1, 0, code)),
+    );
+    let linear_class = b.class(LINEAR, MANAGER);
+    b.instance_field(linear_class, "orientation", "I");
+    let orientation = b.field_idx(LINEAR, "I", "orientation");
+    let super_ctor = b.method_idx(MANAGER, base_proto, "<init>");
+    let mut code = op35c(0x70, 1, super_ctor, [0, 0, 0, 0, 0]);
+    code.extend(op11n(0x12, 0, 1));
+    code.extend(op22c(0x59, 0, 1, orientation));
+    code.extend(op10x(0x0e));
+    let linear_proto = b.proto_idx("V", vec![CONTEXT.into()]);
+    b.direct(
+        linear_class,
+        "<init>",
+        "V",
+        vec![CONTEXT],
+        ACC_PUBLIC | ACC_CONSTRUCTOR,
+        Some(b.code(2, 2, 1, code)),
+    );
+    let mut code = op22c(0x5b, 1, 0, layout);
+    code.extend(op10x(0x0e));
+    b.r#virtual(
+        recycler_class,
+        "setLayoutManager",
+        "V",
+        vec![MANAGER],
+        ACC_PUBLIC,
+        Some(b.code(2, 2, 0, code)),
+    );
     let params_class = b.class(PARAMS, "Landroid/view/ViewGroup$MarginLayoutParams;");
     b.instance_field(recycler_class, "mLayout", MANAGER);
     b.instance_field(params_class, "attrs", ATTRS);
@@ -2675,12 +2812,21 @@ fn recycler_layout_manager_is_visible_to_its_dex_layout_factory() {
     let context = vm.heap.alloc_instance(CONTEXT.into(), vec![]).unwrap();
     vm.fw.current_activity = Some(context);
     let manager = vm.heap.alloc_instance(LINEAR.into(), vec![]).unwrap();
+    let context = vm.heap.get_field(recycler, "rd_context").unwrap();
+    let manager_args = [context];
+    vm.invoke_instance(manager, "<init>", "(Landroid/content/Context;)V", &manager_args)
+        .unwrap();
+    assert_eq!(vm.heap.get_field(manager, "initialized").unwrap(), Value::Int(1));
+    assert_eq!(vm.heap.get_field(manager, "orientation").unwrap(), Value::Int(1));
     let set = format!("({MANAGER})V");
     let args = [Value::Obj(manager)];
     let install = vm.invoke_instance(recycler, "install", &set, &args);
     assert_eq!(install.unwrap(), Value::Null);
     let stored = vm.m8_recycler(recycler).unwrap().layout_manager;
-    assert_eq!(stored, Some(manager));
+    assert_eq!(stored, None);
+    assert_eq!(vm.heap.get_field(recycler, "mLayout").unwrap(), Value::Obj(manager));
+    assert_eq!(vm.heap.get_field(manager, "initialized").unwrap(), Value::Int(1));
+    assert_eq!(vm.heap.get_field(manager, "orientation").unwrap(), Value::Int(1));
     let attrs = vm.heap.alloc_instance(ATTRS.into(), vec![]).unwrap();
     let sig = format!("({ATTRS})Landroid/view/ViewGroup$LayoutParams;");
     let args = [Value::Obj(attrs)];

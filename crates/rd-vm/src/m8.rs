@@ -633,6 +633,17 @@ fn call_m8_instance_rooted(
     args: &[Value],
 ) -> Result<Option<Value>, VmExit> {
     let recv_class = vm.heap.class_of(recv).unwrap_or("").to_string();
+    if (mref_class == RECYCLER || recv_class == RECYCLER)
+        && matches!(name, "<init>" | "setLayoutManager" | "getLayoutManager")
+        && vm
+            .cp
+            .find_own_method(RECYCLER, name, sig)
+            .is_some_and(|(_, _, method)| {
+                method.code_off != 0 || method.access_flags & crate::engine::ACC_NATIVE != 0
+            })
+    {
+        return Ok(None);
+    }
     if mref_class == "Landroid/os/BatteryManager;"
         && name == "getIntProperty"
         && sig == "(I)I"
@@ -743,7 +754,13 @@ fn call_m8_instance_rooted(
     if (mref_class == RECYCLER_LM || mref_class == LINEAR_LM || mref_class == GRID_LM)
         && name == "<init>"
     {
-        return Ok(Some(Value::Null));
+        let has_dex_body = vm
+            .cp
+            .find_own_method(mref_class, name, sig)
+            .is_some_and(|(_, _, method)| method.code_off != 0);
+        if !has_dex_body {
+            return Ok(Some(Value::Null));
+        }
     }
     // ── Dialogs ─────────────────────────────────────────────────────────
     if mref_class == DIALOG || mref_class == ALERT_DIALOG || recv_class == ALERT_DIALOG {
@@ -1105,6 +1122,7 @@ fn call_m8_instance_rooted(
 }
 
 // ── RecyclerView ────────────────────────────────────────────────────────
+// Real RecyclerView DEX owns its layout, adapter and recycler object fields.
 fn recycler(
     vm: &mut Engine,
     name: &str,
