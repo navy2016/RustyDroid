@@ -13,6 +13,7 @@ public final class MainActivity extends Activity implements View.OnClickListener
     static { System.loadLibrary("rdcalc"); }
     public static native int digest(int a,int b);
     public static native int nativeFlavor();
+    public static int runtimeSdk() { return android.os.Build.VERSION.SDK_INT; }
     private EditText left,right; private TextView result;
     private Button compute,notifyButton,shortcut,details,finishButton;
     private SharedPreferences preferences;

@@ -2,7 +2,9 @@
 """Auditable 52-tool end-to-end matrix for genuine C/C++/Rust Android APKs."""
 import argparse,base64,hashlib,json,os,selectors,signal,subprocess,time
 from pathlib import Path
-p=argparse.ArgumentParser();p.add_argument('--rd',type=Path,required=True);p.add_argument('--apks',type=Path,required=True);p.add_argument('--out',type=Path,required=True);p.add_argument('--abi',default='x86_64');p.add_argument('--auto-abi',action='store_true');p.add_argument('--only',choices=['c','cpp','rust','react-native']);p.add_argument('--smoke',action='store_true');p.add_argument('--react-native-demo',action='store_true');p.add_argument('--jit',choices=['on','off'],default='off');a=p.parse_args();a.rd=a.rd.resolve();a.apks=a.apks.resolve();a.out=a.out.resolve();a.out.mkdir(parents=True,exist_ok=True);a.react_native_demo=a.react_native_demo or a.only=='react-native'
+p=argparse.ArgumentParser();p.add_argument('--rd',type=Path,required=True);p.add_argument('--apks',type=Path,required=True);p.add_argument('--out',type=Path,required=True);p.add_argument('--abi',default='x86_64');p.add_argument('--auto-abi',action='store_true');p.add_argument('--only',choices=['c','cpp','rust','react-native']);p.add_argument('--smoke',action='store_true');p.add_argument('--react-native-demo',action='store_true');p.add_argument('--jit',choices=['on','off'],default='off')
+p.add_argument('--runtime-sdk',type=int,choices=range(26,38))
+a=p.parse_args();a.rd=a.rd.resolve();a.apks=a.apks.resolve();a.out=a.out.resolve();a.out.mkdir(parents=True,exist_ok=True);a.react_native_demo=a.react_native_demo or a.only=='react-native'
 def digest(tag,left,right):
  h=2166136261^tag
  for n in (left,right):
@@ -13,6 +15,8 @@ class Session:
   self.folder=folder;folder.mkdir(parents=True,exist_ok=True);self.seq=0;self.pending=b'';self.coverage={};self.calls=0;self.schemas={}
   env=dict(os.environ,RD_NATIVE_ABI=a.abi,RD_NATIVE_PYTHON=os.environ.get('RD_NATIVE_PYTHON','python'),RD_GC='on',RD_JIT=a.jit,RD_MCP_SANDBOX=os.pathsep.join([str(a.apks),str(folder)]))
   if a.auto_abi:env.pop('RD_NATIVE_ABI',None)
+  if a.runtime_sdk is not None:
+   env.update(RD_SDK_INT=str(a.runtime_sdk),RD_SNAPSHOT='off')
   env.pop('RD_JS_WORKER',None)
   self.proc=subprocess.Popen([str(a.rd),'mcp'],stdin=subprocess.PIPE,stdout=subprocess.PIPE,stderr=(folder/'stderr.log').open('wb'),bufsize=0,env=env,start_new_session=True)
   self.sel=selectors.DefaultSelector();self.sel.register(self.proc.stdout,selectors.EVENT_READ);self.log=(folder/'transcript.jsonl').open('w')
@@ -77,8 +81,14 @@ for ident,label,tag in ([('react-native','React Native',1)] if a.react_native_de
   else:
    assert adapters=={'c-ndk','cpp-ndk','rust-ndk'}
   health,_,_=s.call('runtime_health');assert health['running'] is False
-  s.call('permissions_grant',{'permission':'android.permission.POST_NOTIFICATIONS'})
+  if not a.smoke or a.runtime_sdk is None:
+   s.call('permissions_grant',{'permission':'android.permission.POST_NOTIFICATIONS'})
   s.call('launch',{'engine':'react-native' if a.react_native_demo else {'c':'c-ndk','cpp':'cpp-ndk','rust':'rust-ndk'}[ident]})
+  if a.runtime_sdk is not None:
+   reported,_,_=s.call('invoke',{'class':cls,'method':'runtimeSdk','sig':'()I','args':[]})
+   if reported['value']!=a.runtime_sdk:
+    raise RuntimeError(f'Expected SDK {a.runtime_sdk}, guest DEX reported {reported}')
+   summary.update(runtime_sdk=reported['value'],target_sdk=info['target_sdk'],host_arch=os.uname().machine)
   # ADR 023 etapa 1: as tools de sessão têm cobertura positiva em toda execução.
   opened,_,_=s.call('session_open');sid=opened['engine_id']
   listed,_,_=s.call('session_list');assert listed['sessions'][0]['default'] and sid in {x['engine_id'] for x in listed['sessions']},listed
@@ -122,7 +132,24 @@ for ident,label,tag in ([('react-native','React Native',1)] if a.react_native_de
   flavor,_,_=s.call('invoke',{'class':cls,'method':'nativeFlavor','sig':'()I','args':[]});assert flavor['value']==tag,flavor
   if a.smoke:
    after,_,_=s.call('native_state')
-   assert after['instructions']>initial_instructions
+   assert after['instructions']>initial_instructions and not after['missing_imports'],after
+   if a.runtime_sdk is not None:
+    s.call('tap_view',{'resource_id':pkg+':id/left'})
+    s.call('type_text',{'text':str(a.runtime_sdk),'replace':True})
+    s.call('assert_text',{'resource_id':pkg+':id/left','expected':str(a.runtime_sdk)})
+    tapped,_,_=s.call('tap_view',{'resource_id':pkg+':id/compute'})
+    assert tapped['listener_acionado'],tapped
+    expected='Result: '+str(digest(tag,a.runtime_sdk,5))
+    s.call('assert_text',{'resource_id':pkg+':id/result','expected':expected})
+    clicked,_,_=s.call('native_state')
+    assert clicked['abi']==native['abi'] and not clicked['missing_imports'],clicked
+    assert clicked['instructions']>after['instructions'],clicked
+    s.image('screenshot',{},folder/'native-result.png')
+    summary.update(native_after_invokes=after,typed_result=expected)
+    after=clicked
+    print(f"SDK {a.runtime_sdk} {ident} {native['abi']} JNI instructions: "
+          f"{initial_instructions} -> {summary['native_after_invokes']['instructions']} "
+          f"-> {after['instructions']}; UI: {expected}",flush=True)
    summary.update(native_final=after,success=True,mode='native APK launch and four JNI arithmetic oracles')
   else:
    s.call('package_list');s.call('permissions_list');s.call('permissions_audit');s.call('device_profile');s.call('behavior_switches');s.call('compat_gaps');s.call('get_api_usage')

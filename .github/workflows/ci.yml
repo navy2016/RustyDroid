@@ -422,7 +422,7 @@ jobs:
         with:
           name: native-languages-apks-and-mcp-evidence
           path: target/network-artifact
-      - name: Test native Alpine ARM64 worker and API 37 gates
+      - name: Test Alpine ARM64 worker, networking and ARM64-only APKs on API 26–37
         run: |
           docker run --rm -i \
             --volume "$GITHUB_WORKSPACE:/workspace" \
@@ -447,12 +447,34 @@ jobs:
           case "$result" in *'"host_calls":1'*) ;; *) exit 1 ;; esac
           python3 scripts/http-mcp-smoke.py --rd target/debug/rd \
             --apks target/network-artifact/apks --out target/network-alpine-evidence
+
+          test ! -e /dev/kvm
+          apk add --no-cache py3-pip
+          wheel_sha=01d744ba01c5cc68f1d7afe3d183f1868720fd440ec4eaedc4d1d5d9bf54b84c
+          echo "unicorn==2.1.4 --hash=sha256:$wheel_sha" > /tmp/native-requirements.txt
+          python3 -m pip install --target /tmp/native-worker --only-binary=:all: \
+            --no-deps --require-hashes -r /tmp/native-requirements.txt
+          export PYTHONPATH=/tmp/native-worker RD_NATIVE_PYTHON=python3
+          python3 -c 'import unicorn; print("Unicorn", unicorn.__version__)'
+          cargo build -p rd-cli --features native-engines --locked
+          for sdk in 26 27 28 29 30 31 32 33 34 35 36 37; do
+            python3 scripts/native-languages-mcp.py --rd target/debug/rd \
+              --apks target/network-artifact/apks --abi arm64-v8a --auto-abi --smoke \
+              --runtime-sdk "$sdk" --out "target/native-alpine-evidence/api-$sdk"
+          done
           ALPINE
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         if: always()
         with:
           name: network-alpine-arm64-evidence
           path: target/network-alpine-evidence/
+          retention-days: 7
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        if: always()
+        with:
+          name: native-alpine-arm64-evidence
+          path: target/native-alpine-evidence/
+          if-no-files-found: error
           retention-days: 7
 
   native-languages:
