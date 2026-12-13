@@ -253,13 +253,23 @@ fn room_migration_container_uses_host_path_when_room_dex_is_absent() {
         .heap
         .alloc_instance(ROOM_BUILDER.to_string(), Vec::new())
         .unwrap();
+    let migrations = Value::Obj(
+        engine
+            .heap
+            .alloc_array(
+                rd_vm::heap::ElemKind::Obj,
+                0,
+                "[Landroidx/room/migration/Migration;",
+            )
+            .unwrap(),
+    );
     rd_vm::m8::call_m8_instance(
         &mut engine,
         ROOM_BUILDER,
         "addMigrations",
         "([Landroidx/room/migration/Migration;)V",
         builder,
-        &[Value::Null],
+        &[migrations],
     )
     .unwrap();
     let Value::Obj(container) = engine
@@ -284,7 +294,8 @@ fn bundled_room_migration_container_constructor_and_add_migrations_use_dex() {
     dex.direct(container, "<init>", "V", vec![], ACC_PUBLIC, Some(constructor_code));
     let add_proto =
         dex.proto_idx("V", vec!["[Landroidx/room/migration/Migration;".into()]);
-    let add_code = [op11n(0x12, 0, 11), op11x(0x11, 0)].concat();
+    let mut add_code = op11n(0x12, 0, 11);
+    add_code.extend(op11x(0x11, 0));
     let add_code = dex.code(2, 2, 0, add_code);
     dex.r#virtual(
         container,
@@ -299,13 +310,23 @@ fn bundled_room_migration_container_constructor_and_add_migrations_use_dex() {
         .heap
         .alloc_instance(ROOM_BUILDER.to_string(), Vec::new())
         .unwrap();
+    let migrations = Value::Obj(
+        engine
+            .heap
+            .alloc_array(
+                rd_vm::heap::ElemKind::Obj,
+                0,
+                "[Landroidx/room/migration/Migration;",
+            )
+            .unwrap(),
+    );
     rd_vm::m8::call_m8_instance(
         &mut engine,
         ROOM_BUILDER,
         "addMigrations",
         "([Landroidx/room/migration/Migration;)V",
         builder,
-        &[Value::Null],
+        &[migrations],
     )
     .unwrap();
     let Value::Obj(container) = engine
