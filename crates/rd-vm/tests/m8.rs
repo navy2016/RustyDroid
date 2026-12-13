@@ -1205,6 +1205,21 @@ fn m8_recyclerview_populates_from_dex_adapter() {
             Value::Obj(*item_view)
         );
     }
+    let first = obj(&mut e, LINEAR_LM);
+    let second = obj(&mut e, GRID_LM);
+    let set = format!("({RECYCLER_LM})V");
+    let get = format!("(){RECYCLER_LM}");
+    for manager in [Some(first), Some(second), None] {
+        let value = manager.map_or(Value::Null, Value::Obj);
+        let args = std::slice::from_ref(&value);
+        let result = e.invoke_instance(recycler, "setLayoutManager", &set, args);
+        assert_eq!(result.unwrap(), Value::Null);
+        let state = e.m8_recycler(recycler).unwrap();
+        assert_eq!(state.layout_manager, manager);
+        assert_eq!(e.heap.get_field(recycler, "mLayout").unwrap(), value);
+        let actual = e.invoke_instance(recycler, "getLayoutManager", &get, &[]);
+        assert_eq!(actual.unwrap(), value);
+    }
     // notifyDataSetChanged repopula e conta
     call_m8_instance(
         &mut e,

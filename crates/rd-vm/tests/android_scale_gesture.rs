@@ -123,7 +123,10 @@ fn dex_quick_scale_defaults_to_target_sdk_and_is_per_detector() {
         vm.set_target_sdk(target);
         let sig = format!("({CONTEXT}{LISTENER})Ljava/lang/Object;");
         let args = [Value::Null, Value::Obj(listener)];
-        object(vm.invoke_static("LScaleProbe;", "make", &sig, &args).unwrap())
+        object(
+            vm.invoke_static("LScaleProbe;", "make", &sig, &args)
+                .unwrap(),
+        )
     };
     let old = make(&mut vm, 18);
     let current = make(&mut vm, 19);

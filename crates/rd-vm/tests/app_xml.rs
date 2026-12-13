@@ -1384,7 +1384,10 @@ fn inherited_dex_factory_receives_included_attrs_and_preserves_its_params() {
         assert_ne!(params, last);
         assert_eq!(params, vm.heap.get_field(root, "last").unwrap());
         let obj = params.as_ref().unwrap().unwrap();
-        assert_eq!(vm.heap.get_field(obj, "gravity").unwrap(), Value::Int(START));
+        assert_eq!(
+            vm.heap.get_field(obj, "gravity").unwrap(),
+            Value::Int(START)
+        );
         let Some(HostObj::View { children, .. }) = vm.fw.get(root) else {
             panic!("expected parent");
         };

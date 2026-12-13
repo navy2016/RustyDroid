@@ -1108,10 +1108,11 @@ fn call_m8_instance_rooted(
 fn recycler(
     vm: &mut Engine,
     name: &str,
-    _sig: &str,
+    sig: &str,
     recv: ObjRef,
     args: &[Value],
 ) -> Result<Option<Value>, VmExit> {
+    const SET_MANAGER: &str = "(Landroidx/recyclerview/widget/RecyclerView$LayoutManager;)V";
     match name {
         "<init>" => Ok(Some(Value::Null)),
         "setAdapter" => {
@@ -1128,8 +1129,14 @@ fn recycler(
                 None => Value::Null,
             },
         )),
-        "setLayoutManager" => {
-            vm.fw.m8.recyclers.entry(recv).or_default().layout_manager = oarg(args, 0);
+        "setLayoutManager" if sig == SET_MANAGER => {
+            // The bundled RecyclerView factories read mLayout directly with iget-object.
+            let manager = oarg(args, 0);
+            let key = vm.qualified_field_key(recv, RECYCLER, "mLayout")?;
+            let field = key.as_deref().unwrap_or("mLayout");
+            let value = manager.map_or(Value::Null, Value::Obj);
+            crate::err::put_field_result(vm.heap.put_field(recv, field, value))?;
+            vm.fw.m8.recyclers.entry(recv).or_default().layout_manager = manager;
             Ok(Some(Value::Null))
         }
         "getLayoutManager" => Ok(Some(

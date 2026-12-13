@@ -2602,6 +2602,103 @@ fn dex_audio_manager_reads_output_properties_from_static_keys() {
 }
 
 #[test]
+fn recycler_layout_manager_is_visible_to_its_dex_layout_factory() {
+    const RECYCLER: &str = "Landroidx/recyclerview/widget/RecyclerView;";
+    const MANAGER: &str = "Landroidx/recyclerview/widget/RecyclerView$LayoutManager;";
+    const LINEAR: &str = "Landroidx/recyclerview/widget/LinearLayoutManager;";
+    const PARAMS: &str = "Landroidx/recyclerview/widget/RecyclerView$LayoutParams;";
+    const ATTRS: &str = "Landroid/util/AttributeSet;";
+    const CONTEXT: &str = "Landroid/content/Context;";
+    const MENU: &str = "Lsample/MenuList;";
+    let mut b = DexBuilder::new();
+    let recycler_class = b.class(RECYCLER, "Landroid/view/ViewGroup;");
+    let menu = b.class(MENU, RECYCLER);
+    let manager_class = b.class(MANAGER, "Ljava/lang/Object;");
+    b.class(LINEAR, MANAGER);
+    let params_class = b.class(PARAMS, "Landroid/view/ViewGroup$MarginLayoutParams;");
+    b.instance_field(recycler_class, "mLayout", MANAGER);
+    b.instance_field(params_class, "attrs", ATTRS);
+    let layout = b.field_idx(RECYCLER, MANAGER, "mLayout");
+    let attrs_field = b.field_idx(PARAMS, ATTRS, "attrs");
+    let params_type = b.type_idx(PARAMS);
+    let ctor_proto = b.proto_idx("V", vec![CONTEXT.into(), ATTRS.into()]);
+    let params_ctor = b.method_idx(PARAMS, ctor_proto, "<init>");
+    let mut ctor = op22c(0x5b, 2, 0, attrs_field);
+    ctor.extend(op10x(0x0e));
+    b.direct(
+        params_class,
+        "<init>",
+        "V",
+        vec![CONTEXT, ATTRS],
+        ACC_PUBLIC | ACC_CONSTRUCTOR,
+        Some(b.code(3, 3, 0, ctor)),
+    );
+    let factory_proto = b.proto_idx(PARAMS, vec![CONTEXT.into(), ATTRS.into()]);
+    let factory = b.method_idx(MANAGER, factory_proto, "generateLayoutParams");
+    let mut factory_code = op21c(0x22, 0, params_type);
+    factory_code.extend(op35c(0x70, 3, params_ctor, [0, 2, 3, 0, 0]));
+    factory_code.extend(op11x(0x11, 0));
+    b.r#virtual(
+        manager_class,
+        "generateLayoutParams",
+        PARAMS,
+        vec![CONTEXT, ATTRS],
+        ACC_PUBLIC,
+        Some(b.code(4, 3, 3, factory_code)),
+    );
+    let context_proto = b.proto_idx(CONTEXT, vec![]);
+    let get_context = b.method_idx("Landroid/view/View;", context_proto, "getContext");
+    let mut code = op22c(0x54, 0, 2, layout);
+    code.extend(op35c(0x6e, 1, get_context, [2, 0, 0, 0, 0]));
+    code.extend(op11x(0x0c, 1));
+    code.extend(op35c(0x6e, 3, factory, [0, 1, 3, 0, 0]));
+    code.extend(op11x(0x0c, 0));
+    code.extend(op11x(0x11, 0));
+    b.r#virtual(
+        recycler_class,
+        "generateLayoutParams",
+        "Landroid/view/ViewGroup$LayoutParams;",
+        vec![ATTRS],
+        ACC_PUBLIC,
+        Some(b.code(4, 2, 3, code)),
+    );
+    let proto = b.proto_idx("V", vec![MANAGER.into()]);
+    let setter = b.method_idx(RECYCLER, proto, "setLayoutManager");
+    let mut code = op35c(0x6e, 2, setter, [0, 1, 0, 0, 0]);
+    code.extend(op10x(0x0e));
+    let body = b.code(2, 2, 2, code);
+    b.r#virtual(menu, "install", "V", vec![MANAGER], ACC_PUBLIC, Some(body));
+
+    let mut vm = engine_of(&b);
+    let recycler = vm.heap.alloc_instance(MENU.into(), vec![]).unwrap();
+    vm.attach_host_state(MENU, recycler).unwrap();
+    let context = vm.heap.alloc_instance(CONTEXT.into(), vec![]).unwrap();
+    vm.fw.current_activity = Some(context);
+    let manager = vm.heap.alloc_instance(LINEAR.into(), vec![]).unwrap();
+    let set = format!("({MANAGER})V");
+    let args = [Value::Obj(manager)];
+    let install = vm.invoke_instance(recycler, "install", &set, &args);
+    assert_eq!(install.unwrap(), Value::Null);
+    let stored = vm.m8_recycler(recycler).unwrap().layout_manager;
+    assert_eq!(stored, Some(manager));
+    let attrs = vm.heap.alloc_instance(ATTRS.into(), vec![]).unwrap();
+    let sig = format!("({ATTRS})Landroid/view/ViewGroup$LayoutParams;");
+    let args = [Value::Obj(attrs)];
+    let result = vm.invoke_instance(recycler, "generateLayoutParams", &sig, &args);
+    let params = result.unwrap().as_ref().unwrap().unwrap();
+    assert_eq!(vm.heap.class_of(params).unwrap(), PARAMS);
+    let actual = vm.heap.get_field(params, "attrs").unwrap();
+    assert_eq!(actual, Value::Obj(attrs));
+    let clear = vm.invoke_instance(recycler, "install", &set, &[Value::Int(0)]);
+    assert_eq!(clear.unwrap(), Value::Null);
+    let result = vm.invoke_instance(recycler, "generateLayoutParams", &sig, &args);
+    let VmExit::Exception(error) = result.unwrap_err() else {
+        panic!("expected the DEX call on the cleared manager to fail");
+    };
+    assert_eq!(error.class, "Ljava/lang/NullPointerException;");
+}
+
+#[test]
 fn dex_audio_types_are_reflectable_before_static_reads() {
     const DEVICE: &str = "Landroid/media/AudioDeviceInfo;";
     const CLASS: &str = "Ljava/lang/Class;";
@@ -2692,14 +2789,18 @@ fn dex_audio_types_are_reflectable_before_static_reads() {
             let args = [Value::Obj(name)];
             vm.set_runtime_sdk(26);
             for method in ["getDeclaredField", "getField"] {
-                let error = vm.invoke_instance(class, method, &lookup, &args).unwrap_err();
+                let error = vm
+                    .invoke_instance(class, method, &lookup, &args)
+                    .unwrap_err();
                 let VmExit::Exception(t) = error else {
                     panic!("expected NoSuchFieldException");
                 };
                 assert_eq!(t.class, "Ljava/lang/NoSuchFieldException;");
             }
             vm.set_runtime_sdk(37);
-            let restored = vm.invoke_instance(class, "getField", &lookup, &args).unwrap();
+            let restored = vm
+                .invoke_instance(class, "getField", &lookup, &args)
+                .unwrap();
             let result = vm.invoke_static(PROBE, "read", &read, &[restored]);
             assert_eq!(result.unwrap(), Value::Int(33));
         }
