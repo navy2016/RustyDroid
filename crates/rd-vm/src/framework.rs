@@ -4491,7 +4491,11 @@ fn call_host_instance_rooted(
         }
         (COMPOUND_BUTTON, "toggle") if sig == "()V" && vm.is_compound_button(recv) => {
             let was_checked = vm.compound_checked(recv);
-            if !was_checked || !vm.cp.is_subtype(&recv_class, "Landroid/widget/RadioButton;") {
+            if !was_checked
+                || !vm
+                    .cp
+                    .is_subtype(&recv_class, "Landroid/widget/RadioButton;")
+            {
                 let args = [Value::Int(i32::from(!was_checked))];
                 vm.invoke_instance(recv, "setChecked", "(Z)V", &args)?;
             }

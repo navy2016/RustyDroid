@@ -2239,8 +2239,8 @@ fn checkbox_dex_callbacks_run_in_order_and_recover_after_a_throw() {
         b.instance_field(probe, field, "I");
     }
     let calls = b.field_idx(PROBE, "I", "calls");
-    let flag = b.field_idx(PROBE, "I", "flag");
     let at_click = b.field_idx(PROBE, "I", "atClick");
+    let flag = b.field_idx(PROBE, "I", "flag");
     let toggle = b.method_idx(BASE, 0, "toggle");
     let mut code = op22c(0x52, 0, 1, calls);
     code.extend(op22b(0xd8, 0, 0, 1));
