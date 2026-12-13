@@ -1179,6 +1179,7 @@ pub(crate) fn builtin_hierarchy(class: &str) -> Option<&'static [&'static str]> 
         "Ljava/lang/IndexOutOfBoundsException;"
         | "Ljava/util/NoSuchElementException;"
         | "Ljava/util/ConcurrentModificationException;"
+        | "Ljava/util/concurrent/RejectedExecutionException;"
         | "Ljava/util/EmptyStackException;"
         | "Ljava/lang/TypeNotPresentException;"
         | "Ljava/time/DateTimeException;"

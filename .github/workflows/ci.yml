@@ -422,20 +422,25 @@ jobs:
         with:
           name: native-languages-apks-and-mcp-evidence
           path: target/network-artifact
-      - name: Test Alpine ARM64 worker, networking and ARM64-only APKs on API 26–37
+      - name: Test Alpine ARM64 worker, networking, API 26–37 MCP and real APK JNI
         run: |
+          # Keep these writable by the runner after the root build container exits.
+          mkdir -p golden-apks/cache target/real-apk-mcp target/native-worker
+          docker build -t rd-alpine - <<'IMAGE'
+          FROM rust:1.100.1-alpine3.21
+          RUN apk add --no-cache python3 openssl
+          IMAGE
           docker run --rm -i \
             --volume "$GITHUB_WORKSPACE:/workspace" \
-            --workdir /workspace \
-            rust:1.100.1-alpine3.21 \
+            --workdir /workspace rd-alpine \
             sh -s <<'ALPINE'
           set -eu
           export CARGO_BUILD_JOBS=2 CARGO_INCREMENTAL=0 CARGO_PROFILE_DEV_DEBUG=0
           test "$(apk --print-arch)" = aarch64
           rustc -vV
-          apk add --no-cache python3 openssl
           cargo test -p rd-framework --locked
-          cargo test -p rd-vm --test jhttp_url --test android_touch --locked
+          cargo test -p rd-vm --test jhttp_url --test android_touch --test android_thread_pool_executor --locked
+          cargo test -p rd-vm --locked --lib gc::tests::active_executor_roots_pending_tasks_only_until_drain_ends -- --exact
           RD_NETWORK_SECURITY_APK=/workspace/target/network-artifact/apks/network-configured.apk \
             cargo test -p rd-vm --lib jnet::security::tests --locked
           cargo test -p rd-agent --lib store_snapshot_handles_concurrent_writers_for_same_key --locked
@@ -462,7 +467,35 @@ jobs:
               --apks target/network-artifact/apks --abi arm64-v8a --auto-abi --smoke \
               --runtime-sdk "$sdk" --out "target/native-alpine-evidence/api-$sdk"
           done
+
+          # Exercise pinned third-party DEX/JNI entry points, separately from the MCP demos.
+          apk add --no-cache bash curl coreutils
+          RD_NATIVE_ABI=arm64-v8a bash golden-apks/native-gate.sh
+          cp -a /tmp/native-worker/. target/native-worker/
+          chmod -R a+rX target/native-worker
           ALPINE
+      - name: Cold-launch seven pinned APKs over MCP on offline Alpine ARM64
+        run: |
+          set -euo pipefail
+          cache="$GITHUB_WORKSPACE/golden-apks/cache"
+          fetch() { curl -fsSL --retry 2 --connect-timeout 20 --max-time 150 -o "$1" "$2"; }
+          prim=org.primftpd_71.apk
+          fetch "$cache/$prim" "https://f-droid.org/repo/$prim" || fetch "$cache/$prim" "https://f-droid.org/archive/$prim"
+          fetch "$cache/NewPipe_v0.29.3.apk" https://github.com/TeamNewPipe/NewPipe/releases/download/v0.29.3/NewPipe_v0.29.3.apk
+          docker run --rm --network none --read-only --tmpfs /tmp --cap-drop ALL \
+            --user "$(id -u):$(id -g)" --workdir /run \
+            --volume "$GITHUB_WORKSPACE/scripts:/scripts:ro" \
+            --volume "$GITHUB_WORKSPACE/data:/run/data:ro" \
+            --volume "$GITHUB_WORKSPACE/target/debug/rd:/run/rd:ro" \
+            --volume "$GITHUB_WORKSPACE/target/native-worker:/native-worker:ro" \
+            --volume "$GITHUB_WORKSPACE/target/m9-native-gate-arm64-v8a.json:/jni.json:ro" \
+            --volume "$cache:/apks:ro" \
+            --volume "$GITHUB_WORKSPACE/target/real-apk-mcp:/evidence" \
+            --env PYTHONPATH=/native-worker --env RD_NATIVE_PYTHON=python3 \
+            --env PYTHONDONTWRITEBYTECODE=1 rd-alpine \
+            sh -ec 'test ! -e /dev/kvm; test "$(uname -m)" = aarch64;
+              python3 -c "import sqlite3, unicorn; print(\"SQLite\", sqlite3.sqlite_version, \"Unicorn\", unicorn.__version__); unicorn.Uc(unicorn.UC_ARCH_ARM64, unicorn.UC_MODE_ARM)";
+              exec python3 /scripts/real-apk-mcp.py --rd /run/rd --apks /apks --jni-report /jni.json --out /evidence --sdk 34'
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         if: always()
         with:
@@ -474,6 +507,22 @@ jobs:
         with:
           name: native-alpine-arm64-evidence
           path: target/native-alpine-evidence/
+          if-no-files-found: error
+          retention-days: 7
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        if: always()
+        with:
+          name: fdroid-alpine-arm64-jni
+          path: |
+            target/m9-native-gate-arm64-v8a.json
+            target/m9-native-gate-arm64-v8a/*.json
+          if-no-files-found: error
+          retention-days: 7
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        if: always()
+        with:
+          name: real-apk-alpine-arm64-mcp
+          path: target/real-apk-mcp/
           if-no-files-found: error
           retention-days: 7
 

@@ -10,7 +10,7 @@
 mod common;
 
 use common::*;
-use rd_vm::value::Value;
+use rd_vm::{Engine, ObjRef, Value, VmExit};
 
 const TPE: &str = "Ljava/util/concurrent/ThreadPoolExecutor;";
 const CTOR_JDK: &str = "(IIJLjava/util/concurrent/TimeUnit;Ljava/util/concurrent/BlockingQueue;)V";
@@ -104,6 +104,312 @@ fn configuration_setters_are_accepted_and_getters_are_not_invented() {
             .is_err(),
         "the getter is not modelled and must not return a guessed value"
     );
+}
+
+const TASK: &str = "LExecutorChainTask;";
+const EXECUTOR: &str = "Ljava/util/concurrent/Executor;";
+const RUNNABLE: &str = "Ljava/lang/Runnable;";
+const THROWING: &str = "LThrowingTask;";
+const PARKING: &str = "LParkingTask;";
+const SERVICE: &str = "Ljava/util/concurrent/ExecutorService;";
+const SUBMIT: &str = "(Ljava/lang/Runnable;)Ljava/util/concurrent/Future;";
+const STOP: &str = "LStopTask;";
+const STOP_NOW: &str = "LStopNowTask;";
+
+fn chain_engine() -> Engine {
+    let mut b = DexBuilder::new();
+    let task = b.class(TASK, "Ljava/lang/Object;");
+    b.static_field(task, "completed", "I", SVal::Int(0));
+    let completed = b.field_idx(TASK, "I", "completed");
+    b.instance_field(task, "order", "I");
+    let order = b.field_idx(TASK, "I", "order");
+    b.instance_field(task, "executor", EXECUTOR);
+    let executor = b.field_idx(TASK, EXECUTOR, "executor");
+    let proto = b.proto_idx("V", vec![RUNNABLE.into()]);
+    let execute = b.method_idx(EXECUTOR, proto, "execute");
+
+    // Record completion *after* both submissions, so inline recursion reverses the order.
+    let mut run = op22c(0x54, 1, 2, executor);
+    for name in ["first", "second"] {
+        b.instance_field(task, name, RUNNABLE);
+        let child = b.field_idx(TASK, RUNNABLE, name);
+        run.extend(op22c(0x54, 0, 2, child));
+        run.extend([0x0038, 5]); // if-eqz v0, skip the three-unit invoke-interface
+        run.extend(op35c(0x72, 2, execute, [1, 0, 0, 0, 0]));
+    }
+    run.extend(op21c(0x60, 0, completed));
+    run.extend(op22b(0xd8, 0, 0, 1));
+    run.extend(op21c(0x67, 0, completed));
+    run.extend(op22c(0x59, 0, 2, order));
+    run.extend(op10x(0x0e));
+    b.r#virtual(
+        task,
+        "run",
+        "V",
+        vec![],
+        ACC_PUBLIC,
+        Some(b.code(3, 1, 2, run)),
+    );
+    let throwing = b.class(THROWING, "Ljava/lang/Object;");
+    let fail = [op11n(0x12, 0, 0), op11x(0x27, 0)].concat();
+    b.r#virtual(
+        throwing,
+        "run",
+        "V",
+        vec![],
+        ACC_PUBLIC,
+        Some(b.code(2, 1, 0, fail)),
+    );
+    let parking = b.class(PARKING, "Ljava/lang/Object;");
+    let void = b.proto_idx("V", vec![]);
+    let park = b.method_idx("Ljava/util/concurrent/locks/LockSupport;", void, "park");
+    let mut wait = op35c(0x71, 0, park, [0; 5]);
+    wait.extend(op10x(0x0e));
+    b.r#virtual(
+        parking,
+        "run",
+        "V",
+        vec![],
+        ACC_PUBLIC,
+        Some(b.code(1, 1, 0, wait)),
+    );
+    for class in [STOP, STOP_NOW] {
+        let stop = b.class(class, "Ljava/lang/Object;");
+        b.instance_field(stop, "pool", SERVICE);
+        let pool = b.field_idx(class, SERVICE, "pool");
+        let mut code = op22c(0x54, 1, 2, pool);
+        for name in ["a", "b"] {
+            b.instance_field(stop, name, RUNNABLE);
+            let child = b.field_idx(class, RUNNABLE, name);
+            code.extend(op22c(0x54, 0, 2, child));
+            code.extend(op35c(0x72, 2, execute, [1, 0, 0, 0, 0]));
+        }
+        if class == STOP_NOW {
+            let list = "Ljava/util/List;";
+            b.instance_field(stop, "pending", list);
+            let pending = b.field_idx(class, list, "pending");
+            let proto = b.proto_idx(list, vec![]);
+            let now = b.method_idx(SERVICE, proto, "shutdownNow");
+            code.extend(op35c(0x72, 1, now, [1, 0, 0, 0, 0]));
+            code.extend(op11x(0x0c, 0));
+            code.extend(op22c(0x5b, 0, 2, pending));
+        } else {
+            let shutdown = b.method_idx(SERVICE, void, "shutdown");
+            code.extend(op35c(0x72, 1, shutdown, [1, 0, 0, 0, 0]));
+        }
+        let boolean = b.proto_idx("Z", vec![]);
+        for name in ["isShutdown", "isTerminated"] {
+            b.instance_field(stop, name, "Z");
+            let field = b.field_idx(class, "Z", name);
+            let query = b.method_idx(SERVICE, boolean, name);
+            code.extend(op35c(0x72, 1, query, [1, 0, 0, 0, 0]));
+            code.extend(op11x(0x0a, 0));
+            code.extend(op22c(0x5c, 0, 2, field));
+        }
+        code.extend(op10x(0x0e));
+        b.r#virtual(
+            stop,
+            "run",
+            "V",
+            vec![],
+            ACC_PUBLIC,
+            Some(b.code(3, 1, 2, code)),
+        );
+    }
+    engine_of(&b)
+}
+
+fn single_executor(vm: &mut Engine) -> ObjRef {
+    let value = vm
+        .invoke_static(
+            "Ljava/util/concurrent/Executors;",
+            "newSingleThreadExecutor",
+            "()Ljava/util/concurrent/ExecutorService;",
+            &[],
+        )
+        .unwrap();
+    value.as_ref().unwrap().unwrap()
+}
+
+fn task(vm: &mut Engine, executor: ObjRef) -> ObjRef {
+    let fields = vec![("executor".into(), Value::Obj(executor))];
+    vm.heap.alloc_instance(TASK.into(), fields).unwrap()
+}
+
+fn link(vm: &mut Engine, parent: ObjRef, field: &str, child: ObjRef) {
+    let value = Value::Obj(child);
+    vm.heap.put_field(parent, field, value).unwrap();
+}
+
+fn execute(vm: &mut Engine, executor: ObjRef, task: ObjRef) -> Result<Value, VmExit> {
+    vm.invoke_instance(
+        executor,
+        "execute",
+        "(Ljava/lang/Runnable;)V",
+        &[Value::Obj(task)],
+    )
+}
+
+fn assert_order(vm: &Engine, tasks: &[ObjRef]) {
+    let count = vm.statics.get(&(TASK.into(), "completed".into()));
+    assert_eq!(count, Some(&Value::Int(tasks.len() as i32)));
+    for (i, &r) in tasks.iter().enumerate() {
+        let order = vm.heap.get_field(r, "order").unwrap();
+        assert_eq!(order, Value::Int(i as i32 + 1), "task {i}");
+    }
+}
+
+#[test]
+fn serial_executor_drains_chained_tasks_without_nested_guest_calls() {
+    let mut vm = chain_engine();
+    vm.config.max_depth = 16;
+    let pool = single_executor(&mut vm);
+    let tasks: Vec<_> = (0..512).map(|_| task(&mut vm, pool)).collect();
+    for pair in tasks.windows(2) {
+        link(&mut vm, pair[0], "first", pair[1]);
+    }
+    execute(&mut vm, pool, tasks[0]).unwrap();
+    assert_order(&vm, &tasks);
+}
+
+#[test]
+fn reentrant_execute_is_fifo_even_when_a_child_posts_more_work() {
+    let mut vm = chain_engine();
+    let pool = single_executor(&mut vm);
+    let [root, a, b, c] = std::array::from_fn(|_| task(&mut vm, pool));
+    link(&mut vm, root, "first", a);
+    link(&mut vm, root, "second", b);
+    link(&mut vm, a, "first", c);
+    execute(&mut vm, pool, root).unwrap();
+    assert_order(&vm, &[root, a, b, c]);
+}
+
+#[test]
+fn a_different_executor_can_run_before_the_current_task_returns() {
+    let mut vm = chain_engine();
+    let pool = single_executor(&mut vm);
+    let other = single_executor(&mut vm);
+    let root = task(&mut vm, other);
+    let child = task(&mut vm, other);
+    link(&mut vm, root, "first", child);
+    execute(&mut vm, pool, root).unwrap();
+    assert_order(&vm, &[child, root]);
+}
+
+#[test]
+fn guest_exception_preserves_accepted_work_and_releases_the_executor() {
+    let mut vm = chain_engine();
+    let pool = single_executor(&mut vm);
+    let root = task(&mut vm, pool);
+    let fail = vm.heap.alloc_instance(THROWING.into(), vec![]).unwrap();
+    let pending = task(&mut vm, pool);
+    link(&mut vm, root, "first", fail);
+    link(&mut vm, root, "second", pending);
+    let err = execute(&mut vm, pool, root).unwrap_err();
+    let VmExit::Exception(t) = err else {
+        panic!("expected a guest exception, got {err:?}");
+    };
+    assert_eq!(t.class, "Ljava/lang/NullPointerException;");
+    assert_order(&vm, &[root, pending]);
+    let fresh = task(&mut vm, pool);
+    execute(&mut vm, pool, fresh).unwrap();
+    assert_order(&vm, &[root, pending, fresh]);
+}
+
+#[test]
+fn shutdown_drains_but_shutdown_now_returns_pending_tasks_in_order() {
+    for class in [STOP, STOP_NOW] {
+        let mut vm = chain_engine();
+        let pool = single_executor(&mut vm);
+        let [a, b] = std::array::from_fn(|_| task(&mut vm, pool));
+        let fields = vec![
+            ("pool".into(), Value::Obj(pool)),
+            ("a".into(), Value::Obj(a)),
+            ("b".into(), Value::Obj(b)),
+        ];
+        let stop = vm.heap.alloc_instance(class.into(), fields).unwrap();
+        if class == STOP {
+            let future = vm
+                .invoke_instance(pool, "submit", SUBMIT, &[Value::Obj(stop)])
+                .unwrap();
+            let f = future.as_ref().unwrap().unwrap();
+            let done = vm.invoke_instance(f, "isDone", "()Z", &[]).unwrap();
+            assert_eq!(done, Value::Int(1));
+            assert_order(&vm, &[a, b]);
+        } else {
+            execute(&mut vm, pool, stop).unwrap();
+            let pending = vm.heap.get_field(stop, "pending").unwrap();
+            let list = pending.as_ref().unwrap().unwrap();
+            let size = vm.invoke_instance(list, "size", "()I", &[]).unwrap();
+            assert_eq!(size, Value::Int(2));
+            for (index, child) in [a, b].into_iter().enumerate() {
+                let args = [Value::Int(index as i32)];
+                let item = vm
+                    .invoke_instance(list, "get", "(I)Ljava/lang/Object;", &args)
+                    .unwrap();
+                assert_eq!(item, Value::Obj(child));
+                assert!(vm.heap.get_field(child, "order").is_err());
+            }
+        }
+        for (name, during) in [("isShutdown", 1), ("isTerminated", 0)] {
+            let observed = vm.heap.get_field(stop, name).unwrap();
+            assert_eq!(observed, Value::Int(during));
+            let after = vm.invoke_instance(pool, name, "()Z", &[]).unwrap();
+            assert_eq!(after, Value::Int(1));
+        }
+        let rejected = "Ljava/util/concurrent/RejectedExecutionException;";
+        assert!(vm.cp.is_subtype(rejected, "Ljava/lang/RuntimeException;"));
+        for (name, sig) in [("execute", "(Ljava/lang/Runnable;)V"), ("submit", SUBMIT)] {
+            let err = vm.invoke_instance(pool, name, sig, &[Value::Obj(a)]);
+            assert!(matches!(err, Err(VmExit::Exception(t)) if t.class == rejected));
+        }
+    }
+}
+
+#[test]
+fn self_resubmission_stops_at_fuel_and_releases_the_executor() {
+    let mut vm = chain_engine();
+    let pool = single_executor(&mut vm);
+    let root = task(&mut vm, pool);
+    link(&mut vm, root, "first", root);
+    vm.config.max_depth = 16;
+    vm.config.fuel = 1024;
+    let err = execute(&mut vm, pool, root).unwrap_err();
+    assert!(matches!(err, VmExit::Error(e) if e.code == "VM_FUEL"));
+    vm.reset_fuel_window();
+    let fresh = task(&mut vm, pool);
+    execute(&mut vm, pool, fresh).unwrap();
+    let order = vm.heap.get_field(fresh, "order").unwrap();
+    assert!(matches!(order, Value::Int(i) if i > 1));
+}
+
+#[test]
+fn park_during_drain_reaches_the_green_thread_scheduler() {
+    use rd_vm::threads::ThreadState;
+
+    let mut vm = chain_engine();
+    let pool = single_executor(&mut vm);
+    let starter = task(&mut vm, pool);
+    let root = task(&mut vm, pool);
+    let park = vm.heap.alloc_instance(PARKING.into(), vec![]).unwrap();
+    let pending = task(&mut vm, pool);
+    link(&mut vm, starter, "first", root);
+    link(&mut vm, root, "first", park);
+    link(&mut vm, root, "second", pending);
+    let thread = vm
+        .heap
+        .alloc_instance("Ljava/lang/Thread;".into(), vec![])
+        .unwrap();
+    let sig = "(Ljava/lang/Runnable;)V";
+    let args = [Value::Obj(starter)];
+    vm.invoke_instance(thread, "<init>", sig, &args).unwrap();
+    vm.invoke_instance(thread, "start", "()V", &[]).unwrap();
+    vm.invoke_instance(thread, "join", "()V", &[]).unwrap();
+    assert_eq!(vm.threads.table[&thread].state, ThreadState::Parked);
+    assert_order(&vm, &[root]);
+    let fresh = task(&mut vm, pool);
+    execute(&mut vm, pool, fresh).unwrap();
+    assert_order(&vm, &[root, fresh]);
 }
 
 #[test]

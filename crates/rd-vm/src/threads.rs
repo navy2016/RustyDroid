@@ -67,6 +67,9 @@ pub struct GreenThread {
 pub struct Threads {
     pub table: HashMap<ObjRef, GreenThread>,
     pub ready: VecDeque<ObjRef>,
+    /// A presença da chave indica um drain ativo. O GC varre `Threads`,
+    /// mantendo o executor e as tarefas pendentes vivos entre callbacks DEX.
+    pub(crate) executor_queues: HashMap<ObjRef, VecDeque<ObjRef>>,
     pub current: Option<ObjRef>,
     next_id: i64,
     /// main thread's LockSupport permit

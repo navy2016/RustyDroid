@@ -1155,6 +1155,24 @@ mod tests {
     }
 
     #[test]
+    fn active_executor_roots_pending_tasks_only_until_drain_ends() {
+        let mut vm = Engine::new(vec![], Default::default());
+        for _ in 0..64 {
+            vm.heap.alloc_instance("LPad;".into(), vec![]).unwrap();
+        }
+        let executor = vm.heap.alloc_instance("LPool;".into(), vec![]).unwrap();
+        let task = vm.heap.alloc_instance("LTask;".into(), vec![]).unwrap();
+        vm.threads.executor_queues.insert(executor, [task].into());
+        vm.gc();
+        assert_eq!(vm.heap.class_of(executor).unwrap(), "LPool;");
+        assert_eq!(vm.heap.class_of(task).unwrap(), "LTask;");
+        vm.threads.executor_queues.remove(&executor);
+        vm.gc();
+        assert_eq!(vm.heap.class_of(executor).unwrap(), FREED_CLASS);
+        assert_eq!(vm.heap.class_of(task).unwrap(), FREED_CLASS);
+    }
+
+    #[test]
     fn nested_host_scope_returns_stay_rooted_until_the_outer_callback_returns() {
         let mut vm = Engine::new(vec![], Default::default());
         // Avoid small ObjRef ids retained by conservative scalar roots.

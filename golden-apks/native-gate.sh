@@ -9,12 +9,13 @@
 set -euo pipefail
 cd "$(dirname "$0")/.."
 CACHE=golden-apks/cache; mkdir -p "$CACHE" target
-cargo build --release -q -p rd-vm --features native --example native_gate
+cargo build --release --locked -q -p rd-vm --features native --example native_gate
 G=target/release/examples/native_gate
 fetch() { # file sha256 (F-Droid moves superseded versions from repo/ to archive/)
   local f="$CACHE/$1"
   if [ ! -f "$f" ] || ! echo "$2  $f" | sha256sum -c --quiet - 2>/dev/null; then
-    curl -fsSL -o "$f" "https://f-droid.org/repo/$1" || curl -fsSL -o "$f" "https://f-droid.org/archive/$1"
+    curl -fsSL --connect-timeout 20 --max-time 150 --retry 2 -o "$f" "https://f-droid.org/repo/$1" ||
+      curl -fsSL --connect-timeout 20 --max-time 150 --retry 2 -o "$f" "https://f-droid.org/archive/$1"
   fi
   echo "$2  $f" | sha256sum -c --quiet -
 }
@@ -46,14 +47,30 @@ TF='Lorg/tensorflow/lite/NativeInterpreterWrapper;'
 $G "$CACHE/org.woheller69.whobird_54.apk" tensorflowlite_jni \
   --call "$TF->createErrorReporter(I)J" 512 \
   --call "$TF->delete(JJJ)V" @ret:1 0 0 > "$R/whobird.json"
-python3 - "$R" "target/m9-native-gate$SUFFIX.json" <<'PY'
-import json, sys, pathlib
+python3 - "$R" "target/m9-native-gate$SUFFIX.json" "${RD_NATIVE_ABI:-x86_64}" <<'PY'
+import hashlib, json, sys, pathlib
 r = pathlib.Path(sys.argv[1]); out = []; ok = True
-for f in sorted(r.glob("*.json")):
-    d = json.loads(f.read_text()); phases = d["phases"]
-    good = all(p["result"]["status"] == "ok" for p in phases) and d["final"].get("instructions", 0) > 0
-    # every APK must make at least one JNI method call from the real DEX
-    good &= len(phases) > 1
+abi = {"x86_64": "X86_64", "arm64-v8a": "Arm64", "armeabi-v7a": "Arm"}[sys.argv[3]]
+packages = {
+    "binaryeye": "de.markusfisch.android.binaryeye",
+    "netguard": "eu.faircode.netguard",
+    "termux": "com.termux",
+    "voicesmith": "de.jurihock.voicesmith",
+    "whobird": "org.woheller69.whobird",
+}
+for name, package in packages.items():
+    d = json.loads((r / (name + ".json")).read_text()); phases = d["phases"]
+    apk = pathlib.Path(d["apk"])
+    with apk.open("rb") as f:
+        sha = hashlib.file_digest(f, "sha256").hexdigest()
+    good = d["package"] == package and d["final"].get("abi") == abi and d["sha256"] == sha
+    good &= all(p["result"]["status"] == "ok" for p in phases) and d["final"].get("instructions", 0) > 0
+    # Library initialization alone does not prove a DEX method reached native code.
+    expected = 2 if name in ("voicesmith", "termux", "whobird") else 1
+    good &= len(phases) == expected + 1
+    good &= phases[1]["native_instructions_delta"] > 0
+    if name in ("termux", "whobird"):
+        good &= phases[2]["native_instructions_delta"] > 0
     if d["package"] == "de.markusfisch.android.binaryeye":
         svg = phases[1]["result"].get("value") or ""
         good &= svg.startswith("<?xml") and '<svg width="21" height="21"' in svg and "<path d=" in svg
@@ -64,12 +81,15 @@ for f in sorted(r.glob("*.json")):
     if d["package"] == "org.woheller69.whobird":
         good &= isinstance(phases[1]["result"].get("value"), int) and phases[1]["result"]["value"] != 0
     ok &= good
-    out.append({"apk": d["package"], "sha256": d["sha256"], "passed": good, "abi": d["final"].get("abi"),
+    out.append({"apk": d["package"], "file": apk.name, "sha256": sha, "passed": good, "abi": d["final"].get("abi"),
                 "native_instructions": d["final"].get("instructions"),
                 "registered_natives": d["final"].get("registered_methods"),
                 "libraries": d["final"].get("libraries"),
                 "jni_calls": [{"call": p["phase"], "result": p["result"], "native_instructions": p.get("native_instructions_delta")} for p in phases[1:]], "logs": d["final"].get("logs")})
 pathlib.Path(sys.argv[2]).write_text(json.dumps({"passed": ok, "apks": out}, indent=2))
-print(json.dumps({"passed": ok, "apks": [(a["apk"], a["passed"], a["native_instructions"]) for a in out]}))
+print(json.dumps({"passed": ok, "apks": [(a["apk"], a["passed"], a["native_instructions"]) for a in out], "abi": abi}))
+for a in out:
+    print(a["apk"], "guest:", a["abi"], "JNI instruction deltas:", [p["native_instructions"] for p in a["jni_calls"]],
+          "sha256:", a["sha256"], "results:", [str(p["result"]["value"])[:100] for p in a["jni_calls"]] if a["passed"] else "failed")
 sys.exit(0 if ok else 1)
 PY

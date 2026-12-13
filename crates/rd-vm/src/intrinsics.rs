@@ -24,10 +24,6 @@ const ATOMIC_REF: &str = "Ljava/util/concurrent/atomic/AtomicReference;";
 /// Java (overflow silencioso — wrapping). VM single-threaded ⇒ CAS exato.
 const ATOMIC_INT: &str = "Ljava/util/concurrent/atomic/AtomicInteger;";
 const ATOMIC_REF_ARRAY: &str = "Ljava/util/concurrent/atomic/AtomicReferenceArray;";
-/// M8: décimo gap do launch real (`Executors.newFixedThreadPool`). A VM é
-/// single-threaded: substituto honesto é um executor que roda Runnables/
-/// Callables INLINE (síncrono/determinístico), ignorando tamanho de pool e
-/// ThreadFactory; `submit` devolve Future já completado.
 /// M8: views/iteradores (13º gap: `LinkedHashMap.entrySet`). Views são
 /// SNAPSHOTS independentes da coleção de origem (em Java são vivas — desvio
 /// documentado); ordem = ordem de inserção (estado é Vec).
@@ -43,7 +39,7 @@ const EXECUTOR_SVC: &str = "Ljava/util/concurrent/ExecutorService;";
 const FORK_JOIN_POOL: &str = "Ljava/util/concurrent/ForkJoinPool;";
 /// `new ThreadPoolExecutor(...)` (CameraX builds its own executor this way).
 /// It is the same inline executor as `Executors.newFixedThreadPool`: the VM is
-/// single-threaded, so pool size, keep-alive, queue, factory and rejection
+/// single-threaded, so pool size, keep-alive, queue and custom rejection
 /// handler are accepted and not applied (documented in `compat_gaps`).
 const THREAD_POOL_EXECUTOR: &str = "Ljava/util/concurrent/ThreadPoolExecutor;";
 const ABSTRACT_EXECUTOR_SERVICE: &str = "Ljava/util/concurrent/AbstractExecutorService;";
@@ -1335,7 +1331,7 @@ fn call_static_intrinsic_rooted(
             Ok(Some(Value::Obj(r)))
         }
         // M8: fábricas de thread pool → executor host (execução inline).
-        // Tamanho do pool e ThreadFactory são ignorados (VM single-threaded).
+        // O tamanho do pool é ignorado (VM single-threaded).
         // `Executors.defaultThreadFactory()`: fábrica host que cria `Thread`
         // para cada tarefa (ver `DEFAULT_TF`). Executores inline a usam em
         // `execute`/`submit` (`exec_run_task`), como o pool real faz por thread.
@@ -2806,6 +2802,68 @@ fn exec_run_task(
     exec_run_inline(vm, r)
 }
 
+/// Um executor serial pode chamar `execute` no `finally` de `run`. Rodar a
+/// próxima tarefa antes do retorno cresceria a pilha a cada elo da cadeia.
+fn exec_dispatch_task(
+    vm: &mut Engine,
+    executor: crate::heap::ObjRef,
+    task: crate::heap::ObjRef,
+    name: &str,
+    sig: &str,
+    args: &[Value],
+) -> Result<Option<Value>, VmExit> {
+    use std::collections::hash_map::Entry;
+
+    if exec_is_shutdown(vm, executor) {
+        let rejected = "Ljava/util/concurrent/RejectedExecutionException;";
+        return Err(vm.vm_exception(rejected, "executor shut down")?.into());
+    }
+    let outer = match vm.threads.executor_queues.entry(executor) {
+        Entry::Occupied(mut entry) if name == "execute" => {
+            entry.get_mut().push_back(task);
+            return Ok(Some(Value::Null));
+        }
+        // `submit` precisa do resultado antes de construir o Future concluído.
+        Entry::Occupied(_) => false,
+        Entry::Vacant(entry) => {
+            entry.insert(Default::default());
+            true
+        }
+    };
+    let mut result = if sig.starts_with("(Ljava/util/concurrent/Callable;") {
+        exec_call_inline(vm, task)
+    } else {
+        let value = args.get(1).cloned().unwrap_or(Value::Null);
+        exec_run_task(vm, executor, task).map(|()| value)
+    };
+    if outer {
+        // Uma exceção Java não cancela trabalhos já aceitos. O escopo host
+        // mantém o retorno/exceção DEX vivo até o fim dos callbacks.
+        // Erros da VM (inclusive park e fuel) interrompem o drain imediatamente.
+        while !matches!(result, Err(VmExit::Error(_))) {
+            let queues = &mut vm.threads.executor_queues;
+            let Some(next) = queues.get_mut(&executor).and_then(|q| q.pop_front()) else {
+                break;
+            };
+            match exec_run_task(vm, executor, next) {
+                Err(err @ VmExit::Error(_)) => result = Err(err),
+                Err(err) if result.is_ok() => result = Err(err),
+                _ => {}
+            }
+        }
+        vm.threads.executor_queues.remove(&executor);
+    }
+    if name == "submit" {
+        exec_completed_future(vm, result?)
+    } else {
+        result.map(Some)
+    }
+}
+
+fn exec_is_shutdown(vm: &Engine, recv: crate::heap::ObjRef) -> bool {
+    matches!(vm.heap.get_field(recv, "exec_shutdown"), Ok(Value::Int(1)))
+}
+
 /// Roda `Callable.call()` inline e devolve o valor produzido.
 fn exec_call_inline(vm: &mut Engine, r: crate::heap::ObjRef) -> Result<Value, VmExit> {
     let rclass = vm.heap.class_of(r)?.to_string();
@@ -2915,58 +2973,41 @@ fn exec_intrinsic(
                 None => Ok(Some(Value::Null)),
             }
         }
-        ("execute", _) => {
-            let Some(r) = args[0].as_ref()? else {
-                return Err(exec_npe("execute sem runnable"));
+        ("execute" | "submit", _) => {
+            let Some(task) = args[0].as_ref()? else {
+                return Err(exec_npe("executor sem tarefa"));
             };
-            exec_run_task(vm, recv, r)?;
-            Ok(Some(Value::Null))
+            exec_dispatch_task(vm, recv, task, name, sig, args)
         }
-        ("submit", "(Ljava/lang/Runnable;)Ljava/util/concurrent/Future;") => {
-            let Some(r) = args[0].as_ref()? else {
-                return Err(exec_npe("submit sem runnable"));
-            };
-            exec_run_task(vm, recv, r)?;
-            exec_completed_future(vm, Value::Null)
-        }
-        ("submit", "(Ljava/lang/Runnable;Ljava/lang/Object;)Ljava/util/concurrent/Future;") => {
-            let Some(r) = args[0].as_ref()? else {
-                return Err(exec_npe("submit sem runnable"));
-            };
-            exec_run_task(vm, recv, r)?;
-            exec_completed_future(vm, args[1].clone())
-        }
-        ("submit", "(Ljava/util/concurrent/Callable;)Ljava/util/concurrent/Future;") => {
-            let Some(r) = args[0].as_ref()? else {
-                return Err(exec_npe("submit sem callable"));
-            };
-            let v = exec_call_inline(vm, r)?;
-            exec_completed_future(vm, v)
-        }
-        ("shutdown", _) => {
-            crate::err::put_field_result(vm.heap.put_field(recv, "exec_shutdown", Value::Int(1)))?;
-            Ok(Some(Value::Null))
-        }
-        ("shutdownNow", _) => {
+        ("shutdown" | "shutdownNow", _) => {
             use crate::framework::HostObj;
-            crate::err::put_field_result(vm.heap.put_field(recv, "exec_shutdown", Value::Int(1)))?;
-            // execução é inline ⇒ nunca há fila pendente → lista vazia
+            // ForkJoinPool.commonPool() não pertence ao chamador.
+            let key = (FORK_JOIN_POOL.to_string(), "commonPool".to_string());
+            let common = vm.statics.get(&key) == Some(&Value::Obj(recv));
+            if !common {
+                let flag = vm.heap.put_field(recv, "exec_shutdown", Value::Int(1));
+                crate::err::put_field_result(flag)?;
+            }
+            if name == "shutdown" {
+                return Ok(Some(Value::Null));
+            }
             let l = vm.heap.alloc_instance(ARRAY_LIST.to_string(), vec![])?;
-            vm.fw.objects.insert(l, HostObj::List { elems: Vec::new() });
+            let elems = match vm.threads.executor_queues.get_mut(&recv) {
+                Some(pending) if !common => pending.drain(..).map(Value::Obj).collect(),
+                _ => Vec::new(),
+            };
+            vm.fw.objects.insert(l, HostObj::List { elems });
             Ok(Some(Value::Obj(l)))
         }
-        ("awaitTermination", "(JLjava/util/concurrent/TimeUnit;)Z") => {
-            if matches!(args.get(1), None | Some(Value::Null) | Some(Value::Int(0))) {
+        ("isShutdown" | "isTerminated" | "awaitTermination", _) => {
+            if name == "awaitTermination"
+                && matches!(args.get(1), None | Some(Value::Null) | Some(Value::Int(0)))
+            {
                 return Err(exec_npe("unit"));
             }
-            let down =
-                matches!(vm.heap.get_field(recv, "exec_shutdown"), Ok(Value::Int(v)) if v != 0);
-            Ok(Some(Value::Int(down as i32)))
-        }
-        ("isShutdown", _) | ("isTerminated", _) => {
-            let down =
-                matches!(vm.heap.get_field(recv, "exec_shutdown"), Ok(Value::Int(v)) if v != 0);
-            Ok(Some(Value::Int(down as i32)))
+            let idle = !vm.threads.executor_queues.contains_key(&recv);
+            let state = exec_is_shutdown(vm, recv) && (name == "isShutdown" || idle);
+            Ok(Some(Value::Int(i32::from(state))))
         }
         _ => Ok(None),
     }
@@ -7215,10 +7256,8 @@ fn instance_intrinsic_core(
         }
 
         // ── ExecutorService/Future host (M8) ────────────────────────────────
-        // Execução INLINE: execute/submit rodam o Runnable/Callable na hora
-        // (determinístico; tamanho do pool irrelevante). Exceções propagam
-        // imediatamente (em Java seriam capturadas no Future) — desvio
-        // documentado em compat_gaps.
+        // `execute` reentrante entra na fila do mesmo executor. `submit`
+        // permanece síncrono porque o Future host já nasce concluído.
         // `HandlerExecutor` (Context.getMainExecutor) não roda inline: enfileira no
         // main looper (braço em `framework.rs`). Rodar inline aqui trocaria
         // `Thread.currentThread()` para a thread de worker, e
