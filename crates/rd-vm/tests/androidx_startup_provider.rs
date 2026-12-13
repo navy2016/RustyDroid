@@ -307,7 +307,7 @@ fn bundled_room_migration_container_constructor_and_add_migrations_use_dex() {
         vec!["[Landroidx/room/migration/Migration;".into()],
     );
     let add_migrations = dex.method_idx(container_class, add_proto, "addMigrations");
-    let mut add_units = op12x(0x12, 0, 11);
+    let mut add_units = op21s(0x13, 0, 11);
     add_units.extend(op22c(0x59, 0, 1, added));
     add_units.extend(op10x(0x0e));
     let add_code = dex.code(3, 2, 0, add_units);
