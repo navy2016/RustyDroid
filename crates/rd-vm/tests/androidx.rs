@@ -1184,6 +1184,7 @@ fn dex_startup_multidex_fileprovider_permissions_cancellation() {
     );
     let get_instance_proto =
         dex.proto_idx(APP_INITIALIZER, vec!["Landroid/content/Context;".into()]);
+    let _get_instance = dex.method_idx(APP_INITIALIZER, get_instance_proto, "getInstance");
     let constructor_proto = dex.proto_idx("V", vec![]);
     let constructor = dex.method_idx(APP_INITIALIZER, constructor_proto, "<init>");
     let app_initializer_type = dex.type_idx(APP_INITIALIZER);

@@ -287,18 +287,36 @@ fn room_migration_container_uses_host_path_when_room_dex_is_absent() {
 fn bundled_room_migration_container_constructor_and_add_migrations_use_dex() {
     let container_class = "Landroidx/room/RoomDatabase$MigrationContainer;";
     let mut dex = DexBuilder::new();
-    let container = dex.class(container_class, "Ljava/lang/Object;");
+    let container_class_idx = dex.class(container_class, "Ljava/lang/Object;");
+    dex.instance_field(container_class_idx, "initialized", "I");
+    dex.instance_field(container_class_idx, "added", "I");
+    let initialized = dex.field_idx(container_class, "I", "initialized");
+    let added = dex.field_idx(container_class, "I", "added");
     let constructor_proto = dex.proto_idx("V", vec![]);
     let constructor = dex.method_idx(container_class, constructor_proto, "<init>");
-    let constructor_code = dex.code(1, 1, 0, op10x(0x0e));
-    dex.direct(container, "<init>", "V", vec![], ACC_PUBLIC, Some(constructor_code));
-    let add_proto =
-        dex.proto_idx("V", vec!["[Landroidx/room/migration/Migration;".into()]);
-    let mut add_code = op11n(0x12, 0, 11);
-    add_code.extend(op11x(0x11, 0));
-    let add_code = dex.code(2, 2, 0, add_code);
+    let mut constructor_units = op11n(0x12, 0, 7);
+    constructor_units.extend(op22c(0x59, 0, 1, initialized));
+    constructor_units.extend(op10x(0x0e));
+    let constructor_code = dex.code(2, 1, 0, constructor_units);
+    dex.direct(
+        container_class_idx,
+        "<init>",
+        "V",
+        vec![],
+        ACC_PUBLIC,
+        Some(constructor_code),
+    );
+    let add_proto = dex.proto_idx(
+        "V",
+        vec!["[Landroidx/room/migration/Migration;".into()],
+    );
+    let add_migrations = dex.method_idx(container_class, add_proto, "addMigrations");
+    let mut add_units = op11n(0x12, 0, 11);
+    add_units.extend(op22c(0x59, 0, 1, added));
+    add_units.extend(op10x(0x0e));
+    let add_code = dex.code(3, 2, 0, add_units);
     dex.r#virtual(
-        container,
+        container_class_idx,
         "addMigrations",
         "V",
         vec!["[Landroidx/room/migration/Migration;"],
@@ -306,10 +324,11 @@ fn bundled_room_migration_container_constructor_and_add_migrations_use_dex() {
         Some(add_code),
     );
     let mut engine = engine_of(&dex);
-    let builder = engine
-        .heap
-        .alloc_instance(ROOM_BUILDER.to_string(), Vec::new())
-        .unwrap();
+    let container = engine.new_dex_instance_pub(container_class).unwrap();
+    assert_eq!(
+        engine.heap.get_field(container, "initialized").unwrap(),
+        Value::Int(7)
+    );
     let migrations = Value::Obj(
         engine
             .heap
@@ -320,24 +339,18 @@ fn bundled_room_migration_container_constructor_and_add_migrations_use_dex() {
             )
             .unwrap(),
     );
-    rd_vm::m8::call_m8_instance(
-        &mut engine,
-        ROOM_BUILDER,
-        "addMigrations",
-        "([Landroidx/room/migration/Migration;)V",
-        builder,
-        &[migrations],
-    )
-    .unwrap();
-    let Value::Obj(container) = engine
-        .heap
-        .get_field(builder, "m8_room_migrations")
-        .unwrap()
-    else {
-        panic!("Room migration container missing");
-    };
-    assert_eq!(engine.heap.class_of(container).unwrap(), container_class);
-    assert!(engine.cp.find_class(container_class).is_some());
+    engine
+        .invoke_instance(
+            container,
+            "addMigrations",
+            "([Landroidx/room/migration/Migration;)V",
+            &[migrations],
+        )
+        .unwrap();
+    assert_eq!(
+        engine.heap.get_field(container, "added").unwrap(),
+        Value::Int(11)
+    );
 }
 
 #[test]
