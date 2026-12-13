@@ -1735,7 +1735,8 @@ pub(crate) fn builtin_hierarchy(class: &str) -> Option<&'static [&'static str]> 
         "Landroidx/work/ListenableWorker$Result;" => Some(OBJECT),
         "Landroidx/work/WorkerParameters;" => Some(OBJECT),
         "Landroidx/room/RoomDatabase;" => Some(OBJECT),
-        "Landroidx/room/RoomDatabase$Builder;" => Some(OBJECT),
+        "Landroidx/room/RoomDatabase$Builder;"
+        | "Landroidx/room/RoomDatabase$MigrationContainer;" => Some(OBJECT),
         // ── S7 (Apêndice D): hierarquias AndroidX/Material conhecidas ────
         // Cadeias FIXAS upstream (não dependem do app): permitem que o
         // LayoutInflater e os casts/check-cast resolvam widgets AndroidX

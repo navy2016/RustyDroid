@@ -3554,7 +3554,11 @@ fn room_migration_container(vm: &mut Engine, builder: ObjRef) -> Result<ObjRef, 
     if let Ok(Value::Obj(c)) = vm.heap.get_field(builder, ROOM_MIGRATIONS_FIELD) {
         return Ok(c);
     }
-    let c = vm.new_dex_instance_pub(ROOM_MIGRATION_CONTAINER)?;
+    let c = if vm.cp.find_class(ROOM_MIGRATION_CONTAINER).is_some() {
+        vm.new_dex_instance_pub(ROOM_MIGRATION_CONTAINER)?
+    } else {
+        alloc(vm, ROOM_MIGRATION_CONTAINER)?
+    };
     room_set(vm, builder, ROOM_MIGRATIONS_FIELD, Value::Obj(c))?;
     Ok(c)
 }
