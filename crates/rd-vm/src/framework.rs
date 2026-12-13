@@ -57,6 +57,7 @@ const COMPOUND_BUTTON: &str = "Landroid/widget/CompoundButton;";
 pub(crate) const IMAGE_BUTTON: &str = "Landroid/widget/ImageButton;";
 const CHECKED_LISTENER_SIG: &str = "(Landroid/widget/CompoundButton$OnCheckedChangeListener;)V";
 pub const LINEARLAYOUT: &str = "Landroid/widget/LinearLayout;";
+pub(crate) const RELATIVE_LAYOUT: &str = "Landroid/widget/RelativeLayout;";
 pub const FRAMELAYOUT: &str = "Landroid/widget/FrameLayout;";
 pub const HANDLER: &str = "Landroid/os/Handler;";
 /// Executor do `Context.getMainExecutor()`: implementa `java/util/concurrent/Executor`.
@@ -287,6 +288,196 @@ fn resolve_measure_size(desired: i32, spec: i32) -> i32 {
         MEASURE_SPEC_AT_MOST => desired.max(0).min(size),
         _ => desired.max(0),
     }
+}
+
+#[derive(Clone, Copy)]
+struct RelativeChild {
+    view: ObjRef,
+    id: i32,
+    above: i32,
+    below: i32,
+    top: bool,
+    bottom: bool,
+}
+
+// Resolve the vertical dependency graph before measuring: an anchor can be
+// declared after its dependents, and a chain must not recurse on the host stack.
+fn relative_order(vm: &mut Engine, parent: ObjRef) -> Result<Vec<RelativeChild>, VmExit> {
+    use crate::window::{ABOVE, ALIGN_PARENT_BOTTOM, ALIGN_PARENT_TOP, BELOW};
+    let mut ids = HashMap::new();
+    let mut children = Vec::new();
+    for view in view_children(vm, parent) {
+        let Some(HostObj::View { id, vis, .. }) = vm.fw.get(view) else {
+            continue;
+        };
+        if *vis == Vis::Gone {
+            continue;
+        }
+        if *id != 0 && *id != -1 {
+            ids.insert(*id, children.len());
+        }
+        let rules = crate::window::child_rules(vm, view)?;
+        let rule = |i: usize| match rules.get(i) {
+            Some(Value::Int(value)) => *value,
+            _ => 0,
+        };
+        children.push(RelativeChild {
+            view,
+            id: *id,
+            above: rule(ABOVE),
+            below: rule(BELOW),
+            top: rule(ALIGN_PARENT_TOP) != 0,
+            bottom: rule(ALIGN_PARENT_BOTTOM) != 0,
+        });
+    }
+    let mut pending = vec![0usize; children.len()];
+    let mut dependents = vec![Vec::new(); children.len()];
+    let mut ready = Vec::new();
+    for (i, child) in children.iter().enumerate() {
+        for anchor in [child.above, child.below] {
+            if let Some(&index) = ids.get(&anchor) {
+                dependents[index].push(i);
+                pending[i] += 1;
+            }
+        }
+        if pending[i] == 0 {
+            ready.push(i);
+        }
+    }
+    let mut order = Vec::with_capacity(children.len());
+    while let Some(&index) = ready.get(order.len()) {
+        order.push(children[index]);
+        for &i in &dependents[index] {
+            pending[i] -= 1;
+            if pending[i] == 0 {
+                ready.push(i);
+            }
+        }
+    }
+    if order.len() != children.len() {
+        let class = "Ljava/lang/IllegalStateException;";
+        let message = "Circular dependencies in RelativeLayout";
+        return Err(vm.vm_exception(class, message)?.into());
+    }
+    Ok(order)
+}
+
+fn measure_relative_children(
+    vm: &mut Engine,
+    parent: ObjRef,
+    children: &[RelativeChild],
+    ws: i32,
+    hs: i32,
+) -> Result<(i32, i32), VmExit> {
+    let left = property_int(vm, parent, "paddingLeft", 0);
+    let right = property_int(vm, parent, "paddingRight", 0);
+    let top = property_int(vm, parent, "paddingTop", 0);
+    let bottom = property_int(vm, parent, "paddingBottom", 0);
+    let padding = top.saturating_add(bottom);
+    let limit = if hs & MEASURE_SPEC_MODE_MASK == 0 {
+        MEASURE_SPEC_SIZE_MASK
+    } else {
+        hs & MEASURE_SPEC_SIZE_MASK
+    };
+    let end = limit.saturating_sub(bottom);
+    let mut spans: HashMap<i32, (i32, i32)> = HashMap::new();
+    let mut width = 0;
+    let mut height = 0;
+    for child in children {
+        let v = child.view;
+        let start = spans.get(&child.below).map(|s| s.1);
+        let stop = spans.get(&child.above).map(|s| s.0);
+        let lo = start.filter(|_| !child.top).unwrap_or(top);
+        let hi = stop.filter(|_| !child.bottom).unwrap_or(end);
+        let from_top = child.top || start.is_some();
+        let from_bottom = child.bottom || stop.is_some();
+        let before = layout_param_int(vm, v, "topMargin", 0);
+        let after = layout_param_int(vm, v, "bottomMargin", 0);
+        let margins = before.saturating_add(after);
+        let space = hi.saturating_sub(lo).max(0);
+        let used = end.saturating_sub(top).saturating_sub(space);
+        let args = [
+            Value::Obj(v),
+            Value::Int(ws),
+            Value::Int(0),
+            Value::Int(hs),
+            Value::Int(used),
+        ];
+        let available = space.saturating_sub(margins).max(0);
+        let exact = (from_top && from_bottom).then_some(available);
+        measure_child_with_margins_override(vm, parent, &args, None, exact)?;
+        let h = measured_dimension(vm, v, "MeasuredHeight");
+        let w = measured_dimension(vm, v, "MeasuredWidth");
+        let y = if from_bottom && !from_top {
+            hi.saturating_sub(after).saturating_sub(h)
+        } else {
+            lo.saturating_add(before)
+        };
+        if child.id != 0 && child.id != -1 {
+            let first = y.saturating_sub(before);
+            let last = y.saturating_add(h).saturating_add(after);
+            spans.insert(child.id, (first, last));
+        }
+        let key = (v, "rd_relative_y".into());
+        vm.view_props.insert(key, Value::Int(y));
+        let start_margin = layout_param_int(vm, v, "leftMargin", 0);
+        let end_margin = layout_param_int(vm, v, "rightMargin", 0);
+        let horizontal = start_margin.saturating_add(end_margin);
+        width = width.max(w.saturating_add(horizontal));
+        let outside = used.saturating_add(margins);
+        height = height.max(h.saturating_add(outside));
+    }
+    let width = width.saturating_add(left).saturating_add(right);
+    Ok((width, height.saturating_add(padding)))
+}
+
+fn relative_layout_on_measure(
+    vm: &mut Engine,
+    parent: ObjRef,
+    args: &[Value],
+) -> Result<Option<Value>, VmExit> {
+    let [width, height] = args else {
+        return Ok(None);
+    };
+    let (ws, hs) = (width.as_int()?, height.as_int()?);
+    let children = relative_order(vm, parent)?;
+    let (w, h) = measure_relative_children(vm, parent, &children, ws, hs)?;
+    let min_w = suggested_minimum(vm, parent, "mMinWidth", "getMinimumWidth")?;
+    let min_h = suggested_minimum(vm, parent, "mMinHeight", "getMinimumHeight")?;
+    let w = resolve_measure_size(w.max(min_w), ws);
+    let h = resolve_measure_size(h.max(min_h), hs);
+    if ws & MEASURE_SPEC_MODE_MASK != MEASURE_SPEC_EXACTLY
+        || hs & MEASURE_SPEC_MODE_MASK != MEASURE_SPEC_EXACTLY
+    {
+        let fixed_w = MEASURE_SPEC_EXACTLY | w.min(MEASURE_SPEC_SIZE_MASK);
+        let fixed_h = MEASURE_SPEC_EXACTLY | h.min(MEASURE_SPEC_SIZE_MASK);
+        measure_relative_children(vm, parent, &children, fixed_w, fixed_h)?;
+    }
+    let dims = [("MeasuredWidth", w), ("MeasuredHeight", h)];
+    for (key, value) in dims {
+        let field = (parent, key.into());
+        vm.view_props.insert(field, Value::Int(value));
+    }
+    Ok(Some(Value::Null))
+}
+
+fn relative_layout_on_layout(vm: &mut Engine, parent: ObjRef) -> Result<Option<Value>, VmExit> {
+    let left = property_int(vm, parent, "paddingLeft", 0);
+    for child in view_children(vm, parent) {
+        if is_gone(vm, child) {
+            continue;
+        }
+        let margin = layout_param_int(vm, child, "leftMargin", 0);
+        let x = left.saturating_add(margin);
+        let y = property_int(vm, child, "rd_relative_y", 0);
+        let w = measured_dimension(vm, child, "MeasuredWidth");
+        let h = measured_dimension(vm, child, "MeasuredHeight");
+        let right = x.saturating_add(w);
+        let bottom = y.saturating_add(h);
+        let args = [x, y, right, bottom].map(Value::Int);
+        vm.invoke_instance(child, "layout", "(IIII)V", &args)?;
+    }
+    Ok(Some(Value::Null))
 }
 
 /// Native FrameLayout measurement: measure visible children with their
@@ -4432,6 +4623,16 @@ fn call_host_instance_rooted(
         // only sets defaults, which the host model does not need.
         ("Landroid/view/animation/Animation;", "<init>") if sig == "()V" => Ok(Some(Value::Null)),
         // Headless device: the only user (0) is unlocked and running.
+        ("Landroid/os/UserManager;", "getSerialNumberForUser")
+            if sig == "(Landroid/os/UserHandle;)J" =>
+        {
+            let Some(Value::Obj(user)) = args.first() else {
+                let class = "Ljava/lang/NullPointerException;";
+                return Err(vm.vm_exception(class, "user")?.into());
+            };
+            let id = vm.heap.get_field(*user, "mHandle")?.as_int()?;
+            Ok(Some(Value::Long(if id == 0 { 0 } else { -1 })))
+        }
         ("Landroid/os/UserManager;", "isUserUnlocked") if sig == "()Z" => Ok(Some(Value::Int(1))),
         ("Landroid/os/UserManager;", "isUserRunning") if sig == "(Landroid/os/UserHandle;)Z" => {
             Ok(Some(Value::Int(1)))
@@ -4868,7 +5069,7 @@ fn call_host_instance_rooted(
                 Some(value) => value.clone(),
             };
             crate::err::put_field_result(vm.heap.put_field(recv, "mLayoutParams", params))?;
-            vm.fw.traversal_pending = true;
+            crate::view_layout::request_layout(vm, recv);
             Ok(Some(Value::Null))
         }
 
@@ -5426,6 +5627,9 @@ fn call_host_instance_rooted(
             FRAMELAYOUT | "Landroid/widget/HorizontalScrollView;" | "Landroid/widget/ScrollView;",
             "onMeasure",
         ) if sig == "(II)V" && is_view(vm) => frame_layout_on_measure(vm, recv, args),
+        (RELATIVE_LAYOUT, "onMeasure") if sig == "(II)V" && is_view(vm) => {
+            relative_layout_on_measure(vm, recv, args)
+        }
         (LINEARLAYOUT, "onMeasure") if sig == "(II)V" && is_view(vm) => {
             linear_layout_on_measure(vm, recv, args)
         }
@@ -5433,6 +5637,9 @@ fn call_host_instance_rooted(
             FRAMELAYOUT | "Landroid/widget/HorizontalScrollView;" | "Landroid/widget/ScrollView;",
             "onLayout",
         ) if sig == "(ZIIII)V" && is_view(vm) => frame_layout_on_layout(vm, recv, args),
+        (RELATIVE_LAYOUT, "onLayout") if sig == "(ZIIII)V" && is_view(vm) => {
+            relative_layout_on_layout(vm, recv)
+        }
         (LINEARLAYOUT, "onLayout") if sig == "(ZIIII)V" && is_view(vm) => {
             linear_layout_on_layout(vm, recv, args)
         }

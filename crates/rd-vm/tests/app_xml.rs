@@ -773,6 +773,133 @@ fn scroll_progress_and_radio_shorthands_inflate_as_host_views() {
 }
 
 #[test]
+fn relative_layout_remeasures_after_dex_moves_the_anchor_to_the_other_edge() {
+    const LP: &str = "Landroid/widget/RelativeLayout$LayoutParams;";
+    const VIEW: &str = "Landroid/view/View;";
+    const BASE: &str = "Landroid/view/ViewGroup$LayoutParams;";
+    const PROBE: &str = "LRelativeProbe;";
+    let mut b = DexBuilder::new();
+    let probe = b.class(PROBE, "Ljava/lang/Object;");
+    let p = b.proto_idx(BASE, vec![]);
+    let get = b.method_idx(VIEW, p, "getLayoutParams");
+    let p = b.proto_idx("V", vec![BASE.into()]);
+    let set = b.method_idx(VIEW, p, "setLayoutParams");
+    let p = b.proto_idx("V", vec!["I".into()]);
+    let remove = b.method_idx(LP, p, "removeRule");
+    let align = b.method_idx(LP, p, "addRule");
+    let p = b.proto_idx("V", vec!["I".into(), "I".into()]);
+    let anchor = b.method_idx(LP, p, "addRule");
+    let lp_type = b.type_idx(LP);
+    let moves = [("down", 10, 12, 3, 2), ("up", 12, 10, 2, 3)];
+    for (name, old, new, old_side, new_side) in moves {
+        let mut code = op35c(0x6e, 1, get, [3, 0, 0, 0, 0]);
+        code.extend(op11x(0x0c, 0));
+        code.extend(op21c(0x1f, 0, lp_type));
+        code.extend(op21s(0x13, 1, old));
+        code.extend(op35c(0x6e, 2, remove, [0, 1, 0, 0, 0]));
+        code.extend(op21s(0x13, 1, new));
+        code.extend(op35c(0x6e, 2, align, [0, 1, 0, 0, 0]));
+        code.extend(op35c(0x6e, 2, set, [3, 0, 0, 0, 0]));
+        code.extend(op35c(0x6e, 1, get, [4, 0, 0, 0, 0]));
+        code.extend(op11x(0x0c, 0));
+        code.extend(op21c(0x1f, 0, lp_type));
+        code.extend(op11n(0x12, 1, old_side));
+        code.extend(op35c(0x6e, 2, remove, [0, 1, 0, 0, 0]));
+        code.extend(op11n(0x12, 1, new_side));
+        code.extend(op31i(0x14, 2, ID_TV));
+        code.extend(op35c(0x6e, 3, anchor, [0, 1, 2, 0, 0]));
+        code.extend(op35c(0x6e, 2, set, [4, 0, 0, 0, 0]));
+        code.extend(op10x(0x0e));
+        b.direct(
+            probe,
+            name,
+            "V",
+            vec![VIEW, VIEW],
+            ACC_PUBLIC | ACC_STATIC,
+            Some(b.code(5, 2, 3, code)),
+        );
+    }
+    for reverse in [false, true] {
+        let tabs = AxNode::new(
+            "TextView",
+            vec![
+                a(true, "id", AxVal::Ref(ID_TV as u32)),
+                a(true, "text", AxVal::Str("Tabs".into())),
+                a(true, "layout_width", AxVal::Int(-1)),
+                a(true, "layout_height", AxVal::Int(-2)),
+                a(true, "layout_alignParentTop", AxVal::Bool(true)),
+            ],
+            vec![],
+        );
+        let page = AxNode::new(
+            "View",
+            vec![
+                a(true, "id", AxVal::Ref(ID_BTN as u32)),
+                a(true, "layout_width", AxVal::Int(-1)),
+                a(true, "layout_height", AxVal::Int(-1)),
+                a(true, "layout_below", AxVal::Ref(ID_TV as u32)),
+            ],
+            vec![],
+        );
+        let mut rows = vec![tabs, page];
+        if reverse {
+            rows.reverse();
+        }
+        let root = AxNode::new("RelativeLayout", vec![], rows);
+        let apk = build_fixture(vec![("tabs", root)]);
+        let mut vm = engine_of(&b);
+        vm.set_resources(rd_apk::Apk::from_bytes(apk).unwrap());
+        let class = "Landroid/app/Activity;";
+        let activity = vm.heap.alloc_instance(class.into(), vec![]).unwrap();
+        vm.attach_host_state(class, activity).unwrap();
+        vm.fw.current_activity = Some(activity);
+        let layout = [Value::Int(LAYOUT_MAIN)];
+        let install = "setContentView";
+        let call = vm.invoke_instance(activity, install, "(I)V", &layout);
+        call.unwrap();
+        let find = "(I)Landroid/view/View;";
+        let [tabs, page] = [ID_TV, ID_BTN].map(|id| {
+            let args = [Value::Int(id)];
+            let value = vm.invoke_instance(activity, "findViewById", find, &args);
+            value.unwrap().as_ref().unwrap().unwrap()
+        });
+        let params = |vm: &rd_vm::Engine, v| {
+            let p = vm.heap.get_field(v, "mLayoutParams").unwrap();
+            p.as_ref().unwrap().unwrap()
+        };
+        let lp = params(&vm, tabs);
+        assert_eq!(vm.heap.class_of(lp).unwrap(), LP);
+        let args = [Value::Obj(tabs), Value::Obj(page)];
+        let sig = format!("({VIEW}{VIEW})V");
+        let (w, h) = vm.viewport_px();
+        let row = rd_vm::framework::ROW_H;
+        let positions = [("", 0, row), ("down", h - row, 0), ("up", 0, row)];
+        for (method, ty, py) in positions {
+            if !method.is_empty() {
+                vm.invoke_static(PROBE, method, &sig, &args).unwrap();
+            }
+            vm.ensure_laid_out().unwrap();
+            let tree = vm.view_tree().unwrap();
+            let tab = &tree.children[usize::from(reverse)];
+            let pager = &tree.children[usize::from(!reverse)];
+            assert_eq!(tab.bounds, (0, ty, w, row));
+            assert_eq!(pager.bounds, (0, py, w, h - row));
+            assert_eq!(vm.view_at_point(5, ty + 1).unwrap().text, "Tabs");
+            assert_eq!(params(&vm, tabs), lp);
+        }
+        let cycle = [Value::Int(3), Value::Int(ID_BTN)];
+        vm.invoke_instance(lp, "addRule", "(II)V", &cycle).unwrap();
+        let update = format!("({BASE})V");
+        let param = [Value::Obj(lp)];
+        let apply = "setLayoutParams";
+        vm.invoke_instance(tabs, apply, &update, &param).unwrap();
+        let err = vm.ensure_laid_out();
+        let illegal = "Ljava/lang/IllegalStateException;";
+        assert!(matches!(err, Err(VmExit::Exception(t)) if t.class == illegal));
+    }
+}
+
+#[test]
 fn inflater_preserves_linear_layout_child_weights() {
     use rd_vm::intrinsics::call_instance_intrinsic;
 

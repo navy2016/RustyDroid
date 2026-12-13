@@ -285,6 +285,81 @@ pub(crate) fn view_intrinsic(
     }
 }
 
+pub(crate) const RELATIVE_PARAMS: &str = "Landroid/widget/RelativeLayout$LayoutParams;";
+pub(crate) const ABOVE: usize = 2;
+pub(crate) const BELOW: usize = 3;
+pub(crate) const ALIGN_PARENT_TOP: usize = 10;
+pub(crate) const ALIGN_PARENT_BOTTOM: usize = 12;
+const RULE_COUNT: usize = 22;
+
+pub(crate) fn child_rules(vm: &Engine, view: ObjRef) -> Result<&[Value], VmExit> {
+    let Ok(Value::Obj(params)) = vm.heap.get_field(view, "mLayoutParams") else {
+        return Ok(&[]);
+    };
+    let Ok(Value::Obj(rules)) = vm.heap.get_field(params, "mRules") else {
+        return Ok(&[]);
+    };
+    Ok(vm.heap.as_array_elems(rules)?.0)
+}
+
+fn relative_rules(vm: &mut Engine, params: ObjRef) -> Result<ObjRef, VmExit> {
+    if let Ok(Value::Obj(rules)) = vm.heap.get_field(params, "mRules") {
+        if vm.heap.as_array_elems(rules)?.0.len() != RULE_COUNT {
+            let class = "Ljava/lang/ArrayIndexOutOfBoundsException;";
+            let error = vm.vm_exception(class, "invalid rule array")?;
+            return Err(error.into());
+        }
+        return Ok(rules);
+    }
+    let kind = crate::heap::ElemKind::Int;
+    let rules = vm.heap.alloc_array_zeroed(kind, RULE_COUNT, "[I")?;
+    crate::err::put_field_result(vm.heap.put_field(params, "mRules", Value::Obj(rules)))?;
+    Ok(rules)
+}
+
+pub(crate) fn set_relative_rule(
+    vm: &mut Engine,
+    params: ObjRef,
+    index: usize,
+    value: i32,
+) -> Result<(), VmExit> {
+    let rules = relative_rules(vm, params)?;
+    vm.heap.array_elems_mut(rules)?[index] = Value::Int(value);
+    Ok(())
+}
+
+fn relative_rule_call(
+    vm: &mut Engine,
+    params: ObjRef,
+    name: &str,
+    sig: &str,
+    args: &[Value],
+) -> Result<Option<Value>, VmExit> {
+    let value = match (name, sig, args) {
+        ("getRules", "()[I", []) => {
+            let rules = relative_rules(vm, params)?;
+            return Ok(Some(Value::Obj(rules)));
+        }
+        ("getRule", "(I)I", [_]) => None,
+        ("removeRule", "(I)V", [_]) => Some(0),
+        ("addRule", "(I)V", [_]) => Some(-1),
+        ("addRule", "(II)V", [_, anchor]) => Some(anchor.as_int()?),
+        _ => return Ok(None),
+    };
+    let index = args[0].as_int()? as usize;
+    if index >= RULE_COUNT {
+        let class = "Ljava/lang/ArrayIndexOutOfBoundsException;";
+        let error = vm.vm_exception(class, "RelativeLayout rule index")?;
+        return Err(error.into());
+    }
+    if let Some(value) = value {
+        set_relative_rule(vm, params, index, value)?;
+        return Ok(Some(Value::Null));
+    }
+    let rules = relative_rules(vm, params)?;
+    Ok(Some(vm.heap.as_array_elems(rules)?.0[index].clone()))
+}
+
 /// `android.view.ViewGroup$LayoutParams` family (`MarginLayoutParams`,
 /// `FrameLayout`/`LinearLayout`/`RelativeLayout`/`WindowManager`
 /// LayoutParams). Constructors store plain heap fields (`width`, `height`,
@@ -307,6 +382,11 @@ pub(crate) fn layout_params_intrinsic(
             .is_subtype(mref_class, "Landroid/view/ViewGroup$LayoutParams;");
     if !platform_layout_params && !androidx_layout_params {
         return Ok(None);
+    }
+    if mref_class == RELATIVE_PARAMS && name != "<init>" {
+        if let Some(v) = relative_rule_call(vm, recv, name, sig, args)? {
+            return Ok(Some(v));
+        }
     }
     let put = |vm: &mut Engine, f: &str, v: Value| -> Result<(), VmExit> {
         crate::err::put_field_result(vm.heap.put_field(recv, f, v))?;
@@ -362,6 +442,14 @@ pub(crate) fn layout_params_intrinsic(
                     .iter()
                     .map(|f| (*f, from(f)))
                     .collect();
+                    if mref_class == RELATIVE_PARAMS {
+                        if let Some(Value::Obj(rules)) = from("mRules") {
+                            let values = vm.heap.as_array_elems(rules)?.0.to_vec();
+                            let kind = crate::heap::ElemKind::Int;
+                            let copy = crate::arrays::new_array(vm, "[I", kind, values)?;
+                            put(vm, "mRules", copy)?;
+                        }
+                    }
                     put(vm, "width", w.unwrap_or(Value::Int(-2)))?;
                     put(vm, "height", h.unwrap_or(Value::Int(-2)))?;
                     for (f, v) in copied {

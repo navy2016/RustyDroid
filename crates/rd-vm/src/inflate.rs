@@ -257,11 +257,8 @@ fn layout_params_class(vm: &Engine, parent: ObjRef) -> Result<String, VmExit> {
         .is_subtype(parent_class, "Landroid/widget/FrameLayout;")
     {
         "Landroid/widget/FrameLayout$LayoutParams;"
-    } else if vm
-        .cp
-        .is_subtype(parent_class, "Landroid/widget/RelativeLayout;")
-    {
-        "Landroid/widget/RelativeLayout$LayoutParams;"
+    } else if vm.cp.is_subtype(parent_class, framework::RELATIVE_LAYOUT) {
+        crate::window::RELATIVE_PARAMS
     } else if vm.cp.is_subtype(
         parent_class,
         "Landroidx/coordinatorlayout/widget/CoordinatorLayout;",
@@ -347,6 +344,28 @@ fn assign_layout_params(
         )?;
     }
 
+    if params_class == crate::window::RELATIVE_PARAMS {
+        use crate::window::{ABOVE, ALIGN_PARENT_BOTTOM, ALIGN_PARENT_TOP, BELOW};
+        for (name, verb) in [("layout_above", ABOVE), ("layout_below", BELOW)] {
+            if let Some(attr) = layout_param_attr(elements, name) {
+                let id = resid_of(attr).unwrap_or(0);
+                crate::window::set_relative_rule(vm, params, verb, id as i32)?;
+            }
+        }
+        let align = [
+            ("layout_alignParentTop", ALIGN_PARENT_TOP),
+            ("layout_alignParentBottom", ALIGN_PARENT_BOTTOM),
+        ];
+        for (name, verb) in align {
+            if let Some(attr) = layout_param_attr(elements, name) {
+                let enabled = match &attr.value {
+                    AttrValue::Reference(res) => ref_bool(vm, name, *res)?,
+                    value => value.as_bool().unwrap_or(false),
+                };
+                crate::window::set_relative_rule(vm, params, verb, -i32::from(enabled))?;
+            }
+        }
+    }
     let margin_cap = caps.w.max(caps.h);
     let all = layout_margin(vm, elements, "layout_margin", margin_cap, 0)?;
     let horizontal = layout_margin(vm, elements, "layout_marginHorizontal", caps.w, all)?;
@@ -789,7 +808,7 @@ fn view_desc_of(name: &str) -> Result<String, VmExit> {
         "androidx.recyclerview.widget.RecyclerView" => crate::m8::RECYCLER,
         "RecyclerView" => crate::m8::RECYCLER,
         "FrameLayout" => framework::FRAMELAYOUT,
-        "RelativeLayout" => "Landroid/widget/RelativeLayout;",
+        "RelativeLayout" => framework::RELATIVE_LAYOUT,
         "ViewStub" => VIEW_STUB,
         "Chronometer" => "Landroid/widget/Chronometer;",
         "ProgressBar" => "Landroid/widget/ProgressBar;",

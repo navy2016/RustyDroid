@@ -1420,7 +1420,10 @@ fn set_mutation_supported(name: &str, sig: &str) -> bool {
         (name, sig),
         ("add" | "remove", "(Ljava/lang/Object;)Z")
             | ("clear", "()V")
-            | ("addAll" | "removeAll" | "retainAll", "(Ljava/util/Collection;)Z")
+            | (
+                "addAll" | "removeAll" | "retainAll",
+                "(Ljava/util/Collection;)Z"
+            )
             | ("removeIf", "(Ljava/util/function/Predicate;)Z")
     )
 }
@@ -6552,7 +6555,9 @@ fn instance_intrinsic_dispatch_full(
     // Interface calls can mutate the backing List in the bulk handler below.
     if recv_class == UNMODIFIABLE_SET && set_mutation_supported(name, sig) {
         let class = "Ljava/lang/UnsupportedOperationException;";
-        return Err(vm.vm_exception(class, "Collections.unmodifiableSet")?.into());
+        return Err(vm
+            .vm_exception(class, "Collections.unmodifiableSet")?
+            .into());
     }
     // collection bulk ops + AbstractList/AbstractCollection templates (jcollections.rs)
     if let Some(v) = crate::jcollections::instance_intrinsic(vm, mref_class, name, sig, recv, args)?

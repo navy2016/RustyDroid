@@ -1771,6 +1771,38 @@ fn gravity_apply_positions_and_fills_rects_in_ltr_and_rtl() {
 }
 
 #[test]
+fn relative_layout_rules_are_live_bounded_and_copied_independently() {
+    const LP: &str = "Landroid/widget/RelativeLayout$LayoutParams;";
+    let mut vm = engine_of(&DexBuilder::new());
+    let a = vm.heap.alloc_instance(LP.into(), vec![]).unwrap();
+    let b = vm.heap.alloc_instance(LP.into(), vec![]).unwrap();
+    let size = [Value::Int(-1), Value::Int(-2)];
+    vm.invoke_instance(a, "<init>", "(II)V", &size).unwrap();
+    let live = vm.invoke_instance(a, "getRules", "()[I", &[]).unwrap();
+    let array = live.as_ref().unwrap().unwrap();
+    assert_eq!(vm.heap.class_of(array).unwrap(), "[I");
+    let top = [Value::Int(10)];
+    vm.invoke_instance(a, "addRule", "(I)V", &top).unwrap();
+    let rules = vm.heap.as_array_elems(array).unwrap().0;
+    assert_eq!(rules.len(), 22);
+    assert_eq!(rules[10], Value::Int(-1));
+    let copy = format!("({LP})V");
+    let source = [Value::Obj(a)];
+    vm.invoke_instance(b, "<init>", &copy, &source).unwrap();
+    vm.invoke_instance(a, "removeRule", "(I)V", &top).unwrap();
+    for (lp, expected) in [(a, 0), (b, -1)] {
+        let result = vm.invoke_instance(lp, "getRule", "(I)I", &top);
+        assert_eq!(result.unwrap(), Value::Int(expected));
+    }
+    let bounds = "Ljava/lang/ArrayIndexOutOfBoundsException;";
+    for index in [-1, 22, i32::MAX] {
+        let args = [Value::Int(index)];
+        let err = vm.invoke_instance(a, "addRule", "(I)V", &args);
+        assert!(matches!(err, Err(VmExit::Exception(t)) if t.class == bounds));
+    }
+}
+
+#[test]
 fn frame_layout_measures_and_positions_children_with_padding_and_margins() {
     let mut e = engine_of(&DexBuilder::new());
     let parent = e
@@ -2444,6 +2476,49 @@ fn dex_package_context_is_limited_to_the_running_package() {
         };
         assert_eq!(t.class, expected);
     }
+}
+
+#[test]
+fn dex_user_serial_distinguishes_the_owner_from_unknown_profiles() {
+    const MANAGER: &str = "Landroid/os/UserManager;";
+    const USER: &str = "Landroid/os/UserHandle;";
+    const PROBE: &str = "LUserProbe;";
+    let mut b = DexBuilder::new();
+    let probe = b.class(PROBE, "Ljava/lang/Object;");
+    let proto = b.proto_idx("J", vec![USER.into()]);
+    let serial = b.method_idx(MANAGER, proto, "getSerialNumberForUser");
+    let mut code = op35c(0x6e, 2, serial, [2, 3, 0, 0, 0]);
+    code.extend(op11x(0x0b, 0));
+    code.extend(op11x(0x10, 0));
+    b.direct(
+        probe,
+        "serial",
+        "J",
+        vec![MANAGER, USER],
+        ACC_PUBLIC | ACC_STATIC,
+        Some(b.code(4, 2, 2, code)),
+    );
+    let mut vm = engine_of(&b);
+    let manager = vm.heap.alloc_instance(MANAGER.into(), vec![]).unwrap();
+    let sig = format!("({MANAGER}{USER})J");
+    let process = "Landroid/os/Process;";
+    let current = format!("(){USER}");
+    let me = vm.invoke_static(process, "myUserHandle", &current, &[]);
+    let args = [Value::Obj(manager), me.unwrap()];
+    let result = vm.invoke_static(PROBE, "serial", &sig, &args);
+    assert_eq!(result.unwrap(), Value::Long(0));
+    let of = format!("(I){USER}");
+    for (id, expected) in [(0, 0), (10, -1), (-1, -1)] {
+        let arg = [Value::Int(id)];
+        let handle = vm.invoke_static(USER, "of", &of, &arg).unwrap();
+        let args = [Value::Obj(manager), handle];
+        let serial = vm.invoke_static(PROBE, "serial", &sig, &args);
+        assert_eq!(serial.unwrap(), Value::Long(expected));
+    }
+    let args = [Value::Obj(manager), Value::Int(0)];
+    let err = vm.invoke_static(PROBE, "serial", &sig, &args);
+    let npe = "Ljava/lang/NullPointerException;";
+    assert!(matches!(err, Err(VmExit::Exception(t)) if t.class == npe));
 }
 
 #[test]

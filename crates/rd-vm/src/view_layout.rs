@@ -110,6 +110,17 @@ fn set_prop(vm: &mut Engine, v: ObjRef, k: &str, x: i32) {
     vm.view_props.insert((v, k.to_string()), Value::Int(x));
 }
 
+pub(crate) fn request_layout(vm: &mut Engine, recv: ObjRef) {
+    // The measure cache is per view, so invalidate the entire ancestor path.
+    let mut cur = Some(recv);
+    for _ in 0..64 {
+        let Some(v) = cur else { break };
+        set_prop(vm, v, "rd_layout_requested", 1);
+        cur = bounds(vm, v).and_then(|b| b.4);
+    }
+    vm.fw.traversal_pending = true;
+}
+
 /// `View.measure`: DEX `onMeasure` override or AOSP default.
 pub(crate) fn measure(vm: &mut Engine, v: ObjRef, ws: i32, hs: i32) -> Result<(), VmExit> {
     // Android View.measure semantics (ADR 008 Stage 1b): same specs and no
@@ -1399,14 +1410,7 @@ pub(crate) fn instance_intrinsic(
             Value::Int(i32::from(prop(vm, recv, "rd_laid_out").unwrap_or(0) != 0))
         }
         ("requestLayout" | "forceLayout", "()V") => {
-            // AOSP: requestLayout bubbles to the root, flagging each ancestor.
-            let mut cur = Some(recv);
-            for _ in 0..64 {
-                let Some(v) = cur else { break };
-                set_prop(vm, v, "rd_layout_requested", 1);
-                cur = bounds(vm, v).and_then(|b| b.4);
-            }
-            vm.fw.traversal_pending = true;
+            request_layout(vm, recv);
             Value::Null
         }
         ("invalidate" | "postInvalidate" | "postInvalidateOnAnimation", _)
@@ -1764,9 +1768,14 @@ pub(crate) fn instance_intrinsic(
             _,
         ) => Value::Int(0),
         ("generateDefaultLayoutParams", _) => {
-            let lp = vm
-                .heap
-                .alloc_instance("Landroid/view/ViewGroup$LayoutParams;".into(), Vec::new())?;
+            let class = vm.heap.class_of(recv)?;
+            let relative = crate::framework::RELATIVE_LAYOUT;
+            let params = if vm.cp.is_subtype(class, relative) {
+                crate::window::RELATIVE_PARAMS
+            } else {
+                "Landroid/view/ViewGroup$LayoutParams;"
+            };
+            let lp = vm.heap.alloc_instance(params.into(), Vec::new())?;
             crate::err::put_field_result(vm.heap.put_field(lp, "width", Value::Int(-2)))?;
             crate::err::put_field_result(vm.heap.put_field(lp, "height", Value::Int(-2)))?;
             Value::Obj(lp)
@@ -1828,12 +1837,16 @@ impl Engine {
         let zero_size = roots
             .iter()
             .any(|r| matches!(bounds(self, *r), Some((_, _, w, h, _)) if w <= 0 || h <= 0));
-        let never_laid_out = roots
-            .iter()
-            .any(|r| prop(self, *r, "rd_host_root").is_none());
+        let needs_layout = roots.iter().any(|r| {
+            let first = prop(self, *r, "rd_host_root").is_none();
+            first || prop(self, *r, "rd_layout_requested").is_some()
+        });
+        if self.fw.in_traversal {
+            return Ok(());
+        }
         if zero_size {
             self.draw_frame()?;
-        } else if never_laid_out {
+        } else if needs_layout {
             // Window pass only: a frame would also advance the virtual clock
             // (vsync tick), which must not change for a size that is already set.
             self.fw.in_traversal = true;
@@ -1860,6 +1873,13 @@ impl Engine {
         // (blank screenshots) and cost a full-screen rasterization.
         let dialogs = crate::m8::showing_dialog_roots(self);
         if dex_roots.is_empty() && dialogs.is_empty() {
+            let targets = self.window_layout_roots(content, dex_roots);
+            if !targets.is_empty() {
+                self.fw.in_traversal = true;
+                let laid = self.layout_roots(&targets, &[]);
+                self.fw.in_traversal = false;
+                laid?;
+            }
             self.gfx.frame.clear();
             self.gfx.frame_valid = false;
             return Ok(0);
@@ -1926,13 +1946,17 @@ impl Engine {
     /// by that container, or its `layout_weight`/margins never apply and the
     /// subtree keeps its wrap-content size. So when the window content is a
     /// host view and DEX views live beneath it, the content IS the root.
-    /// Host-only windows keep their previous (no-op) treatment.
+    /// A host RelativeLayout needs the same pass for sibling constraints.
     pub(crate) fn window_layout_roots(
         &self,
         content: ObjRef,
         dex_roots: Vec<ObjRef>,
     ) -> Vec<ObjRef> {
         if dex_roots.is_empty() {
+            let class = self.heap.class_of(content).unwrap_or("");
+            if class == crate::framework::RELATIVE_LAYOUT {
+                return vec![content];
+            }
             return dex_roots;
         }
         let content_is_dex = self
