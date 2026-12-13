@@ -1171,6 +1171,7 @@ fn dex_navigation_root_pop_empties_stack_like_android() {
 #[test]
 fn dex_startup_multidex_fileprovider_permissions_cancellation() {
     let mut dex = DexBuilder::new();
+    let app_initializer = dex.class(APP_INITIALIZER, "Ljava/lang/Object;");
     let initializer = dex.class("Lcom/app/MeuInitializer;", "Ljava/lang/Object;");
     let create = dex.code(2, 2, 0, op11x(0x11, 1));
     dex.r#virtual(
@@ -1180,6 +1181,33 @@ fn dex_startup_multidex_fileprovider_permissions_cancellation() {
         vec!["Landroid/content/Context;"],
         ACC_PUBLIC,
         Some(create),
+    );
+    let get_instance_proto =
+        dex.proto_idx(APP_INITIALIZER, vec!["Landroid/content/Context;".into()]);
+    let get_instance = dex.method_idx(APP_INITIALIZER, get_instance_proto, "getInstance");
+    let constructor_proto = dex.proto_idx("V", vec![]);
+    let constructor = dex.method_idx(APP_INITIALIZER, constructor_proto, "<init>");
+    let app_initializer_type = dex.type_idx(APP_INITIALIZER);
+    let mut get_instance_code = op21c(0x22, 0, app_initializer_type);
+    get_instance_code.extend(op35c(0x70, 1, constructor, [1, 0, 0, 0, 0]));
+    get_instance_code.extend(op11x(0x11, 1));
+    let get_instance_code = dex.code(2, 1, 1, get_instance_code);
+    dex.direct(
+        app_initializer,
+        "getInstance",
+        APP_INITIALIZER,
+        vec!["Landroid/content/Context;"],
+        ACC_PUBLIC | ACC_STATIC,
+        Some(get_instance_code),
+    );
+    let constructor_code = dex.code(1, 1, 0, op10x(0x0e));
+    dex.direct(
+        app_initializer,
+        "<init>",
+        "V",
+        vec![],
+        ACC_PUBLIC,
+        Some(constructor_code),
     );
     let mut e = engine_of(&dex);
     let ai1 = ov(cs!(

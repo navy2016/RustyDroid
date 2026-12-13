@@ -788,6 +788,16 @@ fn call_m8_instance_rooted(
     if is_modeled_okhttp(mref_class) || is_modeled_okhttp(&recv_class) {
         return okhttp(vm, mref_class, name, sig, recv, args);
     }
+    if mref_class == ROOM_MIGRATION_CONTAINER || recv_class == ROOM_MIGRATION_CONTAINER {
+        if vm.cp.find_class(&recv_class).is_some() {
+            return Ok(None);
+        }
+        return Ok(Some(match name {
+            "<init>" if sig == "()V" => Value::Null,
+            "addMigrations" if sig == "([Landroidx/room/migration/Migration;)V" => Value::Null,
+            _ => return Ok(None),
+        }));
+    }
     // ── WorkManager / Room builder ──────────────────────────────────────
     if mref_class == WORK_MANAGER || recv_class == WORK_MANAGER {
         return work_manager(vm, name, sig, recv, args);

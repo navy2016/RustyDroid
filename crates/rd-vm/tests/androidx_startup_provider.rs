@@ -5,7 +5,7 @@ use common::apkfix::{a, ArscFix, AxNode, AxVal};
 use common::*;
 use rd_vm::androidx::APP_INITIALIZER;
 use rd_vm::err::VmExit;
-use rd_vm::m8::{self, WORK_MANAGER};
+use rd_vm::m8::{self, ROOM_BUILDER, WORK_MANAGER};
 use rd_vm::{Engine, Value};
 
 const PROVIDER: &str = "Landroidx/startup/InitializationProvider;";
@@ -21,6 +21,23 @@ fn startup_engine(register_work_manager: bool, bundle_metadata: bool) -> Engine 
     dex.class(CONFIGURATION, "Ljava/lang/Object;");
     dex.class("LStartupActivity;", "Landroid/app/Activity;");
     let application_class = dex.class("LStartupApplication;", "Landroid/app/Application;");
+    let app_initializer_class = dex.class(APP_INITIALIZER, "Ljava/lang/Object;");
+    let app_initializer_constructor_proto = dex.proto_idx("V", vec![]);
+    let app_initializer_constructor = dex.method_idx(
+        APP_INITIALIZER,
+        app_initializer_constructor_proto,
+        "<init>",
+    );
+    let constructor_code = dex.code(1, 1, 0, op10x(0x0e));
+    dex.direct(
+        app_initializer_class,
+        "<init>",
+        "V",
+        vec![],
+        ACC_PUBLIC,
+        Some(constructor_code),
+    );
+    let app_initializer_type = dex.type_idx(APP_INITIALIZER);
     let get_context_proto = dex.proto_idx("Landroid/content/Context;", vec![]);
     let get_context = dex.method_idx(
         "Landroid/content/ContentProvider;",
@@ -226,6 +243,80 @@ fn manifest_startup_provider_initializes_registered_work_manager_before_applicat
         assert_eq!(engine.fw.m8.work_manager, Some(expected_manager));
         assert_eq!(engine.androidx_startup_initialized(), [INITIALIZER]);
     }
+}
+
+#[test]
+fn room_migration_container_uses_host_path_when_room_dex_is_absent() {
+    let container_class = "Landroidx/room/RoomDatabase$MigrationContainer;";
+    let mut engine = Engine::new(Vec::new(), rd_vm::VmConfig::default());
+    let builder = engine
+        .heap
+        .alloc_instance(ROOM_BUILDER.to_string(), Vec::new())
+        .unwrap();
+    rd_vm::m8::call_m8_instance(
+        &mut engine,
+        ROOM_BUILDER,
+        "addMigrations",
+        "([Landroidx/room/migration/Migration;)V",
+        builder,
+        &[Value::Null],
+    )
+    .unwrap();
+    let Value::Obj(container) = engine
+        .heap
+        .get_field(builder, "m8_room_migrations")
+        .unwrap()
+    else {
+        panic!("Room migration container was not created");
+    };
+    assert_eq!(engine.heap.class_of(container).unwrap(), container_class);
+    assert!(engine.cp.find_class(container_class).is_none());
+}
+
+#[test]
+fn bundled_room_migration_container_constructor_and_add_migrations_use_dex() {
+    let container_class = "Landroidx/room/RoomDatabase$MigrationContainer;";
+    let mut dex = DexBuilder::new();
+    let container = dex.class(container_class, "Ljava/lang/Object;");
+    let constructor_proto = dex.proto_idx("V", vec![]);
+    let constructor = dex.method_idx(container_class, constructor_proto, "<init>");
+    let constructor_code = dex.code(1, 1, 0, op10x(0x0e));
+    dex.direct(container, "<init>", "V", vec![], ACC_PUBLIC, Some(constructor_code));
+    let add_proto =
+        dex.proto_idx("V", vec!["[Landroidx/room/migration/Migration;".into()]);
+    let add_code = [op11n(0x12, 0, 11), op11x(0x11, 0)].concat();
+    let add_code = dex.code(2, 2, 0, add_code);
+    dex.r#virtual(
+        container,
+        "addMigrations",
+        "V",
+        vec!["[Landroidx/room/migration/Migration;"],
+        ACC_PUBLIC,
+        Some(add_code),
+    );
+    let mut engine = engine_of(&dex);
+    let builder = engine
+        .heap
+        .alloc_instance(ROOM_BUILDER.to_string(), Vec::new())
+        .unwrap();
+    rd_vm::m8::call_m8_instance(
+        &mut engine,
+        ROOM_BUILDER,
+        "addMigrations",
+        "([Landroidx/room/migration/Migration;)V",
+        builder,
+        &[Value::Null],
+    )
+    .unwrap();
+    let Value::Obj(container) = engine
+        .heap
+        .get_field(builder, "m8_room_migrations")
+        .unwrap()
+    else {
+        panic!("Room migration container missing");
+    };
+    assert_eq!(engine.heap.class_of(container).unwrap(), container_class);
+    assert!(engine.cp.find_class(container_class).is_some());
 }
 
 #[test]
