@@ -273,7 +273,6 @@ pub struct M8State {
     pub running_work: Option<RunningWork>,
     pub device: DeviceConditions,
     pub work_manager: Option<ObjRef>,
-    pub work_manager_initialized: bool,
     pub scheduled_jobs: Vec<i32>,
     /// Named `SharedPreferences` stores, keyed by the guest-visible file
     /// name (without `.xml`). Stores load lazily from the app-private VFS.
@@ -547,12 +546,12 @@ fn call_m8_static_rooted(
         ("Landroid/os/Process;", "setThreadPriority") => Ok(Some(Value::Null)),
         ("Landroid/os/Process;", "getThreadPriority") => Ok(Some(Value::Int(0))),
         (WORK_MANAGER, "getInstance")
-            if _sig == "(Landroid/content/Context;)Landroidx/work/WorkManager;" =>
+            if _sig == "()Landroidx/work/WorkManager;"
+                || _sig == "(Landroid/content/Context;)Landroidx/work/WorkManager;" =>
         {
             vm.fw
                 .m8
                 .work_manager
-                .filter(|_| vm.fw.m8.work_manager_initialized)
                 .map(Value::Obj)
                 .map(Some)
                 .ok_or_else(|| {
@@ -565,14 +564,13 @@ fn call_m8_static_rooted(
         (WORK_MANAGER, "initialize")
             if _sig == "(Landroid/content/Context;Landroidx/work/Configuration;)V" =>
         {
-            if vm.fw.m8.work_manager_initialized {
+            if vm.fw.m8.work_manager.is_some() {
                 return Err(throw(
                     "Ljava/lang/IllegalStateException;",
                     "WorkManager is already initialized",
                 ));
             }
             vm.fw.m8.work_manager = Some(alloc(vm, WORK_MANAGER)?);
-            vm.fw.m8.work_manager_initialized = true;
             Ok(Some(Value::Null))
         }
         (URI, "parse") => {

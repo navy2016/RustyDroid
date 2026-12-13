@@ -2562,10 +2562,7 @@ fn startup_initialize_component(vm: &mut Engine, desc: &str) -> Result<Value, Vm
         .androidx
         .startup_instances
         .insert(desc.to_string(), created.clone());
-    vm.fw
-        .androidx
-        .startup_initialized
-        .push(desc.to_string());
+    vm.fw.androidx.startup_initialized.push(desc.to_string());
     Ok(created)
 }
 
@@ -2614,16 +2611,15 @@ fn startup(
                                 .filter(|metadata| {
                                     metadata.value.as_deref() == Some("androidx.startup")
                                 })
-                                .filter_map(|metadata| {
-                                    metadata.name.as_deref().map(str::to_owned)
-                                })
+                                .filter_map(|metadata| metadata.name.as_deref().map(str::to_owned))
                                 .collect::<Vec<_>>()
                         })
                 })
                 .unwrap_or_default();
             let initializers = metadata
                 .iter()
-                .filter_map(|name| vm.class_desc_for_name(name))
+                .map(|name| format!("L{};", name.replace('.', "/")))
+                .filter(|desc| vm.cp.find_class(desc).is_some())
                 .collect::<Vec<_>>();
             for initializer in initializers {
                 startup_initialize_component(vm, &initializer)?;

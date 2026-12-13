@@ -578,6 +578,17 @@ fn m8_workmanager_enqueue_cancel() {
         Err(VmExit::Exception(throwable))
             if throwable.class == "Ljava/lang/IllegalStateException;"
     ));
+    assert!(matches!(
+        call_m8_static(
+            &mut e,
+            WORK_MANAGER,
+            "getInstance",
+            "()Landroidx/work/WorkManager;",
+            &[],
+        ),
+        Err(VmExit::Exception(throwable))
+            if throwable.class == "Ljava/lang/IllegalStateException;"
+    ));
     call_m8_static(
         &mut e,
         WORK_MANAGER,

@@ -170,16 +170,12 @@ fn engine_with_workers() -> Engine {
         "Lcom/example/ProgressWorker;",
     );
     let mut engine = engine_of(&b);
-    let configuration = engine
-        .heap
-        .alloc_instance("Landroidx/work/Configuration;".to_string(), Vec::new())
-        .expect("WorkManager configuration");
     call_m8_static(
         &mut engine,
         WM,
         "initialize",
         "(Landroid/content/Context;Landroidx/work/Configuration;)V",
-        &[Value::Null, Value::Obj(configuration)],
+        &[Value::Null, Value::Null],
     )
     .expect("WorkManager.initialize");
     engine

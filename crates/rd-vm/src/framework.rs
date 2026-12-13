@@ -1580,9 +1580,10 @@ impl Engine {
             Err(_) => return Ok(()),
         };
         for component in providers {
-            let Some(desc) = self.class_desc_for_name(&component.class_name) else {
+            let desc = format!("L{};", component.class_name.replace('.', "/"));
+            if self.cp.find_class(&desc).is_none() {
                 continue;
-            };
+            }
             let provider = self.new_dex_instance(&desc)?;
             if let Some((d, def, m)) = self.cp.resolve_method(&desc, "onCreate", "()Z") {
                 self.call(d, def, &m, vec![Value::Obj(provider)])?;
