@@ -9,9 +9,9 @@
 //! sandboxed and deterministic.
 //!
 //! `FileOutputStream`/`FileInputStream` read and write the virtual file
-//! contents. `getChannel()` returns a `FileChannel` whose `lock`/`tryLock`
-//! always succeed: there is one process, so no other process can hold an
-//! advisory lock. `FileChannel.map` is not supported.
+//! contents. File locks track their range, owner and lifetime in the VFS;
+//! contention and overlapping ranges are not modeled. `FileChannel.map` is
+//! not supported.
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::sync::{Arc, Mutex};
@@ -933,7 +933,9 @@ const FIS: &str = "Ljava/io/FileInputStream;";
 const CHANNEL: &str = "Ljava/nio/channels/FileChannel;";
 const FLOCK: &str = "Ljava/nio/channels/FileLock;";
 const FD: &str = "Ljava/io/FileDescriptor;";
-const STREAMS: [&str; 5] = [FOS, FIS, CHANNEL, FLOCK, FD];
+const CHANNEL_BASE: &str = "Ljava/nio/channels/spi/AbstractInterruptibleChannel;";
+const RANGE_LOCK: &str = "(JJZ)Ljava/nio/channels/FileLock;";
+const STREAMS: [&str; 6] = [FOS, FIS, CHANNEL, CHANNEL_BASE, FLOCK, FD];
 
 fn with_path(vm: &mut Engine, class: &str, path: &str) -> Result<Value, VmExit> {
     let sv = crate::intrinsics::alloc_string(vm, path.to_string())?;
@@ -973,6 +975,134 @@ fn int_arg(args: &[Value], i: usize) -> i64 {
     }
 }
 
+fn channel_open(vm: &Engine, channel: ObjRef) -> bool {
+    !matches!(vm.heap.get_field(channel, "rd_closed"), Ok(Value::Int(1)))
+}
+
+fn init_file_lock(
+    vm: &mut Engine,
+    lock: ObjRef,
+    channel: ObjRef,
+    range: &[Value],
+) -> Result<(), VmExit> {
+    let [position, size, shared] = range else {
+        return Err(atomic_throw(
+            "Ljava/lang/IllegalArgumentException;",
+            "Expected position, size and shared flag",
+        ));
+    };
+    let position = position.as_long()?;
+    let size = size.as_long()?;
+    if position < 0 || size < 0 || position.checked_add(size).is_none() {
+        return Err(atomic_throw(
+            "Ljava/lang/IllegalArgumentException;",
+            "Invalid file lock range",
+        ));
+    }
+    for (field, value) in [
+        ("rd_channel", Value::Obj(channel)),
+        ("rd_position", Value::Long(position)),
+        ("rd_size", Value::Long(size)),
+        ("rd_shared", Value::Int(shared.as_int()?)),
+    ] {
+        crate::err::put_field_result(vm.heap.put_field(lock, field, value))?;
+    }
+    Ok(())
+}
+
+fn file_lock(
+    vm: &mut Engine,
+    lock: ObjRef,
+    name: &str,
+    sig: &str,
+    args: &[Value],
+) -> Result<Option<Value>, VmExit> {
+    Ok(Some(match (name, sig) {
+        ("<init>", "(Ljava/nio/channels/FileChannel;JJZ)V") => {
+            let Some(Value::Obj(channel)) = args.first() else {
+                return Err(atomic_throw("Ljava/lang/NullPointerException;", "channel"));
+            };
+            init_file_lock(vm, lock, *channel, &args[1..])?;
+            Value::Null
+        }
+        ("position", "()J") => vm.heap.get_field(lock, "rd_position")?,
+        ("size", "()J") => vm.heap.get_field(lock, "rd_size")?,
+        ("isShared", "()Z") => vm.heap.get_field(lock, "rd_shared")?,
+        ("channel", "()Ljava/nio/channels/FileChannel;")
+        | ("acquiredBy", "()Ljava/nio/channels/Channel;") => {
+            let owner = atomic_file_ref(vm, lock, "rd_channel")?;
+            Value::Obj(owner)
+        }
+        ("isValid", "()Z") => {
+            let owner = atomic_file_ref(vm, lock, "rd_channel")?;
+            let released = matches!(vm.heap.get_field(lock, "rd_released"), Ok(Value::Int(1)));
+            Value::Int((!released && channel_open(vm, owner)) as i32)
+        }
+        ("release", "()V") => {
+            crate::err::put_field_result(vm.heap.put_field(lock, "rd_released", Value::Int(1)))?;
+            Value::Null
+        }
+        ("close", "()V") => vm.invoke_instance(lock, "release", "()V", &[])?,
+        _ => return Ok(None),
+    }))
+}
+
+fn file_channel(
+    vm: &mut Engine,
+    channel: ObjRef,
+    name: &str,
+    sig: &str,
+    args: &[Value],
+) -> Result<Option<Value>, VmExit> {
+    let open = channel_open(vm, channel);
+    match (name, sig) {
+        ("<init>", "()V") => return Ok(Some(Value::Null)),
+        ("isOpen", "()Z") => return Ok(Some(Value::Int(open as i32))),
+        ("close", "()V") => {
+            if open {
+                // Mark closed before the virtual callback, which may re-enter close().
+                let closed = vm.heap.put_field(channel, "rd_closed", Value::Int(1));
+                crate::err::put_field_result(closed)?;
+                crate::m8::call_dex(vm, channel, "implCloseChannel", "()V", vec![])?;
+            }
+            return Ok(Some(Value::Null));
+        }
+        ("lock" | "tryLock", "()Ljava/nio/channels/FileLock;" | RANGE_LOCK)
+        | ("position" | "size", "()J")
+        | ("force", "(Z)V") => {}
+        _ => return Ok(None),
+    }
+    if !open {
+        let exception = "Ljava/nio/channels/ClosedChannelException;";
+        return Err(atomic_throw(exception, ""));
+    }
+    Ok(Some(match name {
+        "lock" | "tryLock" if sig != RANGE_LOCK => {
+            let range = [Value::Long(0), Value::Long(i64::MAX), Value::Int(0)];
+            vm.invoke_instance(channel, name, RANGE_LOCK, &range)?
+        }
+        "lock" | "tryLock" => {
+            let lock = vm
+                .heap
+                .alloc_instance(FLOCK.into(), Vec::new())
+                .map_err(crate::err::oom_throwable)?;
+            init_file_lock(vm, lock, channel, args)?;
+            Value::Obj(lock)
+        }
+        "size" => {
+            let path = path_of(vm, channel);
+            let vfs = vm.fw.vfs.clone();
+            let len = vfs.with(|v| v.files.get(&path).map(Vec::len));
+            Value::Long(len.unwrap_or(0) as i64)
+        }
+        "position" => {
+            let pos = vm.heap.get_field(channel, "rd_pos");
+            pos.unwrap_or(Value::Long(0))
+        }
+        _ => Value::Null, // force: VFS writes are synchronous.
+    }))
+}
+
 pub(crate) fn stream_intrinsic(
     vm: &mut Engine,
     class: &str,
@@ -981,6 +1111,12 @@ pub(crate) fn stream_intrinsic(
     recv: ObjRef,
     args: &[Value],
 ) -> Result<Option<Value>, VmExit> {
+    if matches!(class, CHANNEL | CHANNEL_BASE) {
+        return file_channel(vm, recv, name, sig, args);
+    }
+    if class == FLOCK {
+        return file_lock(vm, recv, name, sig, args);
+    }
     let fnf = |p: &str| -> VmExit {
         crate::err::Throwable::new(
             "Ljava/io/FileNotFoundException;",
@@ -1103,10 +1239,26 @@ pub(crate) fn stream_intrinsic(
             set_pos(vm, new_len)?;
             Value::Null
         }
-        (FOS | FIS, "flush" | "close")
-        | (CHANNEL, "close" | "force")
-        | (FLOCK, "release" | "close") => Value::Null,
-        (FOS | FIS, "getChannel") => with_path(vm, CHANNEL, &p)?,
+        (FOS | FIS, "flush") => Value::Null,
+        (FOS | FIS, "close") => {
+            crate::err::put_field_result(vm.heap.put_field(recv, "rd_closed", Value::Int(1)))?;
+            if let Ok(Value::Obj(channel)) = vm.heap.get_field(recv, "rd_channel") {
+                vm.invoke_instance(channel, "close", "()V", &[])?;
+            }
+            Value::Null
+        }
+        (FOS | FIS, "getChannel") if sig == "()Ljava/nio/channels/FileChannel;" => {
+            if let Ok(value @ Value::Obj(_)) = vm.heap.get_field(recv, "rd_channel") {
+                return Ok(Some(value));
+            }
+            let value = with_path(vm, CHANNEL, &p)?;
+            crate::err::put_field_result(vm.heap.put_field(recv, "rd_channel", value.clone()))?;
+            if !channel_open(vm, recv) {
+                let channel = atomic_file_ref(vm, recv, "rd_channel")?;
+                vm.invoke_instance(channel, "close", "()V", &[])?;
+            }
+            value
+        }
         (FOS | FIS, "getFD") => {
             let value = with_path(vm, FD, &p)?;
             if let Value::Obj(fd_obj) = value {
@@ -1212,11 +1364,6 @@ pub(crate) fn stream_intrinsic(
                 Value::Int(chunk.len() as i32)
             }
         }
-        (CHANNEL, "lock" | "tryLock") => with_path(vm, FLOCK, &p)?,
-        (CHANNEL, "size") => Value::Long(len as i64),
-        (CHANNEL, "position") if sig.starts_with("()") => Value::Long(pos as i64),
-        (CHANNEL, "isOpen") | (FLOCK, "isValid") => Value::Int(1),
-        (FLOCK, "isShared") => Value::Int(0),
         _ => return Ok(None),
     }))
 }

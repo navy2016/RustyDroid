@@ -1210,6 +1210,17 @@ pub(crate) fn builtin_hierarchy(class: &str) -> Option<&'static [&'static str]> 
             "Ljava/lang/Throwable;",
             "Ljava/lang/Object;",
         ]),
+        "Ljava/nio/channels/FileChannel;" => Some(&[
+            "Ljava/nio/channels/spi/AbstractInterruptibleChannel;",
+            "Ljava/lang/Object;",
+        ]),
+        "Ljava/nio/channels/spi/AbstractInterruptibleChannel;" => Some(OBJECT),
+        "Ljava/nio/channels/ClosedChannelException;" => Some(&[
+            "Ljava/io/IOException;",
+            "Ljava/lang/Exception;",
+            "Ljava/lang/Throwable;",
+            "Ljava/lang/Object;",
+        ]),
         "Ljava/lang/ReflectiveOperationException;"
         | "Ljava/lang/InterruptedException;"
         | "Ljava/lang/CloneNotSupportedException;"
@@ -3212,6 +3223,24 @@ fn builtin_interfaces(class: &str) -> Option<&'static [&'static str]> {
         | "Ljava/io/InputStream;" => Some(&[
             "Ljava/io/Closeable;",
             "Ljava/io/Flushable;",
+            "Ljava/lang/AutoCloseable;",
+        ]),
+        "Ljava/nio/channels/spi/AbstractInterruptibleChannel;" => Some(&[
+            "Ljava/nio/channels/InterruptibleChannel;",
+            "Ljava/nio/channels/Channel;",
+            "Ljava/io/Closeable;",
+            "Ljava/lang/AutoCloseable;",
+        ]),
+        "Ljava/nio/channels/FileChannel;" => Some(&[
+            "Ljava/nio/channels/SeekableByteChannel;",
+            "Ljava/nio/channels/ByteChannel;",
+            "Ljava/nio/channels/ReadableByteChannel;",
+            "Ljava/nio/channels/WritableByteChannel;",
+            "Ljava/nio/channels/GatheringByteChannel;",
+            "Ljava/nio/channels/ScatteringByteChannel;",
+            "Ljava/nio/channels/InterruptibleChannel;",
+            "Ljava/nio/channels/Channel;",
+            "Ljava/io/Closeable;",
             "Ljava/lang/AutoCloseable;",
         ]),
         "Ljava/nio/channels/FileLock;" => Some(&["Ljava/lang/AutoCloseable;"]),

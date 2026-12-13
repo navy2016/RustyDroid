@@ -76,6 +76,200 @@ fn new_java_file(e: &mut Engine, path: &str) -> ObjRef {
     f
 }
 
+const CHANNEL: &str = "Ljava/nio/channels/FileChannel;";
+const LOCK: &str = "Ljava/nio/channels/FileLock;";
+const CHANNEL_BASE: &str = "Ljava/nio/channels/spi/AbstractInterruptibleChannel;";
+const WRAPPER: &str = "LChannelWrapper;";
+
+fn output_channel(e: &mut Engine) -> (ObjRef, ObjRef) {
+    let dir = new_java_file(e, "/t300_lock");
+    e.invoke_instance(dir, "mkdirs", "()Z", &[]).unwrap();
+    let file = new_java_file(e, "/t300_lock/db.lock");
+    let stream = e.heap.alloc_instance(FOS.into(), vec![]).unwrap();
+    e.invoke_instance(stream, "<init>", "(Ljava/io/File;)V", &[Value::Obj(file)])
+        .unwrap();
+    let sig = "()Ljava/nio/channels/FileChannel;";
+    let channel = e.invoke_instance(stream, "getChannel", sig, &[]).unwrap();
+    (stream, as_obj(channel))
+}
+
+#[test]
+fn file_lock_tracks_range_release_and_channel_close() {
+    let _guard = VFS_LOCK.lock().unwrap_or_else(|p| p.into_inner());
+    let mut e = engine();
+    let (stream, channel) = output_channel(&mut e);
+    let sig = "()Ljava/nio/channels/FileChannel;";
+    let again = e.invoke_instance(stream, "getChannel", sig, &[]).unwrap();
+    assert_eq!(again, Value::Obj(channel));
+    let sig = "(JJZ)Ljava/nio/channels/FileLock;";
+    let args = [Value::Long(4), Value::Long(8), Value::Int(0)];
+    let lock = as_obj(e.invoke_instance(channel, "tryLock", sig, &args).unwrap());
+    for (name, value) in [("position", 4), ("size", 8)] {
+        let got = e.invoke_instance(lock, name, "()J", &[]).unwrap();
+        assert_eq!(got, Value::Long(value));
+    }
+    let owner = e
+        .invoke_instance(lock, "channel", "()Ljava/nio/channels/FileChannel;", &[])
+        .unwrap();
+    assert_eq!(owner, Value::Obj(channel));
+    let valid = |e: &mut Engine, r| e.invoke_instance(r, "isValid", "()Z", &[]).unwrap();
+    assert_eq!(valid(&mut e, lock), Value::Int(1));
+    e.invoke_instance(lock, "release", "()V", &[]).unwrap();
+    assert_eq!(valid(&mut e, lock), Value::Int(0));
+    let bad = [Value::Long(i64::MAX), Value::Long(1), Value::Int(0)];
+    assert_exc(
+        e.invoke_instance(channel, "lock", sig, &bad),
+        "Ljava/lang/IllegalArgumentException;",
+    );
+    let lock = as_obj(e.invoke_instance(channel, "lock", sig, &args).unwrap());
+    e.invoke_instance(stream, "close", "()V", &[]).unwrap();
+    assert_eq!(valid(&mut e, lock), Value::Int(0));
+    e.invoke_instance(channel, "close", "()V", &[]).unwrap();
+    assert_exc(
+        e.invoke_instance(channel, "lock", sig, &args),
+        "Ljava/nio/channels/ClosedChannelException;",
+    );
+    for class in [FIS, FOS] {
+        let stream = e.heap.alloc_instance(class.into(), vec![]).unwrap();
+        assert_exc(
+            e.invoke_instance(stream, "<init>", "(Ljava/io/File;)V", &[Value::Null]),
+            "Ljava/lang/NullPointerException;",
+        );
+    }
+}
+
+#[test]
+fn inherited_channel_lock_and_close_dispatch_to_dex_callbacks() {
+    use rd_testsupport::vm::*;
+
+    let _guard = VFS_LOCK.lock().unwrap_or_else(|p| p.into_inner());
+    let mut b = DexBuilder::new();
+    let wrapper = b.class(WRAPPER, CHANNEL);
+    let probe = b.class("LChannelProbe;", "Ljava/lang/Object;");
+    b.instance_field(wrapper, "delegate", CHANNEL);
+    let delegate = b.field_idx(WRAPPER, CHANNEL, "delegate");
+    let void = b.proto_idx("V", vec![]);
+    let init = b.method_idx(CHANNEL, void, "<init>");
+    let ctor = [op35c(0x70, 1, init, [0, 0, 0, 0, 0]), op10x(0x0e)].concat();
+    b.direct(
+        wrapper,
+        "<init>",
+        "V",
+        vec![],
+        ACC_PUBLIC,
+        Some(b.code(1, 1, 1, ctor)),
+    );
+    let proto = b.proto_idx(LOCK, vec!["J".into(), "J".into(), "Z".into()]);
+    let range = b.method_idx(CHANNEL, proto, "lock");
+    // Replace the receiver in v0; the two wide parameters occupy v1 through v4.
+    let forward = [
+        op22c(0x54, 0, 0, delegate),
+        vec![0x0674, range, 0],
+        op11x(0x0c, 0),
+        op11x(0x11, 0),
+    ]
+    .concat();
+    b.r#virtual(
+        wrapper,
+        "lock",
+        LOCK,
+        vec!["J", "J", "Z"],
+        ACC_PUBLIC,
+        Some(b.code(6, 6, 6, forward)),
+    );
+    let close = b.method_idx(CHANNEL_BASE, void, "close");
+    let cleanup = [
+        op22c(0x54, 0, 0, delegate),
+        op35c(0x6e, 1, close, [0, 0, 0, 0, 0]),
+        op10x(0x0e),
+    ]
+    .concat();
+    b.r#virtual(
+        wrapper,
+        "implCloseChannel",
+        "V",
+        vec![],
+        ACC_PUBLIC,
+        Some(b.code(1, 1, 1, cleanup)),
+    );
+    let no_args = b.proto_idx(LOCK, vec![]);
+    let lock = b.method_idx(CHANNEL, no_args, "lock");
+    let run = [
+        op35c(0x6e, 1, lock, [1, 0, 0, 0, 0]),
+        op11x(0x0c, 0),
+        op35c(0x6e, 1, close, [1, 0, 0, 0, 0]),
+        op11x(0x11, 0),
+    ]
+    .concat();
+    b.direct(
+        probe,
+        "run",
+        LOCK,
+        vec![CHANNEL],
+        ACC_PUBLIC | ACC_STATIC,
+        Some(b.code(2, 1, 1, run)),
+    );
+    let mut e = engine_of(&b);
+    let (_, inner) = output_channel(&mut e);
+    let outer = e.new_dex_instance_pub(WRAPPER).unwrap();
+    assert!(e.cp.is_subtype(WRAPPER, CHANNEL_BASE));
+    assert!(e.heap.get_field(outer, "rd_path").is_err());
+    e.heap
+        .put_field(outer, "delegate", Value::Obj(inner))
+        .unwrap();
+    let sig = format!("({CHANNEL}){LOCK}");
+    let args = [Value::Obj(outer)];
+    let result = e.invoke_static("LChannelProbe;", "run", &sig, &args);
+    let lock = as_obj(result.unwrap());
+    let owner = e
+        .invoke_instance(lock, "channel", "()Ljava/nio/channels/FileChannel;", &[])
+        .unwrap();
+    assert_eq!(owner, Value::Obj(inner));
+    let size = e.invoke_instance(lock, "size", "()J", &[]).unwrap();
+    assert_eq!(size, Value::Long(i64::MAX));
+    for r in [inner, outer] {
+        let open = e.invoke_instance(r, "isOpen", "()Z", &[]).unwrap();
+        assert_eq!(open, Value::Int(0));
+    }
+}
+
+#[test]
+fn dex_file_lock_super_constructor_preserves_wide_range_and_shared_flag() {
+    use rd_testsupport::vm::*;
+
+    let _guard = VFS_LOCK.lock().unwrap_or_else(|p| p.into_inner());
+    let mut b = DexBuilder::new();
+    let subclass = "LWrappedLock;";
+    let cls = b.class(subclass, LOCK);
+    let params = vec![CHANNEL, "J", "J", "Z"];
+    let proto = b.proto_idx("V", params.iter().map(|s| s.to_string()).collect());
+    let init = b.method_idx(LOCK, proto, "<init>");
+    // invoke-direct/range: this, channel, position (2), size (2), shared.
+    let code = b.code(7, 7, 7, vec![0x0776, init, 0, 0x000e]);
+    b.direct(cls, "<init>", "V", params, ACC_PUBLIC, Some(code));
+    let mut e = engine_of(&b);
+    let (_, channel) = output_channel(&mut e);
+    let lock = e.heap.alloc_instance(subclass.into(), vec![]).unwrap();
+    let start = 1i64 << 35;
+    let size = 1i64 << 33;
+    let args = [
+        Value::Obj(channel),
+        Value::Long(start),
+        Value::Long(size),
+        Value::Int(1),
+    ];
+    let sig = format!("({CHANNEL}JJZ)V");
+    e.invoke_instance(lock, "<init>", &sig, &args).unwrap();
+    for (name, sig, expected) in [
+        ("position", "()J", Value::Long(start)),
+        ("size", "()J", Value::Long(size)),
+        ("isShared", "()Z", Value::Int(1)),
+    ] {
+        let value = e.invoke_instance(lock, name, sig, &[]).unwrap();
+        assert_eq!(value, expected);
+    }
+}
+
 #[test]
 fn issue_300_os_ftruncate_pwrite_and_lseek_write_enforce_efbig_and_enospc() {
     let _guard = VFS_LOCK.lock().unwrap_or_else(|p| p.into_inner());
