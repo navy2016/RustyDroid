@@ -1170,7 +1170,18 @@ fn dex_navigation_root_pop_empties_stack_like_android() {
 
 #[test]
 fn dex_startup_multidex_fileprovider_permissions_cancellation() {
-    let mut e = engine();
+    let mut dex = DexBuilder::new();
+    let initializer = dex.class("Lcom/app/MeuInitializer;", "Ljava/lang/Object;");
+    let create = dex.code(2, 2, 0, op11x(0x11, 1));
+    dex.r#virtual(
+        initializer,
+        "create",
+        "Ljava/lang/Object;",
+        vec!["Landroid/content/Context;"],
+        ACC_PUBLIC,
+        Some(create),
+    );
+    let mut e = engine_of(&dex);
     let ai1 = ov(cs!(
         e,
         APP_INITIALIZER,

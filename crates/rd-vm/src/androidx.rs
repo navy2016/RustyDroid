@@ -544,6 +544,9 @@ fn call_static_rooted(
         }
         (FILE_PROVIDER, "getUriForFile") => file_provider_uri(vm, args).map(Some),
         (APP_INITIALIZER, "getInstance") => {
+            if dex_exists(vm, class, name, sig) {
+                return Ok(None);
+            }
             if let Some(r) = vm.fw.androidx.app_initializer {
                 return Ok(Some(Value::Obj(r)));
             }
@@ -2543,11 +2546,7 @@ fn startup_initialize_component(vm: &mut Engine, desc: &str) -> Result<Value, Vm
         return Ok(existing.clone());
     }
     let instance = vm.new_dex_instance(desc)?;
-    let context = vm
-        .fw
-        .application
-        .map(Value::Obj)
-        .unwrap_or(Value::Null);
+    let context = Value::Obj(vm.application_obj()?);
     let created = match crate::m8::call_dex(
         vm,
         instance,
@@ -2569,6 +2568,7 @@ fn startup_initialize_component(vm: &mut Engine, desc: &str) -> Result<Value, Vm
 fn startup(
     vm: &mut Engine,
     name: &str,
+    sig: &str,
     recv: ObjRef,
     args: &[Value],
 ) -> Result<Option<Value>, VmExit> {
@@ -2584,44 +2584,63 @@ fn startup(
             startup_initialize_component(vm, &desc)?
         }
         "discoverAndInitialize" => {
-            let Some(desc) = class_desc_of(vm, oarg(args, 0)) else {
-                return Err(npe("discoverAndInitialize(null)"));
+            let metadata = if sig == "(Landroid/os/Bundle;)V" {
+                if let Some(bundle) = oarg(args, 0) {
+                    crate::parcel::unparcel_bundle(vm, bundle)?;
+                    match vm.fw.get(bundle) {
+                        Some(HostObj::Bundle { map }) => map
+                            .iter()
+                            .filter_map(|(name, value)| match value {
+                                Value::Obj(value)
+                                    if vm.heap.as_str(*value).ok() == Some("androidx.startup") =>
+                                {
+                                    Some(name.clone())
+                                }
+                                _ => None,
+                            })
+                            .collect::<Vec<_>>(),
+                        _ => Vec::new(),
+                    }
+                } else {
+                    Vec::new()
+                }
+            } else if sig == "(Ljava/lang/Class;)V" {
+                let Some(desc) = class_desc_of(vm, oarg(args, 0)) else {
+                    return Err(npe("discoverAndInitialize(null)"));
+                };
+                let provider_name = desc
+                    .trim_start_matches('L')
+                    .trim_end_matches(';')
+                    .replace('/', ".");
+                vm.fw
+                    .resources
+                    .as_ref()
+                    .and_then(|apk| {
+                        apk.manifest
+                            .application
+                            .components
+                            .iter()
+                            .find(|component| {
+                                component.kind == rd_apk::manifest::ComponentKind::Provider
+                                    && component.class_name == provider_name
+                            })
+                            .map(|provider| {
+                                provider
+                                    .meta_data
+                                    .iter()
+                                    .filter(|metadata| {
+                                        metadata.value.as_deref() == Some("androidx.startup")
+                                    })
+                                    .filter_map(|metadata| metadata.name.clone())
+                                    .collect::<Vec<_>>()
+                            })
+                    })
+                    .unwrap_or_default()
+            } else {
+                return Ok(None);
             };
-            let provider_name = desc
-                .trim_start_matches('L')
-                .trim_end_matches(';')
-                .replace('/', ".");
-            let metadata = vm
-                .fw
-                .resources
-                .as_ref()
-                .and_then(|apk| {
-                    apk.manifest
-                        .application
-                        .components
-                        .iter()
-                        .find(|component| {
-                            component.kind == rd_apk::manifest::ComponentKind::Provider
-                                && component.class_name == provider_name
-                        })
-                        .map(|provider| {
-                            provider
-                                .meta_data
-                                .iter()
-                                .filter(|metadata| {
-                                    metadata.value.as_deref() == Some("androidx.startup")
-                                })
-                                .filter_map(|metadata| metadata.name.as_deref().map(str::to_owned))
-                                .collect::<Vec<_>>()
-                        })
-                })
-                .unwrap_or_default();
-            let initializers = metadata
-                .iter()
-                .map(|name| format!("L{};", name.replace('.', "/")))
-                .filter(|desc| vm.cp.find_class(desc).is_some())
-                .collect::<Vec<_>>();
-            for initializer in initializers {
+            for name in metadata {
+                let initializer = format!("L{};", name.replace('.', "/"));
                 startup_initialize_component(vm, &initializer)?;
             }
             Value::Null
@@ -3167,7 +3186,10 @@ fn call_instance_rooted(
         return navigation(vm, mref_class, name, sig, recv, args);
     }
     if mref_class == APP_INITIALIZER {
-        return startup(vm, name, recv, args);
+        if dex_exists(vm, mref_class, name, sig) {
+            return Ok(None);
+        }
+        return startup(vm, name, sig, recv, args);
     }
     if mref_class == CANCELLATION_SIGNAL || has_cancel {
         return cancellation(vm, mref_class, name, sig, recv, args);

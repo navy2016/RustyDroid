@@ -6,6 +6,7 @@
 mod common;
 
 use common::*;
+use rd_vm::err::VmExit;
 use rd_vm::m8::*;
 use rd_vm::value::Value;
 use rd_vm::{Engine, VmConfig};

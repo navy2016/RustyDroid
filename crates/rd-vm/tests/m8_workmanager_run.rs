@@ -547,7 +547,16 @@ fn engine_with_constraints() -> Engine {
         false,
         true,
     );
-    engine_of(&b)
+    let mut engine = engine_of(&b);
+    call_m8_static(
+        &mut engine,
+        WM,
+        "initialize",
+        "(Landroid/content/Context;Landroidx/work/Configuration;)V",
+        &[Value::Null, Value::Null],
+    )
+    .expect("WorkManager.initialize");
+    engine
 }
 
 #[test]

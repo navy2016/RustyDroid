@@ -64,7 +64,10 @@ jobs:
           cargo test --locked -p rd-vm --test m10_gate_229 \
             battery_properties_use_android_absent_hardware_sentinel_and_virtual_values -- --exact
           cargo test --locked -p rd-vm --test androidx_startup_provider
-          cargo test --locked -p rd-vm --test m8_workmanager_dex
+          cargo test --locked -p rd-vm --test m8_workmanager_dex --test m8_workmanager_run
+          cargo test --locked -p rd-vm --test m8 m8_workmanager
+          cargo test --locked -p rd-vm --test androidx \
+            dex_startup_multidex_fileprovider_permissions_cancellation -- --exact
 
       - name: Fetch the golden APK suite
         # The three golden APKs of the M1 gate (F-Droid client + two OSS apps).
