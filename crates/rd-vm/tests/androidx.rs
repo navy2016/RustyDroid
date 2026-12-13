@@ -1228,15 +1228,16 @@ fn dex_startup_multidex_fileprovider_permissions_cancellation() {
     .unwrap());
     assert_eq!(ai1, ai2);
     let cls = class_obj(&mut e, "Lcom/app/MeuInitializer;");
-    ci!(
-        e,
+    let initialized = rd_vm::androidx::call_instance(
+        &mut e,
         APP_INITIALIZER,
         "initializeComponent",
         "(Ljava/lang/Class;)Ljava/lang/Object;",
         ai1,
-        [Value::Obj(cls)]
+        &[Value::Obj(cls)],
     )
     .unwrap();
+    assert!(matches!(initialized, Some(Value::Obj(_))));
     assert_eq!(
         e.androidx_startup_initialized(),
         ["Lcom/app/MeuInitializer;"]

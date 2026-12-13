@@ -23,7 +23,15 @@ fn startup_engine(register_work_manager: bool, bundle_metadata: bool) -> Engine 
     let application_class = dex.class("LStartupApplication;", "Landroid/app/Application;");
     let app_initializer_class = dex.class(APP_INITIALIZER, "Ljava/lang/Object;");
     let app_initializer_constructor_proto = dex.proto_idx("V", vec![]);
-    dex.method_idx(APP_INITIALIZER, app_initializer_constructor_proto, "<init>");
+    let app_initializer_constructor =
+        dex.method_idx(APP_INITIALIZER, app_initializer_constructor_proto, "<init>");
+    let get_instance_proto =
+        dex.proto_idx(APP_INITIALIZER, vec!["Landroid/content/Context;".into()]);
+    let get_app_initializer = dex.method_idx(APP_INITIALIZER, get_instance_proto, "getInstance");
+    let mut get_instance = op21c(0x22, 0, app_initializer_type);
+    get_instance.extend(op35c(0x70, 1, app_initializer_constructor, [0, 0, 0, 0, 0]));
+    get_instance.extend(op11x(0x11, 0));
+    let get_instance_code = dex.code(2, 1, 1, get_instance);
     let constructor_code = dex.code(1, 1, 0, op10x(0x0e));
     dex.direct(
         app_initializer_class,
@@ -33,16 +41,12 @@ fn startup_engine(register_work_manager: bool, bundle_metadata: bool) -> Engine 
         ACC_PUBLIC,
         Some(constructor_code),
     );
-    let app_initializer_type = dex.type_idx(APP_INITIALIZER);
     let get_context_proto = dex.proto_idx("Landroid/content/Context;", vec![]);
     let get_context = dex.method_idx(
         "Landroid/content/ContentProvider;",
         get_context_proto,
         "getContext",
     );
-    let get_instance_proto =
-        dex.proto_idx(APP_INITIALIZER, vec!["Landroid/content/Context;".into()]);
-    let get_app_initializer = dex.method_idx(APP_INITIALIZER, get_instance_proto, "getInstance");
     let discovery_parameter = if bundle_metadata {
         "Landroid/os/Bundle;"
     } else {
