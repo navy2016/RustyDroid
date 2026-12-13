@@ -1,9 +1,10 @@
 //! `android.media` audio surface for headless runs: `SoundPool`,
 //! `AudioAttributes` (+ `Builder`s) and their constants.
 //!
-//! The VM has no audio device. Games and apps that touch these classes must
-//! keep running, so this module models the *contract* and renders nothing:
+//! Audio is silent: the VM never opens host audio devices.
 //!
+//! - `AudioManager.getDevices` reports no hardware by default. With virtual
+//!   devices enabled it exposes the simulated microphone and speaker.
 //! - `SoundPool.load*` hands out increasing, non-zero sound ids (what the app
 //!   stores and later passes to `play`), and queues an
 //!   `OnLoadCompleteListener.onLoadComplete(pool, id, 0)` callback. The queue
@@ -21,10 +22,17 @@
 
 use crate::engine::Engine;
 use crate::err::{put_field_result, VmExit};
-use crate::heap::ObjRef;
+use crate::heap::{ElemKind, ObjRef};
 use crate::value::Value;
 
 const AUDIO_MANAGER: &str = "Landroid/media/AudioManager;";
+const DEVICE: &str = "Landroid/media/AudioDeviceInfo;";
+const DEVICES: &str = "[Landroid/media/AudioDeviceInfo;";
+const GET_DEVICES: &str = "(I)[Landroid/media/AudioDeviceInfo;";
+const INPUTS: i32 = 1;
+const OUTPUTS: i32 = 2;
+const MIC: i32 = 15;
+const SPEAKER: i32 = 2;
 const GET_PROPERTY: &str = "(Ljava/lang/String;)Ljava/lang/String;";
 const SAMPLE_RATE: &str = "android.media.property.OUTPUT_SAMPLE_RATE";
 const FRAMES: &str = "android.media.property.OUTPUT_FRAMES_PER_BUFFER";
@@ -109,6 +117,11 @@ pub(crate) fn host_static(
         (AUDIO_ATTRIBUTES, "FLAG_AUDIBILITY_ENFORCED") => 0x1,
         (AUDIO_ATTRIBUTES, "FLAG_HW_AV_SYNC") => 0x10,
         (AUDIO_ATTRIBUTES, "FLAG_LOW_LATENCY") => 0x100,
+        (AUDIO_MANAGER, "GET_DEVICES_INPUTS") => INPUTS,
+        (AUDIO_MANAGER, "GET_DEVICES_OUTPUTS") => OUTPUTS,
+        (AUDIO_MANAGER, "GET_DEVICES_ALL") => INPUTS | OUTPUTS,
+        (DEVICE, "TYPE_BUILTIN_MIC") => MIC,
+        (DEVICE, "TYPE_BUILTIN_SPEAKER") => SPEAKER,
         (AUDIO_MANAGER, "STREAM_VOICE_CALL") => 0,
         (AUDIO_MANAGER, "STREAM_SYSTEM") => 1,
         (AUDIO_MANAGER, "STREAM_RING") => 2,
@@ -136,6 +149,62 @@ fn arg_int(args: &[Value], i: usize) -> i32 {
     args.get(i).and_then(|v| v.as_int().ok()).unwrap_or(0)
 }
 
+fn audio_devices(vm: &mut Engine, flags: i32) -> Result<Value, VmExit> {
+    #[cfg(feature = "virtual-devices")]
+    let enabled = crate::m10::dispatch_enabled(vm, AUDIO_MANAGER);
+    #[cfg(not(feature = "virtual-devices"))]
+    let enabled = false;
+    let mut devices = Vec::new();
+    for (mask, kind) in [(INPUTS, MIC), (OUTPUTS, SPEAKER)] {
+        if enabled && flags & mask != 0 {
+            let device = vm.heap.alloc_instance(DEVICE.into(), vec![])?;
+            set_int(vm, device, "rd_audio_type", kind)?;
+            devices.push(Value::Obj(device));
+        }
+    }
+    crate::arrays::new_array(vm, DEVICES, ElemKind::Obj, devices)
+}
+
+fn device_info(
+    vm: &mut Engine,
+    device: ObjRef,
+    name: &str,
+    sig: &str,
+) -> Result<Option<Value>, VmExit> {
+    let kind = field_int(vm, device, "rd_audio_type");
+    if !matches!(kind, MIC | SPEAKER) {
+        return Ok(None);
+    }
+    let input = kind == MIC;
+    let result = match (name, sig) {
+        ("getId", "()I") => Value::Int(if input { 1 } else { 2 }),
+        ("getType", "()I") => Value::Int(kind),
+        ("isSource", "()Z") => Value::Int(i32::from(input)),
+        ("isSink", "()Z") => Value::Int(i32::from(!input)),
+        ("getProductName", "()Ljava/lang/CharSequence;") => {
+            let label = if input {
+                "Virtual microphone"
+            } else {
+                "Virtual speaker"
+            };
+            Value::Obj(vm.heap.alloc_string(label.into())?)
+        }
+        ("getAddress", "()Ljava/lang/String;") => Value::Obj(vm.heap.alloc_string("".into())?),
+        ("getSampleRates" | "getChannelCounts" | "getEncodings" | "getChannelMasks", "()[I") => {
+            let values = match name {
+                "getSampleRates" => vec![44_100, 48_000],
+                "getChannelCounts" => vec![if input { 1 } else { 2 }],
+                "getChannelMasks" => vec![if input { 16 } else { 12 }],
+                _ => vec![2], // AudioFormat.ENCODING_PCM_16BIT
+            };
+            let items = values.into_iter().map(Value::Int).collect();
+            crate::arrays::new_array(vm, "[I", ElemKind::Int, items)?
+        }
+        _ => return Ok(None),
+    };
+    Ok(Some(result))
+}
+
 /// Instance methods of the modeled classes. `Ok(None)` = not ours.
 pub(crate) fn instance(
     vm: &mut Engine,
@@ -146,6 +215,13 @@ pub(crate) fn instance(
     args: &[Value],
 ) -> Result<Option<Value>, VmExit> {
     match recv_class {
+        AUDIO_MANAGER if name == "getDevices" && sig == GET_DEVICES => {
+            let [flags] = args else {
+                return Ok(None);
+            };
+            audio_devices(vm, flags.as_int()?).map(Some)
+        }
+        DEVICE => device_info(vm, recv, name, sig),
         AUDIO_MANAGER if name == "getProperty" && sig == GET_PROPERTY => {
             let Some(Value::Obj(key)) = args.first() else {
                 return Ok(Some(Value::Null));

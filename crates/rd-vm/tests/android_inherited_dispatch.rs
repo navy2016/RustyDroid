@@ -2527,6 +2527,186 @@ fn dex_audio_manager_reads_output_properties_from_static_keys() {
 }
 
 #[test]
+fn dex_audio_device_enumeration_respects_the_hardware_profile_and_masks() {
+    const AUDIO: &str = "Landroid/media/AudioManager;";
+    const ARRAY: &str = "[Landroid/media/AudioDeviceInfo;";
+    const CALLER: &str = "LDeviceProbe;";
+    let mut b = DexBuilder::new();
+    let caller = b.class(CALLER, "Ljava/lang/Object;");
+    let proto = b.proto_idx(ARRAY, vec!["I".into()]);
+    let get = b.method_idx(AUDIO, proto, "getDevices");
+    let mut code = op35c(0x6e, 2, get, [0, 1, 0, 0, 0]);
+    code.extend(op11x(0x0c, 0));
+    code.extend(op11x(0x11, 0));
+    b.direct(
+        caller,
+        "list",
+        ARRAY,
+        vec![AUDIO, "I"],
+        ACC_PUBLIC | ACC_STATIC,
+        Some(b.code(2, 2, 2, code)),
+    );
+    let mut vm = engine_of(&b);
+    let audio = vm.heap.alloc_instance(AUDIO.into(), vec![]).unwrap();
+    let sig = format!("({AUDIO}I){ARRAY}");
+    let list = |vm: &mut rd_vm::Engine, flags| {
+        let args = [Value::Obj(audio), Value::Int(flags)];
+        let result = vm.invoke_static(CALLER, "list", &sig, &args).unwrap();
+        let array = result.as_ref().unwrap().unwrap();
+        assert_eq!(vm.heap.class_of(array).unwrap(), ARRAY);
+        vm.heap.as_array_elems(array).unwrap().0.to_vec()
+    };
+    assert!(list(&mut vm, 3).is_empty());
+    #[cfg(feature = "virtual-devices")]
+    {
+        vm.m10_enable_virtual_devices();
+        assert!(list(&mut vm, 0).is_empty());
+        assert!(list(&mut vm, 4).is_empty());
+        let all = list(&mut vm, 3);
+        assert_eq!(all.len(), 2);
+        for (mask, kind, source) in [(1, 15, 1), (2, 2, 0)] {
+            let devices = list(&mut vm, mask);
+            assert_eq!(devices.len(), 1);
+            let device = devices[0].as_ref().unwrap().unwrap();
+            let both = all[mask as usize - 1].as_ref().unwrap().unwrap();
+            for obj in [device, both] {
+                let id = vm.invoke_instance(obj, "getId", "()I", &[]).unwrap();
+                assert_eq!(id, Value::Int(mask));
+                let ty = vm.invoke_instance(obj, "getType", "()I", &[]).unwrap();
+                assert_eq!(ty, Value::Int(kind));
+                let src = vm.invoke_instance(obj, "isSource", "()Z", &[]).unwrap();
+                assert_eq!(src, Value::Int(source));
+                let sink = vm.invoke_instance(obj, "isSink", "()Z", &[]).unwrap();
+                assert_eq!(sink, Value::Int(1 - source));
+                let rates = vm.invoke_instance(obj, "getSampleRates", "()[I", &[]);
+                let r = rates.unwrap().as_ref().unwrap().unwrap();
+                assert_eq!(vm.heap.class_of(r).unwrap(), "[I");
+                let samples = vm.heap.as_array_elems(r).unwrap().0;
+                assert!(samples.contains(&Value::Int(48_000)));
+            }
+        }
+        vm.m10_disable_virtual_devices();
+        assert!(list(&mut vm, 3).is_empty());
+    }
+}
+
+#[test]
+fn dex_string_property_names_is_a_read_only_snapshot_including_defaults() {
+    const PROPS: &str = "Ljava/util/Properties;";
+    const SET: &str = "Ljava/util/Set;";
+    const CALLER: &str = "LNamesProbe;";
+    let mut b = DexBuilder::new();
+    let caller = b.class(CALLER, "Ljava/lang/Object;");
+    let proto = b.proto_idx(SET, vec![]);
+    let names = b.method_idx(PROPS, proto, "stringPropertyNames");
+    let mut code = op35c(0x6e, 1, names, [0, 0, 0, 0, 0]);
+    code.extend(op11x(0x0c, 0));
+    code.extend(op11x(0x11, 0));
+    b.direct(
+        caller,
+        "names",
+        SET,
+        vec![PROPS],
+        ACC_PUBLIC | ACC_STATIC,
+        Some(b.code(1, 1, 1, code)),
+    );
+    let bulk = b.proto_idx("Z", vec!["Ljava/util/Collection;".into()]);
+    for method in ["addAll", "removeAll", "retainAll"] {
+        let target = b.method_idx(SET, bulk, method);
+        let mut code = op35c(0x72, 2, target, [0, 1, 0, 0, 0]);
+        code.extend(op11x(0x0a, 0));
+        code.extend(op11x(0x0f, 0));
+        b.direct(
+            caller,
+            method,
+            "Z",
+            vec![SET, SET],
+            ACC_PUBLIC | ACC_STATIC,
+            Some(b.code(2, 2, 2, code)),
+        );
+    }
+    let mut vm = engine_of(&b);
+    let parent = vm.heap.alloc_instance(PROPS.into(), vec![]).unwrap();
+    let child = vm.heap.alloc_instance(PROPS.into(), vec![]).unwrap();
+    vm.invoke_instance(parent, "<init>", "()V", &[]).unwrap();
+    let init = format!("({PROPS})V");
+    let args = [Value::Obj(parent)];
+    vm.invoke_instance(child, "<init>", &init, &args).unwrap();
+    fn string(vm: &mut rd_vm::Engine, s: &str) -> Value {
+        Value::Obj(vm.heap.alloc_string(s.into()).unwrap())
+    }
+    let common = string(&mut vm, "shared");
+    let same = string(&mut vm, "shared");
+    let inherited = string(&mut vm, "inherited");
+    let skipped = string(&mut vm, "skipped");
+    let outer = string(&mut vm, "default");
+    let inner = string(&mut vm, "local");
+    let put = "(Ljava/lang/Object;Ljava/lang/Object;)Ljava/lang/Object;";
+    let obj = "Ljava/lang/Object;";
+    let other = vm.heap.alloc_instance(obj.into(), vec![]).unwrap();
+    let object = Value::Obj(other);
+    for (map, key, value) in [
+        (parent, common.clone(), outer.clone()),
+        (parent, inherited.clone(), outer.clone()),
+        (child, same, inner.clone()),
+        (child, inherited.clone(), object.clone()),
+        (child, skipped.clone(), object.clone()),
+        (child, object, inner.clone()),
+    ] {
+        let args = [key, value];
+        vm.invoke_instance(map, "put", put, &args).unwrap();
+    }
+    let get = "(Ljava/lang/String;)Ljava/lang/String;";
+    for (key, expected) in [(common, inner), (inherited, outer)] {
+        let got = vm.invoke_instance(child, "getProperty", get, &[key]);
+        assert_eq!(got.unwrap(), expected);
+    }
+    let sig = format!("({PROPS}){SET}");
+    let args = [Value::Obj(child)];
+    let snapshot = vm.invoke_static(CALLER, "names", &sig, &args).unwrap();
+    let set = snapshot.as_ref().unwrap().unwrap();
+    assert!(vm.cp.is_subtype(vm.heap.class_of(set).unwrap(), SET));
+    for map in [child, parent] {
+        vm.invoke_instance(map, "clear", "()V", &[]).unwrap();
+    }
+    let fresh = vm.invoke_static(CALLER, "names", &sig, &args).unwrap();
+    let empty = fresh.as_ref().unwrap().unwrap();
+    let uoe = "Ljava/lang/UnsupportedOperationException;";
+    let bulk = format!("({SET}{SET})Z");
+    let operations = [
+        ("addAll", empty, set),
+        ("removeAll", set, set),
+        ("retainAll", set, empty),
+    ];
+    for (method, target, other) in operations {
+        let args = [Value::Obj(target), Value::Obj(other)];
+        let err = vm.invoke_static(CALLER, method, &bulk, &args);
+        assert!(matches!(err, Err(VmExit::Exception(t)) if t.class == uoe));
+    }
+    for (id, n) in [(empty, 0), (set, 2)] {
+        let size = vm.invoke_instance(id, "size", "()I", &[]).unwrap();
+        assert_eq!(size, Value::Int(n));
+    }
+    let iter = "()Ljava/util/Iterator;";
+    let result = vm.invoke_instance(set, "iterator", iter, &[]).unwrap();
+    let it = result.as_ref().unwrap().unwrap();
+    let next = "()Ljava/lang/Object;";
+    let mut keys = Vec::new();
+    for _ in 0..2 {
+        let key = vm.invoke_instance(it, "next", next, &[]).unwrap();
+        let id = key.as_ref().unwrap().unwrap();
+        keys.push(vm.heap.as_str(id).unwrap().to_string());
+    }
+    keys.sort();
+    assert_eq!(keys, ["inherited", "shared"]);
+    let add = "(Ljava/lang/Object;)Z";
+    let err = vm.invoke_instance(set, "add", add, &[skipped]);
+    assert!(matches!(err, Err(VmExit::Exception(t)) if t.class == uoe));
+    let err = vm.invoke_instance(it, "remove", "()V", &[]);
+    assert!(matches!(err, Err(VmExit::Exception(t)) if t.class == uoe));
+}
+
+#[test]
 fn objects_equals_uses_guest_equals_and_handles_null_references() {
     let mut b = DexBuilder::new();
     let equals_class = b.class("LGuestEqualsValue;", "Ljava/lang/Object;");

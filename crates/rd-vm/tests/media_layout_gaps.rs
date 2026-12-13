@@ -171,6 +171,122 @@ fn alert_dialog_is_listed_in_post_tap_dump() {
 }
 
 #[test]
+fn alert_neutral_button_is_the_live_view_and_accepts_a_dex_click_replacement() {
+    const BUILDER: &str = "Landroid/app/AlertDialog$Builder;";
+    const DIALOG: &str = "Landroid/app/AlertDialog;";
+    const BUTTON: &str = "Landroid/widget/Button;";
+    const VIEW: &str = "Landroid/view/View;";
+    const LISTENER: &str = "Landroid/view/View$OnClickListener;";
+    const PROBE: &str = "LButtonProbe;";
+    let mut b = DexBuilder::new();
+    let probe = b.class(PROBE, "Ljava/lang/Object;");
+    b.instance_field(probe, "seen", VIEW);
+    let seen = b.field_idx(PROBE, VIEW, "seen");
+    let mut clicked = op22c(0x5b, 1, 0, seen);
+    clicked.extend(op10x(0x0e));
+    b.r#virtual(
+        probe,
+        "onClick",
+        "V",
+        vec![VIEW],
+        ACC_PUBLIC,
+        Some(b.code(2, 2, 0, clicked)),
+    );
+    let getter = b.proto_idx(BUTTON, vec!["I".into()]);
+    let get = b.method_idx(DIALOG, getter, "getButton");
+    let setter = b.proto_idx("V", vec![LISTENER.into()]);
+    let set = b.method_idx(VIEW, setter, "setOnClickListener");
+    let mut bind = op11n(0x12, 0, -3);
+    bind.extend(op35c(0x6e, 2, get, [2, 0, 0, 0, 0]));
+    bind.extend(op11x(0x0c, 0));
+    bind.extend(op35c(0x6e, 2, set, [0, 1, 0, 0, 0]));
+    bind.extend(op11x(0x11, 0));
+    b.r#virtual(
+        probe,
+        "bind",
+        BUTTON,
+        vec![DIALOG],
+        ACC_PUBLIC,
+        Some(b.code(3, 2, 2, bind)),
+    );
+    let mut e = engine_of(&b);
+    let content = host_view(&mut e, VIEW);
+    let activity = install_window(&mut e, content);
+    let builder = host_view(&mut e, BUILDER);
+    let init = "(Landroid/content/Context;)V";
+    let ctx = [Value::Obj(activity)];
+    e.invoke_instance(builder, "<init>", init, &ctx).unwrap();
+    let cancel = format!("(Z){BUILDER}");
+    let off = [Value::Int(0)];
+    e.invoke_instance(builder, "setCancelable", &cancel, &off)
+        .unwrap();
+    let click = "Landroid/content/DialogInterface$OnClickListener;";
+    let sig = format!("(I{click}){BUILDER}");
+    let neutral = [Value::Int(0x0104_0000), Value::Null];
+    let positive = [Value::Int(0x0104_000a), Value::Null];
+    e.invoke_instance(builder, "setNeutralButton", &sig, &neutral)
+        .unwrap();
+    e.invoke_instance(builder, "setPositiveButton", &sig, &positive)
+        .unwrap();
+    let show = format!("(){DIALOG}");
+    let result = e.invoke_instance(builder, "show", &show, &[]).unwrap();
+    let dialog = result.as_ref().unwrap().unwrap();
+    let listener = host_view(&mut e, PROBE);
+    let bind = format!("({DIALOG}){BUTTON}");
+    let arg = [Value::Obj(dialog)];
+    let bound = e.invoke_instance(listener, "bind", &bind, &arg).unwrap();
+    let view = bound.as_ref().unwrap().unwrap();
+    assert_eq!(e.heap.class_of(view).unwrap(), BUTTON);
+    let id = [Value::Int(0x0102_001b)];
+    let find = "(I)Landroid/view/View;";
+    let found = e.invoke_instance(dialog, "findViewById", find, &id);
+    assert_eq!(found.unwrap(), bound);
+    e.ensure_laid_out().unwrap();
+    let (x, y, w, h) = bounds(&e, view);
+    assert!(w > 0 && h > 0);
+    let (x, y) = (x + w / 2, y + h / 2);
+    let node = e.view_at_point(x, y).unwrap();
+    assert!(node.clickable);
+    assert_eq!(node.text, "Cancel");
+    assert!(e.key_event("BACK").unwrap().delivered);
+    assert!(e.m8_dialog(dialog).unwrap().showing);
+    e.heap.put_field(listener, "seen", Value::Null).unwrap();
+    let on = [Value::Int(1)];
+    let toggle = "setClickable";
+    e.invoke_instance(view, toggle, "(Z)V", &off).unwrap();
+    assert!(!e.view_at_point(x, y).unwrap().clickable);
+    assert!(!e.touch_app(x, y).unwrap());
+    assert!(!e.m8_click_dialog_button(dialog, -3).unwrap());
+    assert_eq!(e.heap.get_field(listener, "seen").unwrap(), Value::Null);
+    let direct = e.invoke_instance(view, "performClick", "()Z", &[]);
+    assert_eq!(direct.unwrap(), Value::Int(1));
+    assert_eq!(e.heap.get_field(listener, "seen").unwrap(), bound);
+    e.heap.put_field(listener, "seen", Value::Null).unwrap();
+    e.invoke_instance(view, toggle, "(Z)V", &on).unwrap();
+    assert!(e.view_at_point(x, y).unwrap().clickable);
+    assert!(e.touch_app(x, y).unwrap());
+    assert_eq!(e.heap.get_field(listener, "seen").unwrap(), bound);
+    assert!(e.m8_dialog(dialog).unwrap().showing);
+    e.invoke_instance(dialog, "dismiss", "()V", &[]).unwrap();
+    e.invoke_instance(dialog, "show", "()V", &[]).unwrap();
+    let get = "(I)Landroid/widget/Button;";
+    let which = [Value::Int(-3)];
+    let again = e.invoke_instance(dialog, "getButton", get, &which);
+    assert_eq!(again.unwrap(), bound);
+    e.heap.put_field(listener, "seen", Value::Null).unwrap();
+    let hit = e.invoke_instance(view, "performClick", "()Z", &[]);
+    assert_eq!(hit.unwrap(), Value::Int(1));
+    assert_eq!(e.heap.get_field(listener, "seen").unwrap(), bound);
+    let clear = format!("({LISTENER})V");
+    e.invoke_instance(view, "setOnClickListener", &clear, &off)
+        .unwrap();
+    assert!(!e.m8_click_dialog_button(dialog, -3).unwrap());
+    assert!(e.m8_dialog(dialog).unwrap().showing);
+    assert!(e.m8_click_dialog_button(dialog, -1).unwrap());
+    assert!(!e.m8_dialog(dialog).unwrap().showing);
+}
+
+#[test]
 fn class_new_instance_works_for_platform_classes() {
     let mut e = rd_vm::Engine::new(Vec::new(), rd_vm::VmConfig::default());
     let name = Value::Obj(

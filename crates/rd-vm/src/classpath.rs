@@ -2844,6 +2844,8 @@ pub(crate) fn builtin_hierarchy(class: &str) -> Option<&'static [&'static str]> 
         // android.media audio (headless, silent): see android_media.rs.
         "Landroid/media/SoundPool;"
         | "Landroid/media/SoundPool$Builder;"
+        | "Landroid/media/AudioManager;"
+        | "Landroid/media/AudioDeviceInfo;"
         | "Landroid/media/AudioAttributes;"
         | "Landroid/media/AudioAttributes$Builder;" => Some(OBJECT),
         // Appendix C Batch 36-E bounded media values / session /

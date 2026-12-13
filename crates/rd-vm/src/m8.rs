@@ -1265,6 +1265,18 @@ fn adapter(
 }
 
 // ── Dialogs ─────────────────────────────────────────────────────────────
+fn dialog_text(vm: &Engine, sig: &str, args: &[Value]) -> Result<Option<String>, VmExit> {
+    if !sig.starts_with("(I") {
+        return sarg(vm, args, 0);
+    }
+    let text = match iarg(args, 0) {
+        0x0104_000a => "OK".to_string(),
+        0x0104_0000 => "Cancel".to_string(),
+        id => vm.resolve_string(id as u32)?,
+    };
+    Ok(Some(text))
+}
+
 fn dialog(
     vm: &mut Engine,
     name: &str,
@@ -1278,14 +1290,15 @@ fn dialog(
     } else {
         &mut vm.fw.m8.dialogs
     };
-    map.entry(recv).or_default();
+    map.entry(recv).or_insert_with(|| DialogState {
+        cancelable: true,
+        ..Default::default()
+    });
     match name {
         "<init>" => {
-            if !is_builder {
-                if let Some(ctx) = oarg(args, 0) {
-                    vm.view_props
-                        .insert((recv, "dlg:context".to_string()), Value::Obj(ctx));
-                }
+            if let Some(ctx) = oarg(args, 0) {
+                vm.view_props
+                    .insert((recv, "dlg:context".to_string()), Value::Obj(ctx));
             }
             Ok(Some(Value::Null))
         }
@@ -1309,9 +1322,7 @@ fn dialog(
                     .unwrap_or(-1),
                 None => -1,
             };
-            let cancelable = !vm
-                .view_props
-                .contains_key(&(recv, "dlg:noCancel".to_string()));
+            let cancelable = vm.fw.m8.dialogs[&recv].cancelable;
             let outside = !vm
                 .view_props
                 .contains_key(&(recv, "dlg:noOutside".to_string()));
@@ -1346,7 +1357,9 @@ fn dialog(
             args,
         ),
         "onBackPressed" if !is_builder => {
-            dialog_set_showing(vm, recv, false)?;
+            if vm.fw.m8.dialogs[&recv].cancelable {
+                dialog_set_showing(vm, recv, false)?;
+            }
             Ok(Some(Value::Null))
         }
         "addContentView" if !is_builder => {
@@ -1357,13 +1370,7 @@ fn dialog(
             Ok(Some(Value::Null))
         }
         "setTitle" | "setMessage" => {
-            let txt = match name {
-                "setTitle" => sarg(vm, args, 0)?,
-                _ => sarg(vm, args, 0)?,
-            };
-            // AlertDialog.setMessage é (CharSequence); Builder igual.
-            let txt = txt
-                .or_else(|| oarg(args, 0).and_then(|r| vm.heap.as_str(r).ok().map(str::to_string)));
+            let txt = dialog_text(vm, _sig, args)?;
             let st = if is_builder {
                 vm.fw.m8.builders.get_mut(&recv).unwrap()
             } else {
@@ -1396,14 +1403,6 @@ fn dialog(
         }
         "setCancelable" => {
             let v = iarg(args, 0) != 0;
-            if !is_builder {
-                let k = (recv, "dlg:noCancel".to_string());
-                if v {
-                    vm.view_props.remove(&k);
-                } else {
-                    vm.view_props.insert(k, Value::Int(1));
-                }
-            }
             let st = if is_builder {
                 vm.fw.m8.builders.get_mut(&recv).unwrap()
             } else {
@@ -1422,7 +1421,7 @@ fn dialog(
                 "setNegativeButton" => -2,
                 _ => -3,
             };
-            let label = sarg(vm, args, 0)?.unwrap_or_default();
+            let label = dialog_text(vm, _sig, args)?.unwrap_or_default();
             let listener = oarg(args, 1);
             let st = if is_builder {
                 vm.fw.m8.builders.get_mut(&recv).unwrap()
@@ -1443,27 +1442,24 @@ fn dialog(
                 Value::Null
             }))
         }
-        "create" if is_builder => {
-            let st = vm.fw.m8.builders.get(&recv).cloned().unwrap_or_default();
+        "create" | "show" if is_builder => {
             let d = alloc(vm, ALERT_DIALOG)?;
+            let st = vm.fw.m8.builders[&recv].clone();
             vm.fw.m8.dialogs.insert(d, st);
+            let key = "dlg:context".to_string();
+            if let Some(ctx) = vm.view_props.get(&(recv, key.clone())).cloned() {
+                vm.view_props.insert((d, key), ctx);
+            }
+            if name == "show" {
+                dialog_set_showing(vm, d, true)?;
+                vm.fw.m8.last_dialog = Some(d);
+            }
             Ok(Some(Value::Obj(d)))
         }
         "show" => {
-            if is_builder {
-                let st = vm.fw.m8.builders.get(&recv).cloned().unwrap_or_default();
-                let d = alloc(vm, ALERT_DIALOG)?;
-                let mut st = st;
-                st.showing = true;
-                vm.fw.m8.dialogs.insert(d, st);
-                materialize_alert_view(vm, d)?;
-                vm.fw.m8.last_dialog = Some(d);
-                Ok(Some(Value::Obj(d)))
-            } else {
-                vm.fw.m8.last_dialog = Some(recv);
-                dialog_set_showing(vm, recv, true)?;
-                Ok(Some(Value::Null))
-            }
+            dialog_set_showing(vm, recv, true)?;
+            vm.fw.m8.last_dialog = Some(recv);
+            Ok(Some(Value::Null))
         }
         "dismiss" | "cancel" => {
             dialog_set_showing(vm, recv, false)?;
@@ -1477,7 +1473,10 @@ fn dialog(
                 .map(|s| s.showing as i32)
                 .unwrap_or(0),
         ))),
-        "getButton" => Ok(Some(Value::Null)), // botão host não é View; clique via m8_click_dialog_button
+        "getButton" if !is_builder && _sig == "(I)Landroid/widget/Button;" => {
+            let view = alert_button(vm, recv, iarg(args, 0));
+            Ok(Some(view.map_or(Value::Null, Value::Obj)))
+        }
         // Each Dialog owns a host Window (AOSP: PhoneWindow created in the
         // Dialog constructor); `setContentView(View)` sets its content.
         "getWindow" if !is_builder => Ok(Some(Value::Obj(dialog_window(vm, recv)?))),
@@ -1522,6 +1521,18 @@ fn dialog(
         _ => Ok(None),
     }
 }
+
+fn alert_button(vm: &Engine, dialog: ObjRef, which: i32) -> Option<ObjRef> {
+    let root = dialog_content(vm, dialog)?;
+    let HostObj::View { children, .. } = vm.fw.get(root)? else {
+        return None;
+    };
+    children
+        .iter()
+        .copied()
+        .find(|&v| vm.dialog_button_of(v) == Some((dialog, which)))
+}
+
 /// AOSP AlertDialog window content: a vertical column with the title, the
 /// message and one Button per dialog button (neutral, negative, positive).
 /// A builder dialog without `setView` has no view otherwise: it would be
@@ -1530,13 +1541,8 @@ fn materialize_alert_view(vm: &mut Engine, dialog: ObjRef) -> Result<(), VmExit>
     let Some(st) = vm.fw.m8.dialogs.get(&dialog).cloned() else {
         return Ok(());
     };
-    if st.view.is_some() {
+    if st.view.is_some() && st.buttons.is_empty() {
         return Ok(());
-    }
-    fn host_view(vm: &mut Engine, class: &str) -> Result<ObjRef, VmExit> {
-        let v = vm.heap.alloc_instance(class.to_string(), Vec::new())?;
-        vm.attach_host_state(class, v)?;
-        Ok(v)
     }
     fn set_text(vm: &mut Engine, view: ObjRef, text: &str) -> Result<(), VmExit> {
         let s = intrinsics::alloc_string(vm, text.to_string())?;
@@ -1548,13 +1554,13 @@ fn materialize_alert_view(vm: &mut Engine, dialog: ObjRef) -> Result<(), VmExit>
         )?;
         Ok(())
     }
-    let column = host_view(vm, "Landroid/widget/LinearLayout;")?;
+    let column = vm.new_object(crate::framework::LINEARLAYOUT)?;
     vm.invoke_instance(column, "setOrientation", "(I)V", &[Value::Int(1)])?;
     for text in [st.title.as_deref(), st.message.as_deref()]
         .into_iter()
         .flatten()
     {
-        let tv = host_view(vm, "Landroid/widget/TextView;")?;
+        let tv = vm.new_object(crate::framework::TEXTVIEW)?;
         set_text(vm, tv, text)?;
         vm.invoke_instance(
             column,
@@ -1563,6 +1569,9 @@ fn materialize_alert_view(vm: &mut Engine, dialog: ObjRef) -> Result<(), VmExit>
             &[Value::Obj(tv)],
         )?;
     }
+    if let Some(custom) = st.view {
+        crate::framework::attach_child(vm, column, custom)?;
+    }
     let mut buttons: Vec<(i32, String)> = st
         .buttons
         .iter()
@@ -1570,8 +1579,12 @@ fn materialize_alert_view(vm: &mut Engine, dialog: ObjRef) -> Result<(), VmExit>
         .collect();
     buttons.sort_by_key(|(which, _)| *which);
     for (which, label) in buttons {
-        let b = host_view(vm, "Landroid/widget/Button;")?;
+        let b = vm.new_object(crate::framework::BUTTON)?;
         set_text(vm, b, &label)?;
+        // android.R.id.button1, button2 and button3 correspond to -1, -2 and -3.
+        let id = 0x0102_0018 - which;
+        vm.invoke_instance(b, "setId", "(I)V", &[Value::Int(id)])?;
+        vm.invoke_instance(b, "setClickable", "(Z)V", &[Value::Int(1)])?;
         vm.view_props
             .insert((b, "dlg:button".to_string()), Value::Int(which));
         vm.view_props
@@ -1583,6 +1596,11 @@ fn materialize_alert_view(vm: &mut Engine, dialog: ObjRef) -> Result<(), VmExit>
             &[Value::Obj(b)],
         )?;
     }
+    let window = dialog_window(vm, dialog)?;
+    if let Some(HostObj::Window { content }) = vm.fw.objects.get_mut(&window) {
+        *content = Some(column);
+    }
+    crate::window::on_content_set(vm, window, column)?;
     if let Some(s) = vm.fw.m8.dialogs.get_mut(&dialog) {
         s.view = Some(column);
     }
@@ -1613,6 +1631,9 @@ fn dialog_set_showing(vm: &mut Engine, dialog: ObjRef, show: bool) -> Result<(),
         let created = (dialog, "dlg:created".to_string());
         if vm.view_props.insert(created, Value::Int(1)).is_none() {
             vm.invoke_instance(dialog, "onCreate", "(Landroid/os/Bundle;)V", &[Value::Null])?;
+            if vm.heap.class_of(dialog)? == ALERT_DIALOG {
+                materialize_alert_view(vm, dialog)?;
+            }
         }
         vm.invoke_instance(dialog, "onStart", "()V", &[])?;
         // WindowManager.addView(decor): the dialog's window tree attaches
@@ -1693,6 +1714,30 @@ impl Engine {
     /// Clica um botão de dialog (which: -1 positivo, -2 negativo, -3 neutro),
     /// disparando o OnClickListener DEX registrado. Retorna false se ausente.
     pub fn m8_click_dialog_button(&mut self, dialog: ObjRef, which: i32) -> Result<bool, VmExit> {
+        let Some(button) = alert_button(self, dialog, which) else {
+            return Ok(false);
+        };
+        self.m8_click_dialog_button_view(button)
+    }
+
+    pub(crate) fn m8_click_dialog_button_view(&mut self, button: ObjRef) -> Result<bool, VmExit> {
+        let Some(HostObj::View {
+            enabled: true,
+            clickable: true,
+            vis: crate::framework::Vis::Visible,
+            ..
+        }) = self.fw.get(button)
+        else {
+            return Ok(false);
+        };
+        self.dispatch_click(button)
+    }
+
+    pub(crate) fn default_dialog_click(
+        &mut self,
+        dialog: ObjRef,
+        which: i32,
+    ) -> Result<bool, VmExit> {
         let Some((_, listener)) = self
             .fw
             .m8
@@ -1712,9 +1757,7 @@ impl Engine {
                 vec![Value::Obj(dialog), Value::Int(which)],
             )?;
         }
-        if let Some(st) = self.fw.m8.dialogs.get_mut(&dialog) {
-            st.showing = false;
-        }
+        dialog_set_showing(self, dialog, false)?;
         Ok(true)
     }
 }

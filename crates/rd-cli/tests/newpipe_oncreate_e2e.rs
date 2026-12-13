@@ -123,7 +123,7 @@ fn newpipe_attach_base_context_does_not_regress_preferences_and_arrays() {
     );
     assert!(
         !combined.contains("invoke em receiver null: Landroid/view/View;->setOnClickListener"),
-        "RecyclerView.ViewHolder.itemView was not initialized: {combined}"
+        "NewPipe tried to install a click listener on a null View: {combined}"
     );
     assert!(
         out.status.success(),

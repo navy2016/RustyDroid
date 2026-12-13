@@ -621,6 +621,75 @@ fn checked_textview_shorthand_inflates_as_a_host_textview() {
 }
 
 #[test]
+fn alert_create_resolves_resource_labels_and_reuses_buttons_after_dismiss() {
+    const BUILDER: &str = "Landroid/app/AlertDialog$Builder;";
+    const GET: &str = "(I)Landroid/widget/Button;";
+    let bytes = build_fixture(vec![("main", main_layout())]);
+    let mut vm = engine_of(&DexBuilder::new());
+    vm.set_resources(rd_apk::Apk::from_bytes(bytes).unwrap());
+    let b = vm.heap.alloc_instance(BUILDER.into(), vec![]).unwrap();
+    let msg = format!("(I){BUILDER}");
+    let text = [Value::Int(S_HELLO)];
+    vm.invoke_instance(b, "setMessage", &msg, &text).unwrap();
+    let click = "Landroid/content/DialogInterface$OnClickListener;";
+    let sig = format!("(I{click}){BUILDER}");
+    let args = [Value::Int(S_CLICKED), Value::Int(0)];
+    let set = "setNeutralButton";
+    vm.invoke_instance(b, set, &sig, &args).unwrap();
+    let create = "()Landroid/app/AlertDialog;";
+    let result = vm.invoke_instance(b, "create", create, &[]).unwrap();
+    let d = result.as_ref().unwrap().unwrap();
+    let neutral = [Value::Int(-3)];
+    let before = vm.invoke_instance(d, "getButton", GET, &neutral).unwrap();
+    assert_eq!(before, Value::Null);
+    vm.invoke_instance(d, "show", "()V", &[]).unwrap();
+    let first = vm.invoke_instance(d, "getButton", GET, &neutral).unwrap();
+    let button = first.as_ref().unwrap().unwrap();
+    let state = vm.m8_dialog(d).unwrap();
+    assert_eq!(state.message.as_deref(), Some("Olá do XML"));
+    assert!(state.showing && state.cancelable);
+    let label = "()Ljava/lang/CharSequence;";
+    let value = vm.invoke_instance(button, "getText", label, &[]).unwrap();
+    let id = value.as_ref().unwrap().unwrap();
+    assert_eq!(vm.heap.as_str(id).unwrap(), "clicado via XML");
+    let invalid = [Value::Int(42)];
+    let missing = vm.invoke_instance(d, "getButton", GET, &invalid);
+    assert_eq!(missing.unwrap(), Value::Null);
+    vm.invoke_instance(d, "onBackPressed", "()V", &[]).unwrap();
+    assert!(!vm.m8_dialog(d).unwrap().showing);
+    vm.invoke_instance(d, "show", "()V", &[]).unwrap();
+    let second = vm.invoke_instance(d, "getButton", GET, &neutral);
+    assert_eq!(second.unwrap(), first);
+    let hit = vm.invoke_instance(button, "performClick", "()Z", &[]);
+    assert_eq!(hit.unwrap(), Value::Int(1));
+    assert!(!vm.m8_dialog(d).unwrap().showing);
+}
+
+#[test]
+fn image_button_inflates_with_a_bounded_target_and_respects_clickable() {
+    let normal = AxNode::new("ImageButton", vec![], vec![]);
+    let attrs = vec![a(true, "clickable", AxVal::Bool(false))];
+    let inert = AxNode::new("ImageButton", attrs, vec![]);
+    let bytes = build_fixture(vec![("normal", normal), ("inert", inert)]);
+    let mut vm = engine_of(&DexBuilder::new());
+    vm.set_resources(rd_apk::Apk::from_bytes(bytes).unwrap());
+    for (id, expected) in [(LAYOUT_MAIN, 1), (LAYOUT_BAD, 0)] {
+        let v = rd_vm::inflate::inflate_resource(&mut vm, id as u32).unwrap();
+        let class = vm.heap.class_of(v).unwrap();
+        assert_eq!(class, "Landroid/widget/ImageButton;");
+        assert!(vm.cp.is_subtype(class, "Landroid/widget/ImageView;"));
+        let state = vm.invoke_instance(v, "isClickable", "()Z", &[]).unwrap();
+        assert_eq!(state, Value::Int(expected));
+        let specs = [Value::Int(i32::MIN | 720), Value::Int(0x4000_0020)];
+        vm.invoke_instance(v, "measure", "(II)V", &specs).unwrap();
+        let width = vm.invoke_instance(v, "getMeasuredWidth", "()I", &[]);
+        let height = vm.invoke_instance(v, "getMeasuredHeight", "()I", &[]);
+        assert_eq!(width.unwrap(), Value::Int(rd_vm::framework::ROW_H));
+        assert_eq!(height.unwrap(), Value::Int(32));
+    }
+}
+
+#[test]
 fn checkbox_shorthand_inflates_with_checked_and_clickable_state() {
     let layout = AxNode::new(
         "CheckBox",

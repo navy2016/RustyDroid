@@ -1418,7 +1418,10 @@ fn arg_i32(v: &Value) -> i32 {
 fn set_mutation_supported(name: &str, sig: &str) -> bool {
     matches!(
         (name, sig),
-        ("add", "(Ljava/lang/Object;)Z") | ("remove", "(Ljava/lang/Object;)Z") | ("clear", "()V")
+        ("add" | "remove", "(Ljava/lang/Object;)Z")
+            | ("clear", "()V")
+            | ("addAll" | "removeAll" | "retainAll", "(Ljava/util/Collection;)Z")
+            | ("removeIf", "(Ljava/util/function/Predicate;)Z")
     )
 }
 
@@ -5312,6 +5315,46 @@ fn read_stream_bytes(vm: &mut Engine, stream: crate::heap::ObjRef) -> Result<Vec
     Ok(out)
 }
 
+fn property_chain(vm: &Engine, first: crate::heap::ObjRef) -> Vec<crate::heap::ObjRef> {
+    let mut visited = std::collections::HashSet::new();
+    let mut chain = Vec::new();
+    let mut current = first;
+    while visited.insert(current) {
+        chain.push(current);
+        let Ok(Value::Obj(next)) = vm.heap.get_field(current, "defaults") else {
+            break;
+        };
+        current = next;
+    }
+    chain
+}
+
+fn string_property_names(vm: &mut Engine, recv: crate::heap::ObjRef) -> Result<Value, VmExit> {
+    use crate::framework::HostObj;
+    let mut elems = Vec::new();
+    let mut names = std::collections::HashSet::new();
+    for props in property_chain(vm, recv) {
+        let Some(HostObj::Map { entries }) = vm.fw.get(props) else {
+            continue;
+        };
+        for (key, value) in entries {
+            let (Value::Obj(k), Value::Obj(v)) = (key, value) else {
+                continue;
+            };
+            let pair = (vm.heap.get(*k)?, vm.heap.get(*v)?);
+            let (HeapObj::Str(text), HeapObj::Str(_)) = pair else {
+                continue;
+            };
+            if names.insert(text.as_str()) {
+                elems.push(key.clone());
+            }
+        }
+    }
+    let set = vm.heap.alloc_instance(UNMODIFIABLE_SET.into(), vec![])?;
+    vm.fw.objects.insert(set, HostObj::List { elems });
+    Ok(Value::Obj(set))
+}
+
 /// Formato de `Properties.load` (JDK): linhas lógicas com `\` de continuação,
 /// comentários `#`/`!`, separador `=`, `:` ou espaço em branco, escapes.
 /// A entrada é ISO-8859-1 (um byte = um char), como no JDK para InputStream.
@@ -6506,6 +6549,11 @@ fn instance_intrinsic_dispatch_full(
     {
         return Ok(Some(v));
     }
+    // Interface calls can mutate the backing List in the bulk handler below.
+    if recv_class == UNMODIFIABLE_SET && set_mutation_supported(name, sig) {
+        let class = "Ljava/lang/UnsupportedOperationException;";
+        return Err(vm.vm_exception(class, "Collections.unmodifiableSet")?.into());
+    }
     // collection bulk ops + AbstractList/AbstractCollection templates (jcollections.rs)
     if let Some(v) = crate::jcollections::instance_intrinsic(vm, mref_class, name, sig, recv, args)?
     {
@@ -7347,14 +7395,6 @@ fn instance_intrinsic_core(
         // ── coleções java.util (M8) ─────────────────────────────────────────
         // Só os (name, sig) suportados casam aqui; o resto segue o fluxo
         // normal (Object fallback / DEX / NOT_FOUND tipado).
-        // ── Collections.unmodifiableSet (M8, 43º gap): mutações → UOE;
-        // leituras com semântica de SET (dedup) — mesma família da view Map.
-        (c, name, sig) if c == UNMODIFIABLE_SET && set_mutation_supported(name, sig) => {
-            Err(VmExit::Exception(Throwable::new(
-                "Ljava/lang/UnsupportedOperationException;",
-                "set imutável host (Collections.unmodifiableSet)",
-            )))
-        }
         (c, name, sig) if c == UNMODIFIABLE_SET && set_supported(name, sig) => {
             set_intrinsic(vm, recv, name, sig, args)
         }
@@ -7378,6 +7418,17 @@ fn instance_intrinsic_core(
         // ── java.util.Properties (M8): estado de Map host + getProperty/
         // setProperty/load. Chaves e valores são Strings; `load` lê o
         // InputStream inteiro (ISO-8859-1, formato de `Properties.load`).
+        (PROPERTIES, "<init>", "(Ljava/util/Properties;)V") => {
+            let [arg] = args else {
+                return Ok(None);
+            };
+            let defaults = arg.as_ref()?.map_or(Value::Null, Value::Obj);
+            crate::err::put_field_result(vm.heap.put_field(recv, "defaults", defaults))?;
+            map_intrinsic(vm, recv, "<init>", "()V", &[])
+        }
+        (PROPERTIES, "stringPropertyNames", "()Ljava/util/Set;") => {
+            string_property_names(vm, recv).map(Some)
+        }
         (c, "getProperty", sig)
             if c == PROPERTIES
                 && matches!(
@@ -7387,23 +7438,16 @@ fn instance_intrinsic_core(
                 ) =>
         {
             let key = args.first().cloned().unwrap_or(Value::Null);
-            let got = map_intrinsic(
-                vm,
-                recv,
-                "get",
-                "(Ljava/lang/Object;)Ljava/lang/Object;",
-                std::slice::from_ref(&key),
-            )?
-            .unwrap_or(Value::Null);
-            let is_string = match &got {
-                Value::Obj(o) => vm.heap.class_of(*o)? == "Ljava/lang/String;",
-                _ => false,
-            };
-            if is_string {
-                Ok(Some(got))
-            } else {
-                Ok(Some(args.get(1).cloned().unwrap_or(Value::Null)))
+            let get = "(Ljava/lang/Object;)Ljava/lang/Object;";
+            for props in property_chain(vm, recv) {
+                let input = std::slice::from_ref(&key);
+                if let Some(Value::Obj(v)) = map_intrinsic(vm, props, "get", get, input)? {
+                    if vm.heap.class_of(v)? == STRING {
+                        return Ok(Some(Value::Obj(v)));
+                    }
+                }
             }
+            Ok(Some(args.get(1).cloned().unwrap_or(Value::Null)))
         }
         (c, "setProperty", "(Ljava/lang/String;Ljava/lang/String;)Ljava/lang/Object;")
             if c == PROPERTIES =>

@@ -781,6 +781,7 @@ fn view_desc_of(name: &str) -> Result<String, VmExit> {
         "TextView" => framework::TEXTVIEW,
         "CheckedTextView" => "Landroid/widget/CheckedTextView;",
         "ImageView" => "Landroid/widget/ImageView;",
+        "ImageButton" => framework::IMAGE_BUTTON,
         "EditText" => "Landroid/widget/EditText;",
         "Button" => framework::BUTTON,
         "CheckBox" => "Landroid/widget/CheckBox;",
@@ -939,6 +940,14 @@ fn apply_attrs(
                     value => value.as_bool().unwrap_or(false),
                 };
                 vm.set_compound_checked(r, checked)?;
+            }
+            "clickable" => {
+                let flag = match &a.value {
+                    AttrValue::Reference(res) => ref_bool(vm, "clickable", *res)?,
+                    value => value.as_bool().unwrap_or(false),
+                };
+                let args = [Value::Int(i32::from(flag))];
+                vm.invoke_instance(r, "setClickable", "(Z)V", &args)?;
             }
             "enabled" => {
                 // issue #61: referência @bool/@string RESOLVE no arsc (o deferral

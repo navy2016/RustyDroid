@@ -54,6 +54,7 @@ pub const VIEWGROUP: &str = "Landroid/view/ViewGroup;";
 pub const TEXTVIEW: &str = "Landroid/widget/TextView;";
 pub const BUTTON: &str = "Landroid/widget/Button;";
 const COMPOUND_BUTTON: &str = "Landroid/widget/CompoundButton;";
+pub(crate) const IMAGE_BUTTON: &str = "Landroid/widget/ImageButton;";
 const CHECKED_LISTENER_SIG: &str = "(Landroid/widget/CompoundButton$OnCheckedChangeListener;)V";
 pub const LINEARLAYOUT: &str = "Landroid/widget/LinearLayout;";
 pub const FRAMELAYOUT: &str = "Landroid/widget/FrameLayout;";
@@ -1319,8 +1320,9 @@ impl Engine {
         } else if self.cp.is_subtype(class, VIEW) {
             let mut v = new_view();
             if let HostObj::View { clickable, h, .. } = &mut v {
-                *clickable = self.cp.is_subtype(class, COMPOUND_BUTTON);
-                if self.cp.is_subtype(class, TEXTVIEW) {
+                let image_button = self.cp.is_subtype(class, IMAGE_BUTTON);
+                *clickable = image_button || self.cp.is_subtype(class, COMPOUND_BUTTON);
+                if image_button || self.cp.is_subtype(class, TEXTVIEW) {
                     *h = ROW_H;
                 }
             }
@@ -2066,9 +2068,11 @@ impl Engine {
                     if point_in_view_bounds(x, y, (*rx, *ry, *w, *h)));
             if inside {
                 if let Some(t) = self.hit_test(root, x, y) {
-                    // AlertDialog button (materialized by m8::materialize_alert_view)
-                    if let Some((owner, which)) = self.dialog_button_of(t) {
-                        return self.m8_click_dialog_button(owner, which);
+                    if self.dialog_button_of(t).is_some() {
+                        if self.touch_listener_of(t).is_some() {
+                            return self.touch_sequence(root, &[(x, y)]);
+                        }
+                        return self.m8_click_dialog_button_view(t);
                     }
                     if self.touch_listener_of(t).is_some() {
                         let consumed = self.touch_sequence(root, &[(x, y)])?;
@@ -2240,6 +2244,13 @@ impl Engine {
             };
             self.call(d, def, &m, vec![Value::Obj(listener), Value::Obj(target)])?;
             return Ok(true);
+        }
+        if let Some((dialog, which)) = self.dialog_button_of(target) {
+            // Clearing a replacement listener does not reinstall AlertController's listener.
+            if property_int(self, target, "dlg:customClick", 0) != 0 {
+                return Ok(false);
+            }
+            return self.default_dialog_click(dialog, which);
         }
         if let Some(method) = self.click_method_of(target) {
             let Some(activity) = self.fw.current_activity else {
@@ -4667,7 +4678,7 @@ fn call_host_instance_rooted(
         (VIEW, "setOnClickListener") if is_view(vm) => {
             let listener = match args.first() {
                 Some(Value::Obj(l)) => Some(*l),
-                Some(Value::Null) | None => None,
+                Some(Value::Null | Value::Int(0)) | None => None,
                 _ => {
                     return Err(crate::err::vm_error(
                         "INVALID_FORMAT",
@@ -4676,6 +4687,10 @@ fn call_host_instance_rooted(
                     .into())
                 }
             };
+            if vm.dialog_button_of(recv).is_some() {
+                let key = (recv, "dlg:customClick".into());
+                vm.view_props.insert(key, Value::Int(1));
+            }
             if let Some(HostObj::View {
                 click_listener,
                 clickable,
@@ -5304,13 +5319,13 @@ fn call_host_instance_rooted(
                     resolve_measure_size(text_width, width_spec),
                     resolve_measure_size(text_height, height_spec),
                 )
-            } else if vm
-                .cp
-                .is_subtype(&recv_class, "Landroid/widget/ProgressBar;")
+            } else if vm.cp.is_subtype(&recv_class, IMAGE_BUTTON)
+                || vm
+                    .cp
+                    .is_subtype(&recv_class, "Landroid/widget/ProgressBar;")
             {
-                // Platform ProgressBar has its own intrinsic drawable size.
-                // The generic View default would otherwise expand a
-                // wrap-content spinner to the entire AT_MOST viewport.
+                // The generic View default would expand a wrap-content icon or
+                // spinner to the entire AT_MOST viewport.
                 let intrinsic = ROW_H;
                 (
                     resolve_measure_size(intrinsic.max(width_min), width_spec),
@@ -6569,7 +6584,6 @@ impl Engine {
                     enabled,
                     clickable,
                     text,
-                    click_listener,
                     click_method,
                     ..
                 }) => {
@@ -6594,7 +6608,7 @@ impl Engine {
                         (*x, *y, *w, *h),
                         *vis,
                         *enabled,
-                        *clickable || click_listener.is_some() || click_method.is_some(),
+                        *clickable || click_method.is_some(),
                     )
                 }
                 _ => (

@@ -300,19 +300,19 @@ Tap by visible label instead of coordinates: finds the tap target (or text) whos
 
 Find structured host views by AND-combined selectors. Text is exact by default; contains=true opts into substring. Reports bounded matches, total, truncation, xywh bounds and an opaque session/revision token. Snapshots visit at most 10000 nodes; returned text is a UTF-8 prefix of at most 4096 bytes with explicit text_bytes/text_truncated. Tokens expire after potentially mutating tools, including waits and failed attempts. Not a Canvas/Compose query: use observe for those.
 
-- Parâmetros: `class, clickable, contains, enabled, limit, resource_id, text, visible`
+- Parâmetros: `checkable, checked, class, clickable, contains, enabled, limit, resource_id, text, visible`
 
 ### `tap_view`
 
 Tap a uniquely matched visible enabled host view, rejecting ambiguity, incomplete trees, stale expected_token and occluded centers before injecting input. Coordinates are clipped to the 720x1440 viewport. Does not claim listener success when none fired.
 
-- Parâmetros: `class, clickable, contains, enabled, expected_token, observe, resource_id, text, visible`
+- Parâmetros: `checkable, checked, class, clickable, contains, enabled, expected_token, observe, resource_id, text, visible`
 
 ### `wait_for_view`
 
 Wait for a host selector to become present or absent, polling virtual time under existing wait/fuel budgets. A timeout is condition_met=false, never a successful assertion. Limited to 1000 time steps. Incomplete trees cannot prove absence.
 
-- Parâmetros: `class, clickable, contains, enabled, observe, resource_id, state, step_ms, text, timeout_ms, visible`
+- Parâmetros: `checkable, checked, class, clickable, contains, enabled, observe, resource_id, state, step_ms, text, timeout_ms, visible`
 
 ### `session_info`
 
