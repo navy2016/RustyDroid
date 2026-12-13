@@ -25,13 +25,19 @@ fn startup_engine(register_work_manager: bool, bundle_metadata: bool) -> Engine 
     let app_initializer_constructor_proto = dex.proto_idx("V", vec![]);
     let app_initializer_constructor =
         dex.method_idx(APP_INITIALIZER, app_initializer_constructor_proto, "<init>");
-    let get_instance_proto =
-        dex.proto_idx(APP_INITIALIZER, vec!["Landroid/content/Context;".into()]);
-    let get_app_initializer = dex.method_idx(APP_INITIALIZER, get_instance_proto, "getInstance");
+    let app_initializer_type = dex.type_idx(APP_INITIALIZER);
     let mut get_instance = op21c(0x22, 0, app_initializer_type);
     get_instance.extend(op35c(0x70, 1, app_initializer_constructor, [0, 0, 0, 0, 0]));
     get_instance.extend(op11x(0x11, 0));
     let get_instance_code = dex.code(2, 1, 1, get_instance);
+    dex.direct(
+        app_initializer_class,
+        "getInstance",
+        APP_INITIALIZER,
+        vec!["Landroid/content/Context;"],
+        ACC_PUBLIC | ACC_STATIC,
+        Some(get_instance_code),
+    );
     let constructor_code = dex.code(1, 1, 0, op10x(0x0e));
     dex.direct(
         app_initializer_class,
@@ -294,7 +300,7 @@ fn bundled_room_migration_container_constructor_and_add_migrations_use_dex() {
     let added = dex.field_idx(container_class, "I", "added");
     let constructor_proto = dex.proto_idx("V", vec![]);
     let constructor = dex.method_idx(container_class, constructor_proto, "<init>");
-    let mut constructor_units = op12x(0x12, 0, 7);
+    let mut constructor_units = op11n(0x12, 0, 7);
     constructor_units.extend(op22c(0x59, 0, 1, initialized));
     constructor_units.extend(op10x(0x0e));
     let constructor_code = dex.code(2, 1, 0, constructor_units);
