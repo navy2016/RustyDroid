@@ -531,6 +531,24 @@ pub fn build_manifest_axml_sdk_perms(
     target_sdk: i32,
     uses_permissions: &[&str],
 ) -> Vec<u8> {
+    build_manifest_axml_sdk_perms_with_providers(
+        package,
+        activity_desc,
+        min_sdk,
+        target_sdk,
+        uses_permissions,
+        Vec::new(),
+    )
+}
+
+pub fn build_manifest_axml_sdk_perms_with_providers(
+    package: &str,
+    activity_desc: &str,
+    min_sdk: i32,
+    target_sdk: i32,
+    uses_permissions: &[&str],
+    providers: Vec<AxNode>,
+) -> Vec<u8> {
     let mut top = vec![AxNode::new(
         "uses-sdk",
         vec![
@@ -546,38 +564,36 @@ pub fn build_manifest_axml_sdk_perms(
             vec![],
         ));
     }
-    let application = AxNode::new(
-        "application",
-        vec![],
+    let mut app_components = vec![AxNode::new(
+        "activity",
+        vec![a(true, "name", AxVal::Str(activity_desc.to_string()))],
         vec![AxNode::new(
-            "activity",
-            vec![a(true, "name", AxVal::Str(activity_desc.to_string()))],
-            vec![AxNode::new(
-                "intent-filter",
-                vec![],
-                vec![
-                    AxNode::new(
-                        "action",
-                        vec![a(
-                            true,
-                            "name",
-                            AxVal::Str("android.intent.action.MAIN".to_string()),
-                        )],
-                        vec![],
-                    ),
-                    AxNode::new(
-                        "category",
-                        vec![a(
-                            true,
-                            "name",
-                            AxVal::Str("android.intent.category.LAUNCHER".to_string()),
-                        )],
-                        vec![],
-                    ),
-                ],
-            )],
+            "intent-filter",
+            vec![],
+            vec![
+                AxNode::new(
+                    "action",
+                    vec![a(
+                        true,
+                        "name",
+                        AxVal::Str("android.intent.action.MAIN".to_string()),
+                    )],
+                    vec![],
+                ),
+                AxNode::new(
+                    "category",
+                    vec![a(
+                        true,
+                        "name",
+                        AxVal::Str("android.intent.category.LAUNCHER".to_string()),
+                    )],
+                    vec![],
+                ),
+            ],
         )],
-    );
+    )];
+    app_components.extend(providers);
+    let application = AxNode::new("application", vec![], app_components);
     let mut children = top;
     children.push(application);
     let root = AxNode::new(
@@ -1213,6 +1229,35 @@ pub fn build_apk_sdk_perms(
             min_sdk,
             target_sdk,
             uses_permissions,
+        ),
+    );
+    z.add("resources.arsc", arsc);
+    for (name, data) in extras {
+        z.add(name, data);
+    }
+    z.build()
+}
+
+pub fn build_apk_sdk_perms_with_providers(
+    package: &str,
+    activity_desc: &str,
+    arsc: Vec<u8>,
+    extras: Vec<(&str, Vec<u8>)>,
+    min_sdk: i32,
+    target_sdk: i32,
+    uses_permissions: &[&str],
+    providers: Vec<AxNode>,
+) -> Vec<u8> {
+    let mut z = ZipFix::new();
+    z.add(
+        "AndroidManifest.xml",
+        build_manifest_axml_sdk_perms_with_providers(
+            package,
+            activity_desc,
+            min_sdk,
+            target_sdk,
+            uses_permissions,
+            providers,
         ),
     );
     z.add("resources.arsc", arsc);

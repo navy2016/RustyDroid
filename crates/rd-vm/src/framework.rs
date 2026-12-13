@@ -1179,12 +1179,9 @@ pub struct KeyReport {
 /// com sugestão apontando esta lista).
 pub const SUPPORTED_KEYS: &[&str] = &["BACK", "ENTER", "DEL"];
 
-/// Providers do manifest que o bootstrap do processo instancia (Android:
-/// `ContentProvider.onCreate` antes de `Application.onCreate`). Allowlist
-/// explícita: o VM ainda não modela `ContentProvider` real nem o
-/// `attachInfo`; só estes SDKs têm a inicialização mínima validada.
+/// Providers cujo bootstrap afeta o estado inicial do processo.
 pub(crate) const SDK_INIT_PROVIDERS: &[&str] = &[
-    // ML Kit: `MlKitContext` precisa ser inicializado antes de `fromMediaImage`.
+    "androidx.startup.InitializationProvider",
     "com.google.mlkit.common.internal.MlKitInitProvider",
 ];
 
@@ -1559,29 +1556,33 @@ impl Engine {
         self.new_dex_instance(desc)
     }
 
-    /// Instancia e chama `onCreate()Z` dos providers do manifest que estão em
-    /// `SDK_INIT_PROVIDERS`. Providers fora da allowlist são ignorados (não
-    /// existe modelo de `ContentProvider` real no VM).
+    /// Instancia providers de inicialização antes de `Application.onCreate`.
     pub(crate) fn install_sdk_providers(&mut self) -> Result<(), VmExit> {
-        let names: Vec<String> = match self.resources() {
+        let providers = match self.resources() {
             Ok(apk) => apk
                 .manifest
                 .application
                 .components
                 .iter()
-                .filter(|c| matches!(c.kind, rd_apk::manifest::ComponentKind::Provider))
-                .map(|c| c.class_name.clone())
-                .collect(),
+                .filter(|component| {
+                    let is_provider =
+                        matches!(component.kind, rd_apk::manifest::ComponentKind::Provider);
+                    let has_initializer = component
+                        .meta_data
+                        .iter()
+                        .any(|metadata| metadata.value.as_deref() == Some("androidx.startup"));
+                    is_provider
+                        && (SDK_INIT_PROVIDERS.contains(&component.class_name.as_str())
+                            || has_initializer)
+                })
+                .cloned()
+                .collect::<Vec<_>>(),
             Err(_) => return Ok(()),
         };
-        for name in names {
-            if !SDK_INIT_PROVIDERS.contains(&name.as_str()) {
+        for component in providers {
+            let Some(desc) = self.class_desc_for_name(&component.class_name) else {
                 continue;
-            }
-            let desc = format!("L{};", name.replace('.', "/"));
-            if self.cp.find_class(&desc).is_none() {
-                continue;
-            }
+            };
             let provider = self.new_dex_instance(&desc)?;
             if let Some((d, def, m)) = self.cp.resolve_method(&desc, "onCreate", "()Z") {
                 self.call(d, def, &m, vec![Value::Obj(provider)])?;

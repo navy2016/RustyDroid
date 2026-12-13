@@ -68,6 +68,14 @@ fn dex_builder_tags_id_enqueue_and_cancel_by_id() {
     );
 
     let mut e = engine_of(&b);
+    rd_vm::m8::call_m8_static(
+        &mut e,
+        WM,
+        "initialize",
+        "(Landroid/content/Context;Landroidx/work/Configuration;)V",
+        &[Value::Null, Value::Null],
+    )
+    .expect("WorkManager.initialize");
     e.invoke_static(
         "LWmProbe;",
         "run",
@@ -258,6 +266,14 @@ fn dex_work_infos_expose_states_through_future_list_and_enum_identity() {
     );
 
     let mut e = engine_of(&b);
+    rd_vm::m8::call_m8_static(
+        &mut e,
+        WM,
+        "initialize",
+        "(Landroid/content/Context;Landroidx/work/Configuration;)V",
+        &[Value::Null, Value::Null],
+    )
+    .expect("WorkManager.initialize");
     let c = [Value::Null];
     e.invoke_static("LWiProbe;", "enqueue", "(Landroid/content/Context;)V", &c)
         .expect("enqueue");
@@ -365,6 +381,14 @@ fn dex_unique_work_keep_and_replace_follow_existing_work_policy() {
     );
 
     let mut e = engine_of(&b);
+    rd_vm::m8::call_m8_static(
+        &mut e,
+        WM,
+        "initialize",
+        "(Landroid/content/Context;Landroidx/work/Configuration;)V",
+        &[Value::Null, Value::Null],
+    )
+    .expect("WorkManager.initialize");
     e.invoke_static(
         "LUniqueProbe;",
         "run",

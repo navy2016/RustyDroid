@@ -1728,7 +1728,7 @@ pub(crate) fn builtin_hierarchy(class: &str) -> Option<&'static [&'static str]> 
         "Lokhttp3/Call;" => Some(OBJECT),
         "Lokhttp3/Response;" => Some(OBJECT),
         "Lokhttp3/ResponseBody;" => Some(OBJECT),
-        "Landroidx/work/WorkManager;" => Some(OBJECT),
+        "Landroidx/work/WorkManager;" | "Landroidx/work/Configuration;" => Some(OBJECT),
         "Landroidx/work/Operation;" => Some(OBJECT),
         "Landroidx/work/WorkRequest;" => Some(OBJECT),
         "Landroidx/work/Worker;" => Some(OBJECT),

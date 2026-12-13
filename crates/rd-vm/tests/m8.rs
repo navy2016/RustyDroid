@@ -567,6 +567,36 @@ fn m8_services_broadcasts_deep_links() {
 #[test]
 fn m8_workmanager_enqueue_cancel() {
     let mut e = engine();
+    assert!(matches!(
+        call_m8_static(
+            &mut e,
+            WORK_MANAGER,
+            "getInstance",
+            "(Landroid/content/Context;)Landroidx/work/WorkManager;",
+            &[Value::Null],
+        ),
+        Err(VmExit::Exception(throwable))
+            if throwable.class == "Ljava/lang/IllegalStateException;"
+    ));
+    call_m8_static(
+        &mut e,
+        WORK_MANAGER,
+        "initialize",
+        "(Landroid/content/Context;Landroidx/work/Configuration;)V",
+        &[Value::Null, Value::Null],
+    )
+    .unwrap();
+    assert!(matches!(
+        call_m8_static(
+            &mut e,
+            WORK_MANAGER,
+            "initialize",
+            "(Landroid/content/Context;Landroidx/work/Configuration;)V",
+            &[Value::Null, Value::Null],
+        ),
+        Err(VmExit::Exception(throwable))
+            if throwable.class == "Ljava/lang/IllegalStateException;"
+    ));
     let wm = match call_m8_static(
         &mut e,
         WORK_MANAGER,
@@ -608,6 +638,14 @@ const WM_SIG_UNIQUE: &str =
     "(Ljava/lang/String;Landroidx/work/ExistingWorkPolicy;Landroidx/work/OneTimeWorkRequest;)Landroidx/work/Operation;";
 
 fn wm_instance(e: &mut Engine) -> u32 {
+    call_m8_static(
+        e,
+        WORK_MANAGER,
+        "initialize",
+        "(Landroid/content/Context;Landroidx/work/Configuration;)V",
+        &[Value::Null, Value::Null],
+    )
+    .unwrap();
     match call_m8_static(
         e,
         WORK_MANAGER,

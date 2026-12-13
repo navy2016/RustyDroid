@@ -273,6 +273,7 @@ pub struct M8State {
     pub running_work: Option<RunningWork>,
     pub device: DeviceConditions,
     pub work_manager: Option<ObjRef>,
+    pub work_manager_initialized: bool,
     pub scheduled_jobs: Vec<i32>,
     /// Named `SharedPreferences` stores, keyed by the guest-visible file
     /// name (without `.xml`). Stores load lazily from the app-private VFS.
@@ -545,20 +546,41 @@ fn call_m8_static_rooted(
         // Prioridade de thread não tem efeito no sandbox (um thread de guest).
         ("Landroid/os/Process;", "setThreadPriority") => Ok(Some(Value::Null)),
         ("Landroid/os/Process;", "getThreadPriority") => Ok(Some(Value::Int(0))),
+        (WORK_MANAGER, "getInstance")
+            if _sig == "(Landroid/content/Context;)Landroidx/work/WorkManager;" =>
+        {
+            vm.fw
+                .m8
+                .work_manager
+                .filter(|_| vm.fw.m8.work_manager_initialized)
+                .map(Value::Obj)
+                .map(Some)
+                .ok_or_else(|| {
+                    throw(
+                        "Ljava/lang/IllegalStateException;",
+                        "WorkManager is not initialized",
+                    )
+                })
+        }
+        (WORK_MANAGER, "initialize")
+            if _sig == "(Landroid/content/Context;Landroidx/work/Configuration;)V" =>
+        {
+            if vm.fw.m8.work_manager_initialized {
+                return Err(throw(
+                    "Ljava/lang/IllegalStateException;",
+                    "WorkManager is already initialized",
+                ));
+            }
+            vm.fw.m8.work_manager = Some(alloc(vm, WORK_MANAGER)?);
+            vm.fw.m8.work_manager_initialized = true;
+            Ok(Some(Value::Null))
+        }
         (URI, "parse") => {
             let Some(s) = sarg(vm, args, 0)? else {
                 return Err(npe("Uri.parse(null)"));
             };
             let r = alloc(vm, URI)?;
             crate::android_uri::remember_uri(vm, r, s)?;
-            Ok(Some(Value::Obj(r)))
-        }
-        (WORK_MANAGER, "getInstance") => {
-            if let Some(w) = vm.fw.m8.work_manager {
-                return Ok(Some(Value::Obj(w)));
-            }
-            let r = alloc(vm, WORK_MANAGER)?;
-            vm.fw.m8.work_manager = Some(r);
             Ok(Some(Value::Obj(r)))
         }
         (ROOM, "databaseBuilder") | (ROOM, "inMemoryDatabaseBuilder") => {

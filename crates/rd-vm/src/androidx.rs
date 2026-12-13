@@ -2538,6 +2538,37 @@ fn navigation(
 }
 
 // ── Startup ─────────────────────────────────────────────────────────────
+fn startup_initialize_component(vm: &mut Engine, desc: &str) -> Result<Value, VmExit> {
+    if let Some(existing) = vm.fw.androidx.startup_instances.get(desc) {
+        return Ok(existing.clone());
+    }
+    let instance = vm.new_dex_instance(desc)?;
+    let context = vm
+        .fw
+        .application
+        .map(Value::Obj)
+        .unwrap_or(Value::Null);
+    let created = match crate::m8::call_dex(
+        vm,
+        instance,
+        "create",
+        "(Landroid/content/Context;)Ljava/lang/Object;",
+        vec![context],
+    )? {
+        Some(v) => v,
+        None => Value::Obj(instance),
+    };
+    vm.fw
+        .androidx
+        .startup_instances
+        .insert(desc.to_string(), created.clone());
+    vm.fw
+        .androidx
+        .startup_initialized
+        .push(desc.to_string());
+    Ok(created)
+}
+
 fn startup(
     vm: &mut Engine,
     name: &str,
@@ -2553,27 +2584,51 @@ fn startup(
             let Some(desc) = class_desc_of(vm, oarg(args, 0)) else {
                 return Err(npe("initializeComponent(null)"));
             };
-            if let Some(existing) = vm.fw.androidx.startup_instances.get(&desc) {
-                return Ok(Some(existing.clone()));
-            }
-            let instance = alloc(vm, &desc)?;
-            // Initializer.create(Context) via DEX when the app ships it.
-            let created = match crate::m8::call_dex(
-                vm,
-                instance,
-                "create",
-                "(Landroid/content/Context;)Ljava/lang/Object;",
-                vec![Value::Null],
-            )? {
-                Some(v) => v,
-                None => Value::Obj(instance),
+            startup_initialize_component(vm, &desc)?
+        }
+        "discoverAndInitialize" => {
+            let Some(desc) = class_desc_of(vm, oarg(args, 0)) else {
+                return Err(npe("discoverAndInitialize(null)"));
             };
-            vm.fw
-                .androidx
-                .startup_instances
-                .insert(desc.clone(), created.clone());
-            vm.fw.androidx.startup_initialized.push(desc);
-            created
+            let provider_name = desc
+                .trim_start_matches('L')
+                .trim_end_matches(';')
+                .replace('/', ".");
+            let metadata = vm
+                .fw
+                .resources
+                .as_ref()
+                .and_then(|apk| {
+                    apk.manifest
+                        .application
+                        .components
+                        .iter()
+                        .find(|component| {
+                            component.kind == rd_apk::manifest::ComponentKind::Provider
+                                && component.class_name == provider_name
+                        })
+                        .map(|provider| {
+                            provider
+                                .meta_data
+                                .iter()
+                                .filter(|metadata| {
+                                    metadata.value.as_deref() == Some("androidx.startup")
+                                })
+                                .filter_map(|metadata| {
+                                    metadata.name.as_deref().map(str::to_owned)
+                                })
+                                .collect::<Vec<_>>()
+                        })
+                })
+                .unwrap_or_default();
+            let initializers = metadata
+                .iter()
+                .filter_map(|name| vm.class_desc_for_name(name))
+                .collect::<Vec<_>>();
+            for initializer in initializers {
+                startup_initialize_component(vm, &initializer)?;
+            }
+            Value::Null
         }
         "isEagerlyInitialized" => {
             let desc = class_desc_of(vm, oarg(args, 0)).unwrap_or_default();
