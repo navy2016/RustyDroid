@@ -1184,13 +1184,12 @@ fn dex_startup_multidex_fileprovider_permissions_cancellation() {
     );
     let get_instance_proto =
         dex.proto_idx(APP_INITIALIZER, vec!["Landroid/content/Context;".into()]);
-    let get_instance = dex.method_idx(APP_INITIALIZER, get_instance_proto, "getInstance");
     let constructor_proto = dex.proto_idx("V", vec![]);
     let constructor = dex.method_idx(APP_INITIALIZER, constructor_proto, "<init>");
     let app_initializer_type = dex.type_idx(APP_INITIALIZER);
     let mut get_instance_code = op21c(0x22, 0, app_initializer_type);
-    get_instance_code.extend(op35c(0x70, 1, constructor, [1, 0, 0, 0, 0]));
-    get_instance_code.extend(op11x(0x11, 1));
+    get_instance_code.extend(op35c(0x70, 1, constructor, [0, 0, 0, 0, 0]));
+    get_instance_code.extend(op11x(0x11, 0));
     let get_instance_code = dex.code(2, 1, 1, get_instance_code);
     dex.direct(
         app_initializer,
