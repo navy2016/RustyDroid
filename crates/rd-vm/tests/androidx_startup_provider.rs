@@ -23,11 +23,7 @@ fn startup_engine(register_work_manager: bool, bundle_metadata: bool) -> Engine 
     let application_class = dex.class("LStartupApplication;", "Landroid/app/Application;");
     let app_initializer_class = dex.class(APP_INITIALIZER, "Ljava/lang/Object;");
     let app_initializer_constructor_proto = dex.proto_idx("V", vec![]);
-    let app_initializer_constructor = dex.method_idx(
-        APP_INITIALIZER,
-        app_initializer_constructor_proto,
-        "<init>",
-    );
+    dex.method_idx(APP_INITIALIZER, app_initializer_constructor_proto, "<init>");
     let constructor_code = dex.code(1, 1, 0, op10x(0x0e));
     dex.direct(
         app_initializer_class,
@@ -294,7 +290,7 @@ fn bundled_room_migration_container_constructor_and_add_migrations_use_dex() {
     let added = dex.field_idx(container_class, "I", "added");
     let constructor_proto = dex.proto_idx("V", vec![]);
     let constructor = dex.method_idx(container_class, constructor_proto, "<init>");
-    let mut constructor_units = op11n(0x12, 0, 7);
+    let mut constructor_units = op12x(0x12, 0, 7);
     constructor_units.extend(op22c(0x59, 0, 1, initialized));
     constructor_units.extend(op10x(0x0e));
     let constructor_code = dex.code(2, 1, 0, constructor_units);
@@ -311,7 +307,7 @@ fn bundled_room_migration_container_constructor_and_add_migrations_use_dex() {
         vec!["[Landroidx/room/migration/Migration;".into()],
     );
     let add_migrations = dex.method_idx(container_class, add_proto, "addMigrations");
-    let mut add_units = op11n(0x12, 0, 11);
+    let mut add_units = op12x(0x12, 0, 11);
     add_units.extend(op22c(0x59, 0, 1, added));
     add_units.extend(op10x(0x0e));
     let add_code = dex.code(3, 2, 0, add_units);
