@@ -22,6 +22,7 @@ use crate::value::Value;
 
 const RL: &str = "Ljava/util/concurrent/locks/ReentrantLock;";
 const RWL: &str = "Ljava/util/concurrent/locks/ReentrantReadWriteLock;";
+const READ_WRITE_LOCK: &str = "Ljava/util/concurrent/locks/ReadWriteLock;";
 const RLOCK: &str = "Ljava/util/concurrent/locks/ReentrantReadWriteLock$ReadLock;";
 const WLOCK: &str = "Ljava/util/concurrent/locks/ReentrantReadWriteLock$WriteLock;";
 const LOCK: &str = "Ljava/util/concurrent/locks/Lock;";
@@ -62,6 +63,13 @@ pub(crate) fn instance_intrinsic(
     }
     let class = match mref_class {
         RL | RWL | RLOCK | WLOCK | AOS => mref_class,
+        READ_WRITE_LOCK
+            if recv_class == RWL
+                && matches!(name, "readLock" | "writeLock")
+                && sig == "()Ljava/util/concurrent/locks/Lock;" =>
+        {
+            RWL
+        }
         LOCK | COND => recv_class,
         _ => return Ok(None),
     };

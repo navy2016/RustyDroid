@@ -792,9 +792,18 @@ fn call_m8_instance_rooted(
         if vm.cp.find_class(&recv_class).is_some() {
             return Ok(None);
         }
-        return Ok(Some(match name {
-            "<init>" if sig == "()V" => Value::Null,
-            "addMigrations" if sig == "([Landroidx/room/migration/Migration;)V" => Value::Null,
+        return Ok(Some(match (name, sig) {
+            ("<init>", "()V") => Value::Null,
+            ("addMigrations", ROOM_ADD_MIGRATIONS) => {
+                let array = oarg(args, 0).ok_or_else(|| npe("Room migrations"))?;
+                room_add_migrations(vm, recv, array)?;
+                Value::Null
+            }
+            ("contains", "(II)Z") => {
+                let key = room_migration_key(iarg(args, 0), iarg(args, 1));
+                let found = matches!(vm.heap.get_field(recv, &key), Ok(Value::Obj(_)));
+                Value::Int(found as i32)
+            }
             _ => return Ok(None),
         }));
     }
@@ -803,6 +812,16 @@ fn call_m8_instance_rooted(
         return work_manager(vm, name, sig, recv, args);
     }
     if mref_class == ROOM_BUILDER || recv_class == ROOM_BUILDER {
+        // Only factory-created host builders use m8 fields. A DEX constructor may
+        // initialize a different migration container after R8 class merging.
+        if !vm.fw.m8.room_builders.contains_key(&recv)
+            && vm
+                .cp
+                .resolve_method(&recv_class, name, sig)
+                .is_some_and(|(_, _, method)| method.code_off != 0)
+        {
+            return Ok(None);
+        }
         return room_builder(vm, name, sig, recv, args);
     }
     if mref_class == WORK_INFO || recv_class == WORK_INFO {
@@ -3551,6 +3570,9 @@ const ROOM_FACTORY_FIELD: &str = "m8_room_factory";
 /// `RoomDatabase.MigrationContainer` real do builder (recebe `addMigrations`).
 const ROOM_MIGRATIONS_FIELD: &str = "m8_room_migrations";
 const ROOM_MIGRATION_CONTAINER: &str = "Landroidx/room/RoomDatabase$MigrationContainer;";
+const ROOM_ADD_MIGRATIONS: &str = "([Landroidx/room/migration/Migration;)V";
+const ROOM_ADD_MIGRATIONS_FLUENT: &str =
+    "([Landroidx/room/migration/Migration;)Landroidx/room/RoomDatabase$Builder;";
 /// `fallbackToDestructiveMigration()` chamado no builder (`Int(1)`).
 const ROOM_DESTRUCTIVE_FIELD: &str = "m8_room_destructive";
 /// `fallbackToDestructiveMigrationFrom(int...)`: versões de origem sem migração
@@ -3558,6 +3580,26 @@ const ROOM_DESTRUCTIVE_FIELD: &str = "m8_room_destructive";
 const ROOM_FALLBACK_FROM_FIELD: &str = "m8_room_fallback_from";
 /// `fallbackToDestructiveMigrationOnDowngrade()` chamado no builder (`Int(1)`).
 const ROOM_DOWNGRADE_FIELD: &str = "m8_room_downgrade";
+
+fn room_migration_key(start: i32, end: i32) -> String {
+    format!("m8_migration_{start}_{end}")
+}
+
+fn room_add_migrations(vm: &mut Engine, container: ObjRef, array: ObjRef) -> Result<(), VmExit> {
+    // Keep each edge on its owner so the GC sees the reference even after the
+    // caller reuses the varargs array. The last registration for a pair wins.
+    let count = vm.heap.as_array_elems(array)?.0.len();
+    for i in 0..count {
+        let migration = vm.heap.as_array_elems(array)?.0[i]
+            .as_ref()?
+            .ok_or_else(|| npe("Room migration"))?;
+        let start = vm.heap.get_field(migration, "startVersion")?.as_int()?;
+        let end = vm.heap.get_field(migration, "endVersion")?.as_int()?;
+        let key = room_migration_key(start, end);
+        crate::err::put_field_result(vm.heap.put_field(container, &key, Value::Obj(migration)))?;
+    }
+    Ok(())
+}
 
 /// Container de migrações do builder: criado na primeira `addMigrations`.
 fn room_migration_container(vm: &mut Engine, builder: ObjRef) -> Result<ObjRef, VmExit> {
@@ -3679,7 +3721,7 @@ fn room_init(vm: &mut Engine, db: ObjRef, builder: ObjRef, name: &str) -> Result
 fn room_builder(
     vm: &mut Engine,
     name: &str,
-    _sig: &str,
+    sig: &str,
     recv: ObjRef,
     args: &[Value],
 ) -> Result<Option<Value>, VmExit> {
@@ -3725,17 +3767,20 @@ fn room_builder(
             Ok(Some(Value::Obj(recv)))
         }
         // ADR 025: `addMigrations(Migration...)` grava no container real do Room.
-        "addMigrations" => {
-            if let Some(arr @ Value::Obj(_)) = args.first() {
-                let container = room_migration_container(vm, recv)?;
-                vm.invoke_instance(
-                    container,
-                    "addMigrations",
-                    "([Landroidx/room/migration/Migration;)V",
-                    std::slice::from_ref(arr),
-                )?;
-            }
-            Ok(Some(Value::Obj(recv)))
+        "addMigrations" if matches!(sig, ROOM_ADD_MIGRATIONS | ROOM_ADD_MIGRATIONS_FLUENT) => {
+            let array = oarg(args, 0).ok_or_else(|| npe("Room migrations"))?;
+            let container = room_migration_container(vm, recv)?;
+            vm.invoke_instance(
+                container,
+                "addMigrations",
+                ROOM_ADD_MIGRATIONS,
+                &[Value::Obj(array)],
+            )?;
+            Ok(Some(if sig == ROOM_ADD_MIGRATIONS {
+                Value::Null
+            } else {
+                Value::Obj(recv)
+            }))
         }
         "fallbackToDestructiveMigration" => {
             room_set(vm, recv, ROOM_DESTRUCTIVE_FIELD, Value::Int(1))?;

@@ -132,6 +132,55 @@ fn monitor_enter_on_null_is_still_npe() {
 }
 
 #[test]
+fn read_write_lock_interface_uses_the_reentrant_owners_counters() {
+    let owner = "Ljava/util/concurrent/locks/ReentrantReadWriteLock;";
+    let iface = "Ljava/util/concurrent/locks/ReadWriteLock;";
+    let lock = "Ljava/util/concurrent/locks/Lock;";
+    for (getter, counter) in [
+        ("readLock", "getReadHoldCount"),
+        ("writeLock", "getWriteHoldCount"),
+    ] {
+        let mut b = DexBuilder::new();
+        let cls = b.class(MONITOR_CLS, "Ljava/lang/Object;");
+        let lock_proto = b.proto_idx(lock, vec![]);
+        let get = b.method_idx(iface, lock_proto, getter);
+        let void = b.proto_idx("V", vec![]);
+        let acquire = b.method_idx(lock, void, "lock");
+        let release = b.method_idx(lock, void, "unlock");
+        let int = b.proto_idx("I", vec![]);
+        let count = b.method_idx(owner, int, counter);
+        let units = [
+            op35c(0x72, 1, get, [2, 0, 0, 0, 0]),
+            op11x(0x0c, 0),
+            op35c(0x72, 1, acquire, [0, 0, 0, 0, 0]),
+            op35c(0x6e, 1, count, [2, 0, 0, 0, 0]),
+            op11x(0x0a, 1),
+            op35c(0x72, 1, release, [0, 0, 0, 0, 0]),
+            op11x(0x0f, 1),
+        ]
+        .concat();
+        b.direct(
+            cls,
+            "run",
+            "I",
+            vec![owner],
+            ACC_PUBLIC | ACC_STATIC,
+            Some(b.code(3, 1, 1, units)),
+        );
+        let mut e = engine_of(&b);
+        let r = e.heap.alloc_instance(owner.into(), vec![]).unwrap();
+        e.invoke_instance(r, "<init>", "()V", &[]).unwrap();
+        let sig = format!("({owner})I");
+        let held = e.invoke_static(MONITOR_CLS, "run", &sig, &[Value::Obj(r)]);
+        assert_eq!(held.unwrap(), Value::Int(1), "{getter}");
+        assert_eq!(
+            e.invoke_instance(r, counter, "()I", &[]).unwrap(),
+            Value::Int(0)
+        );
+    }
+}
+
+#[test]
 fn const_class_accepts_primitive_descriptors() {
     let mut b = DexBuilder::new();
     let cls = b.class(MONITOR_CLS, "Ljava/lang/Object;");

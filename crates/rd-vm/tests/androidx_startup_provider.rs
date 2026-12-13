@@ -21,38 +21,15 @@ fn startup_engine(register_work_manager: bool, bundle_metadata: bool) -> Engine 
     dex.class(CONFIGURATION, "Ljava/lang/Object;");
     dex.class("LStartupActivity;", "Landroid/app/Activity;");
     let application_class = dex.class("LStartupApplication;", "Landroid/app/Application;");
-    let app_initializer_class = dex.class(APP_INITIALIZER, "Ljava/lang/Object;");
-    let app_initializer_constructor_proto = dex.proto_idx("V", vec![]);
-    let app_initializer_constructor =
-        dex.method_idx(APP_INITIALIZER, app_initializer_constructor_proto, "<init>");
-    let app_initializer_type = dex.type_idx(APP_INITIALIZER);
-    let mut get_instance = op21c(0x22, 0, app_initializer_type);
-    get_instance.extend(op35c(0x70, 1, app_initializer_constructor, [0, 0, 0, 0, 0]));
-    get_instance.extend(op11x(0x11, 0));
-    let get_instance_code = dex.code(2, 1, 1, get_instance);
-    dex.direct(
-        app_initializer_class,
-        "getInstance",
-        APP_INITIALIZER,
-        vec!["Landroid/content/Context;"],
-        ACC_PUBLIC | ACC_STATIC,
-        Some(get_instance_code),
-    );
-    let constructor_code = dex.code(1, 1, 0, op10x(0x0e));
-    dex.direct(
-        app_initializer_class,
-        "<init>",
-        "V",
-        vec![],
-        ACC_PUBLIC,
-        Some(constructor_code),
-    );
     let get_context_proto = dex.proto_idx("Landroid/content/Context;", vec![]);
     let get_context = dex.method_idx(
         "Landroid/content/ContentProvider;",
         get_context_proto,
         "getContext",
     );
+    let get_instance_proto =
+        dex.proto_idx(APP_INITIALIZER, vec!["Landroid/content/Context;".into()]);
+    let get_app_initializer = dex.method_idx(APP_INITIALIZER, get_instance_proto, "getInstance");
     let discovery_parameter = if bundle_metadata {
         "Landroid/os/Bundle;"
     } else {
@@ -70,7 +47,10 @@ fn startup_engine(register_work_manager: bool, bundle_metadata: bool) -> Engine 
         let component_type = dex.type_idx("Landroid/content/ComponentName;");
         let component_proto = dex.proto_idx(
             "V",
-            vec!["Landroid/content/Context;".into(), "Ljava/lang/Class;".into()],
+            vec![
+                "Landroid/content/Context;".into(),
+                "Ljava/lang/Class;".into(),
+            ],
         );
         let component_init =
             dex.method_idx("Landroid/content/ComponentName;", component_proto, "<init>");
@@ -287,6 +267,136 @@ fn room_migration_container_uses_host_path_when_room_dex_is_absent() {
     };
     assert_eq!(engine.heap.class_of(container).unwrap(), container_class);
     assert!(engine.cp.find_class(container_class).is_none());
+
+    let ty = "Landroidx/room/migration/Migration;";
+    let array = engine
+        .heap
+        .alloc_array_zeroed(rd_vm::heap::ElemKind::Obj, 1, ty)
+        .unwrap();
+    for end in [2, 3, 2] {
+        let fields = vec![
+            ("startVersion".into(), Value::Int(1)),
+            ("endVersion".into(), Value::Int(end)),
+        ];
+        let item = engine.heap.alloc_instance(ty.into(), fields).unwrap();
+        engine.heap.array_elems_mut(array).unwrap()[0] = Value::Obj(item);
+        let result = engine
+            .invoke_instance(
+                builder,
+                "addMigrations",
+                "([Landroidx/room/migration/Migration;)Landroidx/room/RoomDatabase$Builder;",
+                &[Value::Obj(array)],
+            )
+            .unwrap();
+        assert_eq!(result, Value::Obj(builder));
+        let key = format!("m8_migration_1_{end}");
+        assert_eq!(
+            engine.heap.get_field(container, &key).unwrap(),
+            Value::Obj(item)
+        );
+    }
+    engine.heap.array_elems_mut(array).unwrap()[0] = Value::Null;
+    let sig = "([Landroidx/room/migration/Migration;)V";
+    assert!(matches!(
+        engine.invoke_instance(container, "addMigrations", sig, &[Value::Obj(array)]),
+        Err(VmExit::Exception(t)) if t.class == "Ljava/lang/NullPointerException;"
+    ));
+    let other = engine
+        .heap
+        .alloc_instance(container_class.into(), vec![])
+        .unwrap();
+    for (owner, end, expected) in [(container, 2, 1), (container, 3, 1), (other, 2, 0)] {
+        let versions = [Value::Int(1), Value::Int(end)];
+        let found = engine
+            .invoke_instance(owner, "contains", "(II)Z", &versions)
+            .unwrap();
+        assert_eq!(found, Value::Int(expected));
+    }
+}
+
+#[test]
+fn room_builder_dispatch_preserves_guest_and_host_state_at_the_same_invoke_site() {
+    let migration = "Landroidx/room/migration/Migration;";
+    let array = "[Landroidx/room/migration/Migration;";
+    let mut dex = DexBuilder::new();
+    dex.class(migration, "Ljava/lang/Object;");
+    let builder = dex.class(ROOM_BUILDER, "Ljava/lang/Object;");
+    let probe = dex.class("LRoomProbe;", "Ljava/lang/Object;");
+    dex.instance_field(builder, "registered", migration);
+    let registered = dex.field_idx(ROOM_BUILDER, migration, "registered");
+    let add = [
+        op11n(0x12, 0, 0),
+        op23x(0x46, 0, 2, 0),
+        op22c(0x5b, 0, 1, registered),
+        op10x(0x0e),
+    ]
+    .concat();
+    dex.r#virtual(
+        builder,
+        "addMigrations",
+        "V",
+        vec![array],
+        ACC_PUBLIC,
+        Some(dex.code(3, 2, 0, add)),
+    );
+    let proto = dex.proto_idx("V", vec![array.into()]);
+    let add = dex.method_idx(ROOM_BUILDER, proto, "addMigrations");
+    let run = [op35c(0x6e, 2, add, [0, 1, 0, 0, 0]), op10x(0x0e)].concat();
+    dex.direct(
+        probe,
+        "run",
+        "V",
+        vec![ROOM_BUILDER, array],
+        ACC_PUBLIC | ACC_STATIC,
+        Some(dex.code(2, 2, 2, run)),
+    );
+    let mut engine = engine_of(&dex);
+    let guest = engine.new_dex_instance_pub(ROOM_BUILDER).unwrap();
+    let item = engine.new_dex_instance_pub(migration).unwrap();
+    for (field, version) in [("startVersion", 1), ("endVersion", 2)] {
+        engine
+            .heap
+            .put_field(item, field, Value::Int(version))
+            .unwrap();
+    }
+    let items = engine
+        .heap
+        .alloc_array_zeroed(rd_vm::heap::ElemKind::Obj, 1, array)
+        .unwrap();
+    engine.heap.array_elems_mut(items).unwrap()[0] = Value::Obj(item);
+    let factory = format!("(Landroid/content/Context;Ljava/lang/Class;){ROOM_BUILDER}");
+    let host = m8::call_m8_static(
+        &mut engine,
+        m8::ROOM,
+        "inMemoryDatabaseBuilder",
+        &factory,
+        &[Value::Null, Value::Null],
+    )
+    .unwrap();
+    let Some(Value::Obj(host)) = host else {
+        panic!("expected a host Room builder");
+    };
+    let sig = format!("({ROOM_BUILDER}{array})V");
+    for receiver in [guest, host] {
+        let args = [Value::Obj(receiver), Value::Obj(items)];
+        engine
+            .invoke_static("LRoomProbe;", "run", &sig, &args)
+            .unwrap();
+    }
+    assert_eq!(
+        engine.heap.get_field(guest, "registered").unwrap(),
+        Value::Obj(item)
+    );
+    assert!(engine.heap.get_field(guest, "m8_room_migrations").is_err());
+    assert!(engine.heap.get_field(host, "registered").is_err());
+    let Value::Obj(container) = engine.heap.get_field(host, "m8_room_migrations").unwrap() else {
+        panic!("expected the factory builder's migration container");
+    };
+    let versions = [Value::Int(1), Value::Int(2)];
+    let found = engine
+        .invoke_instance(container, "contains", "(II)Z", &versions)
+        .unwrap();
+    assert_eq!(found, Value::Int(1));
 }
 
 #[test]
@@ -298,8 +408,6 @@ fn bundled_room_migration_container_constructor_and_add_migrations_use_dex() {
     dex.instance_field(container_class_idx, "added", "I");
     let initialized = dex.field_idx(container_class, "I", "initialized");
     let added = dex.field_idx(container_class, "I", "added");
-    let constructor_proto = dex.proto_idx("V", vec![]);
-    let constructor = dex.method_idx(container_class, constructor_proto, "<init>");
     let mut constructor_units = op11n(0x12, 0, 7);
     constructor_units.extend(op22c(0x59, 0, 1, initialized));
     constructor_units.extend(op10x(0x0e));
@@ -312,11 +420,6 @@ fn bundled_room_migration_container_constructor_and_add_migrations_use_dex() {
         ACC_PUBLIC,
         Some(constructor_code),
     );
-    let add_proto = dex.proto_idx(
-        "V",
-        vec!["[Landroidx/room/migration/Migration;".into()],
-    );
-    let add_migrations = dex.method_idx(container_class, add_proto, "addMigrations");
     let mut add_units = op21s(0x13, 0, 11);
     add_units.extend(op22c(0x59, 0, 1, added));
     add_units.extend(op10x(0x0e));
@@ -401,7 +504,12 @@ fn bundled_app_initializer_executes_its_dex_constructor_and_discovery() {
     );
     let discover_proto = dex.proto_idx("V", vec!["Landroid/os/Bundle;".into()]);
     let discover = dex.method_idx(APP_INITIALIZER, discover_proto, "discoverAndInitialize");
-    let discovery_code = [op22c(0x52, 0, 1, token), op21c(0x67, 0, observed), op10x(0x0e)].concat();
+    let discovery_code = [
+        op22c(0x52, 0, 1, token),
+        op21c(0x67, 0, observed),
+        op10x(0x0e),
+    ]
+    .concat();
     let discovery_code = dex.code(3, 2, 0, discovery_code);
     dex.r#virtual(
         library,

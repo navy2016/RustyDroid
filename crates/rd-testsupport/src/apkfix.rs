@@ -1238,35 +1238,6 @@ pub fn build_apk_sdk_perms(
     z.build()
 }
 
-pub fn build_apk_sdk_perms_with_providers(
-    package: &str,
-    activity_desc: &str,
-    arsc: Vec<u8>,
-    extras: Vec<(&str, Vec<u8>)>,
-    min_sdk: i32,
-    target_sdk: i32,
-    uses_permissions: &[&str],
-    providers: Vec<AxNode>,
-) -> Vec<u8> {
-    let mut z = ZipFix::new();
-    z.add(
-        "AndroidManifest.xml",
-        build_manifest_axml_sdk_perms_with_providers(
-            package,
-            activity_desc,
-            min_sdk,
-            target_sdk,
-            uses_permissions,
-            providers,
-        ),
-    );
-    z.add("resources.arsc", arsc);
-    for (name, data) in extras {
-        z.add(name, data);
-    }
-    z.build()
-}
-
 /// issue #69: APK com `<permission>` declarados (permissões do próprio app).
 pub fn build_apk_sdk_perms_declared(
     package: &str,
