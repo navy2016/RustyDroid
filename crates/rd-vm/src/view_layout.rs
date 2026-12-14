@@ -1770,14 +1770,20 @@ pub(crate) fn instance_intrinsic(
         ("generateDefaultLayoutParams", _) => {
             let class = vm.heap.class_of(recv)?;
             let relative = crate::framework::RELATIVE_LAYOUT;
-            let params = if vm.cp.is_subtype(class, relative) {
+            let frame = crate::framework::FRAMELAYOUT;
+            let is_relative = vm.cp.is_subtype(class, relative);
+            let is_frame = vm.cp.is_subtype(class, frame);
+            let params = if is_relative {
                 crate::window::RELATIVE_PARAMS
+            } else if is_frame {
+                "Landroid/widget/FrameLayout$LayoutParams;"
             } else {
                 "Landroid/view/ViewGroup$LayoutParams;"
             };
+            let size = if is_frame { -1 } else { -2 };
             let lp = vm.heap.alloc_instance(params.into(), Vec::new())?;
-            crate::err::put_field_result(vm.heap.put_field(lp, "width", Value::Int(-2)))?;
-            crate::err::put_field_result(vm.heap.put_field(lp, "height", Value::Int(-2)))?;
+            crate::err::put_field_result(vm.heap.put_field(lp, "width", Value::Int(size)))?;
+            crate::err::put_field_result(vm.heap.put_field(lp, "height", Value::Int(size)))?;
             Value::Obj(lp)
         }
         ("addViewInLayout", _) => {
