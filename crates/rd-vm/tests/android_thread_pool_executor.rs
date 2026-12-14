@@ -45,22 +45,36 @@ fn probe_engine() -> rd_vm::Engine {
     let hidden_value = b.field_idx(HIDDEN_ATOMIC_INT, "Ljava/lang/Object;", "value");
     let atomic_ctor_proto = b.proto_idx("V", vec!["I".into()]);
     let atomic_ctor = b.method_idx(ATOMIC_INTEGER, atomic_ctor_proto, "<init>");
-    let atomic_increment_proto = b.proto_idx("I", vec![]);
-    let atomic_increment = b.method_idx(ATOMIC_INTEGER, atomic_increment_proto, "incrementAndGet");
+    let atomic_cas_proto = b.proto_idx("Z", vec!["I".into(), "I".into()]);
+    let atomic_cas = b.method_idx(ATOMIC_INTEGER, atomic_cas_proto, "compareAndSet");
     let mut atomic_code = op21c(0x22, 0, b.type_idx(HIDDEN_ATOMIC_INT));
-    atomic_code.extend(op11n(0x12, 1, 7));
-    atomic_code.extend(op35c(0x70, 2, atomic_ctor, [0, 1, 0, 0, 0]));
+    atomic_code.extend(op35c(0x70, 1, atomic_ctor, [0, 0, 0, 0, 0]));
     atomic_code.extend(op22c(0x5b, 3, 0, hidden_value));
-    atomic_code.extend(op35c(0x6e, 1, atomic_increment, [0, 0, 0, 0, 0]));
-    atomic_code.extend(op11x(0x0a, 2));
-    atomic_code.extend(op11x(0x11, 0));
+    atomic_code.extend(op11n(0x12, 1, 0));
+    atomic_code.extend(op11n(0x12, 2, 1));
+    atomic_code.extend(op35c(0x6e, 3, atomic_cas, [0, 1, 2, 0, 0]));
+    atomic_code.extend(op22c(0x54, 1, 0, hidden_value));
+    atomic_code.extend(op11x(0x11, 1));
     b.direct(
         "LViewAnimatorProbe;",
         "atomicValue",
         HIDDEN_ATOMIC_INT,
         vec!["Ljava/lang/Object;"],
         ACC_PUBLIC | ACC_STATIC,
-        Some(b.code(4, 1, 2, atomic_code)),
+        Some(b.code(4, 1, 3, atomic_code)),
+    );
+    let atomic_get_proto = b.proto_idx("I", vec![]);
+    let atomic_get = b.method_idx(ATOMIC_INTEGER, atomic_get_proto, "get");
+    let mut atomic_get_code = op35c(0x6e, 1, atomic_get, [1, 0, 0, 0, 0]);
+    atomic_get_code.extend(op11x(0x0a, 0));
+    atomic_get_code.extend(op11x(0x0f, 0));
+    b.direct(
+        "LViewAnimatorProbe;",
+        "atomicCount",
+        "I",
+        vec![HIDDEN_ATOMIC_INT],
+        ACC_PUBLIC | ACC_STATIC,
+        Some(b.code(2, 1, 1, atomic_get_code)),
     );
     let listener_cls = b.class(
         VIEW_ANIMATOR_LISTENER,
@@ -225,8 +239,14 @@ fn atomic_integer_intrinsic_preserves_a_hidden_reference_value_field() {
         Value::Obj(payload)
     );
     assert_eq!(
-        e.invoke_instance(atomic, "get", "()I", &[]).unwrap(),
-        Value::Int(8)
+        e.invoke_static(
+            "LViewAnimatorProbe;",
+            "atomicCount",
+            "(LHiddenAtomicIntProbe;)I",
+            &[Value::Obj(atomic)],
+        )
+        .unwrap(),
+        Value::Int(1)
     );
 }
 
