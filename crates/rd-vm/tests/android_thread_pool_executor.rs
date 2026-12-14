@@ -13,6 +13,8 @@ use common::*;
 use rd_vm::{Engine, ObjRef, Value, VmExit};
 
 const TPE: &str = "Ljava/util/concurrent/ThreadPoolExecutor;";
+const SCHEDULED_TPE: &str = "Ljava/util/concurrent/ScheduledThreadPoolExecutor;";
+const THREAD_FACTORY: &str = "Ljava/util/concurrent/ThreadFactory;";
 const CTOR_JDK: &str = "(IIJLjava/util/concurrent/TimeUnit;Ljava/util/concurrent/BlockingQueue;)V";
 
 /// `static boolean isExecutor(Object)`: `return arg instanceof ExecutorService;`
@@ -70,6 +72,47 @@ fn jdk_constructor_builds_an_executor_service() {
 
 /// The configuration setters CameraX calls are accepted (the inline executor
 /// does not apply them), and their getters are not invented.
+#[test]
+fn scheduled_executor_factory_constructor_and_cancel_policy_are_supported() {
+    let mut e = probe_engine();
+    let executor = e
+        .heap
+        .alloc_instance(SCHEDULED_TPE.to_string(), Vec::new())
+        .unwrap();
+    let factory = e
+        .heap
+        .alloc_instance(THREAD_FACTORY.to_string(), Vec::new())
+        .unwrap();
+    e.invoke_instance(
+        executor,
+        "<init>",
+        "(ILjava/util/concurrent/ThreadFactory;)V",
+        &[Value::Int(1), Value::Obj(factory)],
+    )
+    .unwrap();
+    assert_eq!(
+        e.heap.get_field(executor, "rd_factory").unwrap(),
+        Value::Obj(factory)
+    );
+    e.invoke_instance(
+        executor,
+        "setRemoveOnCancelPolicy",
+        "(Z)V",
+        &[Value::Int(1)],
+    )
+    .unwrap();
+    assert_eq!(
+        e.invoke_static(
+            "LTpeProbe;",
+            "isExecutor",
+            "(Ljava/lang/Object;)Z",
+            &[Value::Obj(executor)],
+        )
+        .unwrap(),
+        Value::Int(1)
+    );
+}
+
 #[test]
 fn configuration_setters_are_accepted_and_getters_are_not_invented() {
     let mut e = probe_engine();

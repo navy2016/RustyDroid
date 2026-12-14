@@ -46,6 +46,7 @@ const FORK_JOIN_POOL: &str = "Ljava/util/concurrent/ForkJoinPool;";
 const THREAD_POOL_EXECUTOR: &str = "Ljava/util/concurrent/ThreadPoolExecutor;";
 const ABSTRACT_EXECUTOR_SERVICE: &str = "Ljava/util/concurrent/AbstractExecutorService;";
 const SCHEDULED_POOL: &str = "Ljava/util/concurrent/ScheduledThreadPoolExecutor;";
+const SCHEDULED_POOL_FACTORY_CTOR: &str = "(ILjava/util/concurrent/ThreadFactory;)V";
 const SCHEDULED_FUTURE: &str = "Ljava/util/concurrent/ScheduledFuture;";
 const SYNC_QUEUE: &str = "Ljava/util/concurrent/SynchronousQueue;";
 const FUTURE: &str = "Ljava/util/concurrent/Future;";
@@ -7296,6 +7297,21 @@ fn instance_intrinsic_core(
             if let Some(f @ Value::Obj(_)) = args.first() {
                 crate::err::put_field_result(vm.heap.put_field(recv, "rd_factory", f.clone()))?;
             }
+            Ok(Some(Value::Null))
+        }
+        (_, "<init>", SCHEDULED_POOL_FACTORY_CTOR) if mref_class == SCHEDULED_POOL => {
+            if let Some(factory @ Value::Obj(_)) = args.get(1) {
+                crate::err::put_field_result(
+                    vm.heap.put_field(recv, "rd_factory", factory.clone()),
+                )?;
+            }
+            Ok(Some(Value::Null))
+        }
+        (recv_class, "setRemoveOnCancelPolicy", "(Z)V")
+            if vm.cp.resolve_method(recv_class, name, sig).is_none()
+                && vm.cp.is_subtype(mref_class, SCHEDULED_POOL)
+                && vm.cp.is_subtype(recv_class, SCHEDULED_POOL) =>
+        {
             Ok(Some(Value::Null))
         }
         // Configuration setters are accepted and not applied (inline executor).
