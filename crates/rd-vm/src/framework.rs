@@ -49,6 +49,21 @@ pub const INTENT: &str = "Landroid/content/Intent;";
 pub const BUNDLE: &str = "Landroid/os/Bundle;";
 pub const PARCEL: &str = "Landroid/os/Parcel;";
 pub const VIEW: &str = "Landroid/view/View;";
+const VIEW_PROPERTY_ANIMATOR: &str = "Landroid/view/ViewPropertyAnimator;";
+const VIEW_ANIMATOR_FLOAT: &str = concat!("(F)", VIEW_PROPERTY_ANIMATOR);
+const VIEW_ANIMATOR_LONG: &str = concat!("(J)", VIEW_PROPERTY_ANIMATOR);
+const VIEW_ANIMATOR_INTERPOLATOR: &str = concat!(
+    "(Landroid/animation/TimeInterpolator;)",
+    VIEW_PROPERTY_ANIMATOR,
+);
+const VIEW_ANIMATOR_UPDATE_LISTENER: &str = concat!(
+    "(Landroid/animation/ValueAnimator$AnimatorUpdateListener;)",
+    VIEW_PROPERTY_ANIMATOR,
+);
+const VIEW_ANIMATOR_LISTENER: &str = concat!(
+    "(Landroid/animation/Animator$AnimatorListener;)",
+    VIEW_PROPERTY_ANIMATOR,
+);
 pub(crate) const VIEW_ON_TOUCH_LISTENER: &str = "view:on_touch_listener";
 pub const VIEWGROUP: &str = "Landroid/view/ViewGroup;";
 pub const TEXTVIEW: &str = "Landroid/widget/TextView;";
@@ -3909,6 +3924,144 @@ fn fragment_tx_intrinsic(
     }
 }
 
+fn view_property_animator_listener(
+    vm: &mut Engine,
+    animator: ObjRef,
+    method: &str,
+) -> Result<(), VmExit> {
+    let Some(Value::Obj(listener)) = vm.heap.get_field(animator, "rd_listener").ok() else {
+        return Ok(());
+    };
+    let class = vm.heap.class_of(listener)?.to_string();
+    if vm
+        .cp
+        .resolve_method(&class, method, "(Landroid/animation/Animator;)V")
+        .is_some()
+    {
+        vm.invoke_instance(
+            listener,
+            method,
+            "(Landroid/animation/Animator;)V",
+            &[Value::Obj(animator)],
+        )?;
+    }
+    Ok(())
+}
+
+fn view_property_animator_instance(
+    vm: &mut Engine,
+    name: &str,
+    sig: &str,
+    animator: ObjRef,
+    args: &[Value],
+) -> Result<Option<Value>, VmExit> {
+    let fluent_float = match (name, sig) {
+        ("alpha", VIEW_ANIMATOR_FLOAT) => Some("Alpha"),
+        ("rotation", VIEW_ANIMATOR_FLOAT) => Some("Rotation"),
+        ("scaleX", VIEW_ANIMATOR_FLOAT) => Some("ScaleX"),
+        ("scaleY", VIEW_ANIMATOR_FLOAT) => Some("ScaleY"),
+        ("translationX", VIEW_ANIMATOR_FLOAT) => Some("TranslationX"),
+        ("translationY", VIEW_ANIMATOR_FLOAT) => Some("TranslationY"),
+        _ => None,
+    };
+    if let Some(property) = fluent_float {
+        let value = match args.first() {
+            Some(Value::Float(value)) => Value::Float(*value),
+            Some(Value::Int(value)) => Value::Float(f32::from_bits(*value as u32)),
+            _ => Value::Float(0.0),
+        };
+        crate::err::put_field_result(vm.heap.put_field(
+            animator,
+            &format!("rd_property_{property}"),
+            value,
+        ))?;
+        return Ok(Some(Value::Obj(animator)));
+    }
+    match (name, sig) {
+        ("setDuration", VIEW_ANIMATOR_LONG) | ("setStartDelay", VIEW_ANIMATOR_LONG) => {
+            let value = args.first().cloned().unwrap_or(Value::Long(0));
+            crate::err::put_field_result(vm.heap.put_field(
+                animator,
+                if name == "setDuration" {
+                    "rd_duration"
+                } else {
+                    "rd_start_delay"
+                },
+                value,
+            ))?;
+            Ok(Some(Value::Obj(animator)))
+        }
+        ("getDuration", "()J") => Ok(Some(
+            vm.heap
+                .get_field(animator, "rd_duration")
+                .unwrap_or(Value::Long(300)),
+        )),
+        ("setInterpolator", VIEW_ANIMATOR_INTERPOLATOR)
+        | ("setUpdateListener", VIEW_ANIMATOR_UPDATE_LISTENER) => {
+            let field = if name == "setInterpolator" {
+                "rd_interpolator"
+            } else {
+                "rd_update_listener"
+            };
+            crate::err::put_field_result(vm.heap.put_field(
+                animator,
+                field,
+                args.first().cloned().unwrap_or(Value::Null),
+            ))?;
+            Ok(Some(Value::Obj(animator)))
+        }
+        ("setListener", VIEW_ANIMATOR_LISTENER) => {
+            crate::err::put_field_result(vm.heap.put_field(
+                animator,
+                "rd_listener",
+                args.first().cloned().unwrap_or(Value::Null),
+            ))?;
+            Ok(Some(Value::Obj(animator)))
+        }
+        ("start", "()V") => {
+            let Some(Value::Obj(view)) = vm.heap.get_field(animator, "rd_view").ok() else {
+                return Ok(Some(Value::Null));
+            };
+            crate::err::put_field_result(vm.heap.put_field(animator, "rd_running", Value::Int(1)))?;
+            view_property_animator_listener(vm, animator, "onAnimationStart")?;
+            // Headless animation advances directly to its final state in one turn.
+            for property in [
+                "Alpha",
+                "Rotation",
+                "ScaleX",
+                "ScaleY",
+                "TranslationX",
+                "TranslationY",
+            ] {
+                if let Ok(value) = vm.heap.get_field(animator, &format!("rd_property_{property}")) {
+                    vm.view_props.insert((view, property.to_string()), value);
+                }
+            }
+            vm.fw.traversal_pending = true;
+            view_property_animator_listener(vm, animator, "onAnimationEnd")?;
+            crate::err::put_field_result(vm.heap.put_field(animator, "rd_running", Value::Int(0)))?;
+            Ok(Some(Value::Null))
+        }
+        ("cancel", "()V") => {
+            if vm
+                .heap
+                .get_field(animator, "rd_running")
+                .and_then(|value| value.as_int())
+                .unwrap_or(0)
+                != 0
+            {
+                view_property_animator_listener(vm, animator, "onAnimationCancel")?;
+                view_property_animator_listener(vm, animator, "onAnimationEnd")?;
+                crate::err::put_field_result(
+                    vm.heap.put_field(animator, "rd_running", Value::Int(0)),
+                )?;
+            }
+            Ok(Some(Value::Null))
+        }
+        _ => Ok(None),
+    }
+}
+
 pub fn call_host_instance(
     vm: &mut Engine,
     mref_class: &str,
@@ -3946,6 +4099,33 @@ fn call_host_instance_rooted(
         }
         r
     };
+
+    if mref_class == VIEW
+        && name == "animate"
+        && sig == "()Landroid/view/ViewPropertyAnimator;"
+    {
+        if !is_view(vm) || !matches!(vm.fw.get(recv), Some(HostObj::View { .. })) {
+            return Ok(None);
+        }
+        let key = (recv, "rd_view_property_animator".to_string());
+        let animator = match vm.view_props.get(&key) {
+            Some(Value::Obj(animator)) => *animator,
+            _ => {
+                let animator = vm
+                    .heap
+                    .alloc_instance(VIEW_PROPERTY_ANIMATOR.to_string(), Vec::new())?;
+                crate::err::put_field_result(
+                    vm.heap.put_field(animator, "rd_view", Value::Obj(recv)),
+                )?;
+                vm.view_props.insert(key, Value::Obj(animator));
+                animator
+            }
+        };
+        return Ok(Some(Value::Obj(animator)));
+    }
+    if mref_class == VIEW_PROPERTY_ANIMATOR {
+        return view_property_animator_instance(vm, name, sig, recv, args);
+    }
 
     match (mref_class, name) {
         // ContentProvider.getContext(): no processo do app, o contexto do

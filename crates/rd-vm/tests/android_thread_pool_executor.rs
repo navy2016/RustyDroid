@@ -15,6 +15,9 @@ use rd_vm::{Engine, ObjRef, Value, VmExit};
 const TPE: &str = "Ljava/util/concurrent/ThreadPoolExecutor;";
 const SCHEDULED_TPE: &str = "Ljava/util/concurrent/ScheduledThreadPoolExecutor;";
 const SCHEDULED_TASK: &str = "LScheduledExecutorTask;";
+const VIEW: &str = "Landroid/view/View;";
+const VIEW_ANIMATOR: &str = "Landroid/view/ViewPropertyAnimator;";
+const VIEW_ANIMATOR_LISTENER: &str = "LViewAnimatorListener;";
 const THREAD_FACTORY: &str = "Ljava/util/concurrent/ThreadFactory;";
 const CTOR_JDK: &str = "(IIJLjava/util/concurrent/TimeUnit;Ljava/util/concurrent/BlockingQueue;)V";
 
@@ -33,6 +36,50 @@ fn probe_engine() -> rd_vm::Engine {
         vec!["Ljava/lang/Object;"],
         ACC_PUBLIC | ACC_STATIC,
         Some(b.code(1, 1, 1, code)),
+    );
+    let view_probe_cls = b.class("LViewAnimatorProbe;", "Ljava/lang/Object;");
+    let listener_cls =
+        b.class(VIEW_ANIMATOR_LISTENER, "Landroid/animation/AnimatorListenerAdapter;");
+    b.static_field(listener_cls, "ended", "I", SVal::Int(0));
+    let ended = b.field_idx(VIEW_ANIMATOR_LISTENER, "I", "ended");
+    let mut listener_code = op21c(0x60, 0, ended);
+    listener_code.extend(op22b(0xd8, 0, 0, 1));
+    listener_code.extend(op21c(0x67, 0, ended));
+    listener_code.extend(op10x(0x0e));
+    b.r#virtual(
+        listener_cls,
+        "onAnimationEnd",
+        "V",
+        vec!["Landroid/animation/Animator;"],
+        ACC_PUBLIC,
+        Some(b.code(2, 2, 0, listener_code)),
+    );
+    let animate_proto = b.proto_idx(VIEW_ANIMATOR, vec![]);
+    let animate = b.method_idx(VIEW, animate_proto, "animate");
+    let alpha_proto = b.proto_idx(VIEW_ANIMATOR, vec!["F".into()]);
+    let alpha = b.method_idx(VIEW_ANIMATOR, alpha_proto, "alpha");
+    let listener_proto = b.proto_idx(
+        VIEW_ANIMATOR,
+        vec!["Landroid/animation/Animator$AnimatorListener;".into()],
+    );
+    let set_listener = b.method_idx(VIEW_ANIMATOR, listener_proto, "setListener");
+    let start_proto = b.proto_idx("V", vec![]);
+    let start = b.method_idx(VIEW_ANIMATOR, start_proto, "start");
+    let mut animator_code = op35c(0x6e, 1, animate, [1, 0, 0, 0, 0]);
+    animator_code.extend(op11x(0x0c, 0));
+    animator_code.extend(op35c(0x6e, 2, alpha, [0, 3, 0, 0, 0]));
+    animator_code.extend(op11x(0x0c, 0));
+    animator_code.extend(op35c(0x6e, 2, set_listener, [0, 2, 0, 0, 0]));
+    animator_code.extend(op11x(0x0c, 0));
+    animator_code.extend(op35c(0x6e, 1, start, [0, 0, 0, 0, 0]));
+    animator_code.extend(op10x(0x0e));
+    b.direct(
+        view_probe_cls,
+        "run",
+        "V",
+        vec![VIEW, VIEW_ANIMATOR_LISTENER, "F"],
+        ACC_PUBLIC | ACC_STATIC,
+        Some(b.code(4, 3, 2, animator_code)),
     );
     let task_cls = b.class(SCHEDULED_TASK, "Ljava/lang/Object;");
     b.static_field(task_cls, "runs", "I", SVal::Int(0));
@@ -130,6 +177,33 @@ fn jdk_constructor_builds_an_executor_service() {
 }
 
 #[test]
+fn view_property_animator_applies_the_end_state_and_dispatches_listener() {
+    let mut e = probe_engine();
+    let view = e.heap.alloc_instance(VIEW.to_string(), Vec::new()).unwrap();
+    e.attach_host_state(VIEW, view).unwrap();
+    let listener = e
+        .heap
+        .alloc_instance(VIEW_ANIMATOR_LISTENER.to_string(), Vec::new())
+        .unwrap();
+    e.invoke_static(
+        "LViewAnimatorProbe;",
+        "run",
+        "(Landroid/view/View;LViewAnimatorListener;F)V",
+        &[Value::Obj(view), Value::Obj(listener), Value::Float(0.25)],
+    )
+    .unwrap();
+    assert_eq!(
+        e.invoke_instance(view, "getAlpha", "()F", &[]).unwrap(),
+        Value::Float(0.25)
+    );
+    assert_eq!(
+        e.statics
+            .get(&(VIEW_ANIMATOR_LISTENER.into(), "ended".into())),
+        Some(&Value::Int(1))
+    );
+}
+
+#[test]
 fn scheduled_executor_factory_constructor_and_cancel_policy_are_supported() {
     let mut e = probe_engine();
     let factory = e
@@ -165,8 +239,7 @@ fn scheduled_executor_factory_constructor_and_cancel_policy_are_supported() {
         Value::Obj(factory)
     );
     assert_eq!(
-        e.statics
-            .get(&(SCHEDULED_TASK.into(), "runs".into())),
+        e.statics.get(&(SCHEDULED_TASK.into(), "runs".into())),
         Some(&Value::Int(1))
     );
     assert_eq!(

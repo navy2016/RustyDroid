@@ -1995,7 +1995,7 @@ pub(crate) fn builtin_hierarchy(class: &str) -> Option<&'static [&'static str]> 
         "Landroid/os/HandlerExecutor;" => Some(OBJECT),
         "Landroid/os/HandlerThread;" => Some(&["Ljava/lang/Thread;", "Ljava/lang/Object;"]),
         "Landroid/os/Looper;" => Some(OBJECT),
-        "Landroid/view/Window;" => Some(OBJECT),
+        "Landroid/view/Window;" | "Landroid/view/ViewPropertyAnimator;" => Some(OBJECT),
         "Landroid/view/ViewGroup$LayoutParams;" => Some(VIEWGROUP_LAYOUT_PARAMS),
         "Landroid/view/ViewGroup$MarginLayoutParams;" => Some(MARGIN_LAYOUT_PARAMS),
         "Landroid/widget/LinearLayout$LayoutParams;" => Some(LINEAR_LAYOUT_PARAMS),
@@ -3501,6 +3501,10 @@ fn builtin_interfaces(class: &str) -> Option<&'static [&'static str]> {
         }
         "Ljava/lang/Enum;" => Some(&["Ljava/lang/Comparable;", "Ljava/io/Serializable;"]),
         "Ljava/lang/Thread;" => Some(&["Ljava/lang/Runnable;"]),
+        "Landroid/view/ViewPropertyAnimator;" => Some(&[
+            "Landroid/animation/Animator$AnimatorListener;",
+            "Landroid/animation/ValueAnimator$AnimatorUpdateListener;",
+        ]),
         "Landroid/animation/Animator;"
         | "Landroid/animation/PropertyValuesHolder;"
         | "Landroid/animation/Keyframe;"
