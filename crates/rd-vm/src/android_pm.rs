@@ -28,6 +28,7 @@ use rd_apk::manifest::ComponentKind;
 
 pub(crate) const PM: &str = "Landroid/content/pm/PackageManager;";
 pub(crate) const APM: &str = "Landroid/app/ApplicationPackageManager;";
+pub(crate) const PACKAGE_INFO_FLAGS: &str = "Landroid/content/pm/PackageManager$PackageInfoFlags;";
 const PACKAGE_INFO: &str = "Landroid/content/pm/PackageInfo;";
 const APP_INFO: &str = "Landroid/content/pm/ApplicationInfo;";
 const APP_UID: i32 = 10_123;
@@ -239,6 +240,11 @@ const MATCH_DISABLED_COMPONENTS: u64 = 0x0000_0200;
 /// cada entrada nasce REQUIRED|GRANTED.
 const REQUESTED_PERMISSION_REQUIRED: i32 = 1;
 const REQUESTED_PERMISSION_GRANTED: i32 = 2;
+
+pub(crate) fn new_package_info_flags(vm: &mut Engine, bits: i64) -> Result<Value, VmExit> {
+    let fields = vec![("value", Value::Long(bits))];
+    Ok(Value::Obj(alloc(vm, PACKAGE_INFO_FLAGS, fields)?))
+}
 
 /// Extrai o long de flags do 2º argumento de getPackageInfo: Int (forma
 /// clássica) ou PackageManager$PackageInfoFlags (API 33 — backing field

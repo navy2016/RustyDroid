@@ -3617,6 +3617,14 @@ fn call_host_static_rooted(
     args: &[Value],
 ) -> Result<Option<Value>, VmExit> {
     match (class, name) {
+        (crate::android_pm::PACKAGE_INFO_FLAGS, "of")
+            if vm.runtime_sdk >= 33 && _sig.strip_prefix("(J)") == Some(class) =>
+        {
+            let [value] = args else {
+                return Ok(None);
+            };
+            crate::android_pm::new_package_info_flags(vm, value.as_long()?).map(Some)
+        }
         // ActivityManager.getMyMemoryState(info): preenche `importance` com
         // IMPORTANCE_FOREGROUND (100) — o app roda em primeiro plano no VM.
         ("Landroid/app/ActivityManager;", "getMyMemoryState")
@@ -3986,10 +3994,9 @@ fn view_property_animator_instance(
                 .get_field(animator, "rd_duration")
                 .unwrap_or(Value::Long(300)),
         )),
-        "setInterpolator" if view_property_animator_method(
-            sig,
-            "(Landroid/animation/TimeInterpolator;)",
-        ) => {
+        "setInterpolator"
+            if view_property_animator_method(sig, "(Landroid/animation/TimeInterpolator;)") =>
+        {
             crate::err::put_field_result(vm.heap.put_field(
                 animator,
                 "rd_interpolator",
@@ -3997,10 +4004,12 @@ fn view_property_animator_instance(
             ))?;
             Ok(Some(Value::Obj(animator)))
         }
-        "setUpdateListener" if view_property_animator_method(
-            sig,
-            "(Landroid/animation/ValueAnimator$AnimatorUpdateListener;)",
-        ) => {
+        "setUpdateListener"
+            if view_property_animator_method(
+                sig,
+                "(Landroid/animation/ValueAnimator$AnimatorUpdateListener;)",
+            ) =>
+        {
             crate::err::put_field_result(vm.heap.put_field(
                 animator,
                 "rd_update_listener",
@@ -4008,10 +4017,12 @@ fn view_property_animator_instance(
             ))?;
             Ok(Some(Value::Obj(animator)))
         }
-        "setListener" if view_property_animator_method(
-            sig,
-            "(Landroid/animation/Animator$AnimatorListener;)",
-        ) => {
+        "setListener"
+            if view_property_animator_method(
+                sig,
+                "(Landroid/animation/Animator$AnimatorListener;)",
+            ) =>
+        {
             crate::err::put_field_result(vm.heap.put_field(
                 animator,
                 "rd_listener",

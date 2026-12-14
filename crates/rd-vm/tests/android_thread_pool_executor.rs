@@ -18,8 +18,6 @@ const SCHEDULED_TASK: &str = "LScheduledExecutorTask;";
 const VIEW: &str = "Landroid/view/View;";
 const VIEW_ANIMATOR: &str = "Landroid/view/ViewPropertyAnimator;";
 const VIEW_ANIMATOR_LISTENER: &str = "LViewAnimatorListener;";
-const HIDDEN_ATOMIC_INT: &str = "LHiddenAtomicIntProbe;";
-const ATOMIC_INTEGER: &str = "Ljava/util/concurrent/atomic/AtomicInteger;";
 const THREAD_FACTORY: &str = "Ljava/util/concurrent/ThreadFactory;";
 const CTOR_JDK: &str = "(IIJLjava/util/concurrent/TimeUnit;Ljava/util/concurrent/BlockingQueue;)V";
 
@@ -40,42 +38,6 @@ fn probe_engine() -> rd_vm::Engine {
         Some(b.code(1, 1, 1, code)),
     );
     let view_probe_cls = b.class("LViewAnimatorProbe;", "Ljava/lang/Object;");
-    let hidden_atomic_cls = b.class(HIDDEN_ATOMIC_INT, ATOMIC_INTEGER);
-    b.instance_field(hidden_atomic_cls, "value", "Ljava/lang/Object;");
-    let hidden_value = b.field_idx(HIDDEN_ATOMIC_INT, "Ljava/lang/Object;", "value");
-    let atomic_ctor_proto = b.proto_idx("V", vec!["I".into()]);
-    let atomic_ctor = b.method_idx(ATOMIC_INTEGER, atomic_ctor_proto, "<init>");
-    let atomic_cas_proto = b.proto_idx("Z", vec!["I".into(), "I".into()]);
-    let atomic_cas = b.method_idx(ATOMIC_INTEGER, atomic_cas_proto, "compareAndSet");
-    let mut atomic_code = op21c(0x22, 0, b.type_idx(HIDDEN_ATOMIC_INT));
-    atomic_code.extend(op35c(0x70, 1, atomic_ctor, [0, 0, 0, 0, 0]));
-    atomic_code.extend(op22c(0x5b, 3, 0, hidden_value));
-    atomic_code.extend(op11n(0x12, 1, 0));
-    atomic_code.extend(op11n(0x12, 2, 1));
-    atomic_code.extend(op35c(0x6e, 3, atomic_cas, [0, 1, 2, 0, 0]));
-    atomic_code.extend(op22c(0x54, 1, 0, hidden_value));
-    atomic_code.extend(op11x(0x11, 1));
-    b.direct(
-        "LViewAnimatorProbe;",
-        "atomicValue",
-        HIDDEN_ATOMIC_INT,
-        vec!["Ljava/lang/Object;"],
-        ACC_PUBLIC | ACC_STATIC,
-        Some(b.code(4, 1, 3, atomic_code)),
-    );
-    let atomic_get_proto = b.proto_idx("I", vec![]);
-    let atomic_get = b.method_idx(ATOMIC_INTEGER, atomic_get_proto, "get");
-    let mut atomic_get_code = op35c(0x6e, 1, atomic_get, [1, 0, 0, 0, 0]);
-    atomic_get_code.extend(op11x(0x0a, 0));
-    atomic_get_code.extend(op11x(0x0f, 0));
-    b.direct(
-        "LViewAnimatorProbe;",
-        "atomicCount",
-        "I",
-        vec![HIDDEN_ATOMIC_INT],
-        ACC_PUBLIC | ACC_STATIC,
-        Some(b.code(2, 1, 1, atomic_get_code)),
-    );
     let listener_cls = b.class(
         VIEW_ANIMATOR_LISTENER,
         "Landroid/animation/AnimatorListenerAdapter;",
@@ -218,34 +180,77 @@ fn jdk_constructor_builds_an_executor_service() {
 
 #[test]
 fn atomic_integer_intrinsic_preserves_a_hidden_reference_value_field() {
-    let mut e = probe_engine();
-    let payload = e
-        .heap
-        .alloc_instance("Ljava/lang/Object;".to_string(), Vec::new())
-        .unwrap();
-    let Value::Obj(atomic) = e
-        .invoke_static(
-            "LViewAnimatorProbe;",
-            "atomicValue",
-            "(Ljava/lang/Object;)LHiddenAtomicIntProbe;",
-            &[Value::Obj(payload)],
-        )
-        .unwrap()
-    else {
-        panic!("atomic subclass factory should return its receiver");
-    };
+    const ATOMIC: &str = "Ljava/util/concurrent/atomic/AtomicInteger;";
+    const SUB: &str = "LHiddenAtomicIntProbe;";
+    const OBJECT: &str = "Ljava/lang/Object;";
+    const ACC_CONSTRUCTOR: u32 = 0x1_0000;
+    let mut b = DexBuilder::new();
+    let cls = b.class(SUB, ATOMIC);
+    b.instance_field(cls, "value", OBJECT);
+    let field = b.field_idx(SUB, OBJECT, "value");
+    let init_proto = b.proto_idx("V", vec![]);
+    let init = b.method_idx(ATOMIC, init_proto, "<init>");
+    let mut ctor = op35c(0x70, 1, init, [0, 0, 0, 0, 0]);
+    ctor.extend(op22c(0x5b, 1, 0, field));
+    ctor.extend(op10x(0x0e));
+    b.direct(
+        cls,
+        "<init>",
+        "V",
+        vec![OBJECT],
+        ACC_PUBLIC | ACC_CONSTRUCTOR,
+        Some(b.code(2, 2, 1, ctor)),
+    );
+    let cas_proto = b.proto_idx("Z", vec!["I".into(), "I".into()]);
+    let cas = b.method_idx(ATOMIC, cas_proto, "compareAndSet");
+    let mut take = op11n(0x12, 0, 0);
+    take.extend(op11n(0x12, 1, 1));
+    take.extend(op35c(0x6e, 3, cas, [2, 0, 1, 0, 0]));
+    take.extend(op22c(0x54, 0, 2, field));
+    take.extend(op11x(0x11, 0));
+    b.r#virtual(
+        cls,
+        "take",
+        OBJECT,
+        vec![],
+        ACC_PUBLIC,
+        Some(b.code(3, 1, 3, take)),
+    );
+    let get_proto = b.proto_idx("I", vec![]);
+    let get = b.method_idx(ATOMIC, get_proto, "get");
+    let mut count = op35c(0x6e, 1, get, [1, 0, 0, 0, 0]);
+    count.extend(op11x(0x0a, 0));
+    count.extend(op11x(0x0f, 0));
+    b.r#virtual(
+        cls,
+        "count",
+        "I",
+        vec![],
+        ACC_PUBLIC,
+        Some(b.code(2, 1, 1, count)),
+    );
+
+    let mut e = engine_of(&b);
+    let atomic = e.heap.alloc_instance(SUB.into(), vec![]).unwrap();
+    let payload = e.heap.alloc_instance(OBJECT.into(), vec![]).unwrap();
+    e.invoke_instance(
+        atomic,
+        "<init>",
+        "(Ljava/lang/Object;)V",
+        &[Value::Obj(payload)],
+    )
+    .unwrap();
     assert_eq!(
-        e.heap.get_field(atomic, "value").unwrap(),
+        e.invoke_instance(atomic, "count", "()I", &[]).unwrap(),
+        Value::Int(0)
+    );
+    assert_eq!(
+        e.invoke_instance(atomic, "take", "()Ljava/lang/Object;", &[])
+            .unwrap(),
         Value::Obj(payload)
     );
     assert_eq!(
-        e.invoke_static(
-            "LViewAnimatorProbe;",
-            "atomicCount",
-            "(LHiddenAtomicIntProbe;)I",
-            &[Value::Obj(atomic)],
-        )
-        .unwrap(),
+        e.invoke_instance(atomic, "count", "()I", &[]).unwrap(),
         Value::Int(1)
     );
 }

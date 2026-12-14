@@ -1665,10 +1665,9 @@ fn do_invoke(
     };
     let caller = if trace_flow {
         vm.frame_labels.last().and_then(|&(dex, method)| {
-            vm.cp
-                .method_ref(dex, method)
-                .ok()
-                .map(|reference| format!("{}->{}{}", reference.class, reference.name, reference.proto))
+            vm.cp.method_ref(dex, method).ok().map(|reference| {
+                format!("{}->{}{}", reference.class, reference.name, reference.proto)
+            })
         })
     } else {
         None
@@ -1761,7 +1760,10 @@ fn do_invoke(
         InvokeTarget::Dex(d2, def, m) => {
             let result = vm.call(d2, def, &m, raw)?;
             if trace_call {
-                eprintln!("[flow-return] {} = {result:?}", trace_ref.as_ref().unwrap().name);
+                eprintln!(
+                    "[flow-return] {} = {result:?}",
+                    trace_ref.as_ref().unwrap().name
+                );
             }
             Ok(result)
         }

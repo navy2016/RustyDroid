@@ -6389,6 +6389,13 @@ fn instance_intrinsic_dispatch_full(
             return Ok(Some(v));
         }
     }
+    if recv_class == crate::android_pm::PACKAGE_INFO_FLAGS
+        && vm.runtime_sdk >= 33
+        && name == "getValue"
+        && sig == "()J"
+    {
+        return Ok(Some(vm.heap.get_field(recv, "value")?));
+    }
     // PackageManager backed by the manifest, plus the install sessions it
     // hands out (android_pm.rs)
     if name == "getPackageManager"
@@ -6804,15 +6811,12 @@ fn instance_intrinsic_core(
         crate::err::put_field_result(vm.heap.put_field(recv, "importance", Value::Int(0)))?;
         return Ok(Some(Value::Null));
     }
-    let atomic_value_field = if mref_class == ATOMIC_INT {
-        Some(
-            vm.qualified_field_key(recv, mref_class, "value")?
-                .unwrap_or_else(|| "value".to_string()),
-        )
+    let atomic_key = if mref_class == ATOMIC_INT {
+        vm.qualified_field_key(recv, mref_class, "value")?
     } else {
         None
     };
-    let atomic_value_field = atomic_value_field.as_deref().unwrap_or("value");
+    let atomic_value_field = atomic_key.as_deref().unwrap_or("value");
     let recv_class = if mref_class == ATOMIC_INT || mref_class == ATOMIC_REF {
         mref_class
     } else {
@@ -7362,13 +7366,9 @@ fn instance_intrinsic_core(
             ))?;
             Ok(Some(Value::Null))
         }
-        (ATOMIC_INT, "get", "()I") | (ATOMIC_INT, "intValue", "()I") => {
-            Ok(Some(Value::Int(atomic_int_cur(
-                vm,
-                recv,
-                atomic_value_field,
-            ))))
-        }
+        (ATOMIC_INT, "get", "()I") | (ATOMIC_INT, "intValue", "()I") => Ok(Some(Value::Int(
+            atomic_int_cur(vm, recv, atomic_value_field),
+        ))),
         (ATOMIC_INT, "set" | "lazySet", "(I)V") => {
             let v = arg_i32(&args[0]);
             crate::err::put_field_result(vm.heap.put_field(
@@ -7457,15 +7457,21 @@ fn instance_intrinsic_core(
             ))?;
             Ok(Some(Value::Int(cur)))
         }
-        (ATOMIC_INT, "longValue", "()J") => Ok(Some(Value::Long(
-            atomic_int_cur(vm, recv, atomic_value_field) as i64,
-        ))),
-        (ATOMIC_INT, "floatValue", "()F") => Ok(Some(Value::Float(
-            atomic_int_cur(vm, recv, atomic_value_field) as f32,
-        ))),
-        (ATOMIC_INT, "doubleValue", "()D") => Ok(Some(Value::Double(
-            atomic_int_cur(vm, recv, atomic_value_field) as f64,
-        ))),
+        (ATOMIC_INT, "longValue", "()J") => {
+            Ok(Some(Value::Long(
+                atomic_int_cur(vm, recv, atomic_value_field) as i64,
+            )))
+        }
+        (ATOMIC_INT, "floatValue", "()F") => {
+            Ok(Some(Value::Float(
+                atomic_int_cur(vm, recv, atomic_value_field) as f32,
+            )))
+        }
+        (ATOMIC_INT, "doubleValue", "()D") => {
+            Ok(Some(Value::Double(
+                atomic_int_cur(vm, recv, atomic_value_field) as f64,
+            )))
+        }
         (ATOMIC_INT, "toString", "()Ljava/lang/String;") => {
             let t = atomic_int_cur(vm, recv, atomic_value_field).to_string();
             Ok(Some(Value::Obj(alloc_string(vm, t)?)))

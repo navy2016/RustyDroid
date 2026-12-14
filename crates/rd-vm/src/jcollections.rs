@@ -44,7 +44,7 @@ fn exc(c: &str, m: impl Into<String>) -> VmExit {
 }
 
 /// Call a concrete DEX implementation of `name+sig` on `recv`, if one exists.
-/// Args are logical; none of the signatures used here take wide values.
+/// Args are logical values and are expanded into DEX register slots.
 pub(crate) fn guest_call(
     vm: &mut Engine,
     recv: ObjRef,
@@ -58,6 +58,9 @@ pub(crate) fn guest_call(
     };
     if m.access_flags & ACC_ABSTRACT != 0 {
         return Ok(None);
+    }
+    if args.iter().any(Value::is_wide) {
+        return vm.invoke_instance(recv, name, sig, args).map(Some);
     }
     let mut a = Vec::with_capacity(args.len() + 1);
     a.push(Value::Obj(recv));
@@ -955,6 +958,45 @@ pub(crate) fn host_object_method(
 mod tests {
     use super::*;
     use crate::VmConfig;
+    use rd_testsupport::vm::{op11x, DexBuilder, ACC_PUBLIC};
+
+    #[test]
+    fn guest_call_expands_wide_arguments_into_register_slots() {
+        const CLASS: &str = "LGuestCallWideProbe;";
+        let mut b = DexBuilder::new();
+        let cls = b.class(CLASS, "Ljava/lang/Object;");
+        b.r#virtual(
+            cls,
+            "time",
+            "J",
+            vec!["Landroid/graphics/Canvas;", "Landroid/view/View;", "J"],
+            ACC_PUBLIC,
+            Some(b.code(7, 5, 0, op11x(0x10, 5))),
+        );
+        b.r#virtual(
+            cls,
+            "afterDouble",
+            "I",
+            vec!["D", "I"],
+            ACC_PUBLIC,
+            Some(b.code(4, 4, 0, op11x(0x0f, 3))),
+        );
+        let dex = rd_dex::Dex::parse(b.finish()).unwrap();
+        let mut vm = Engine::new(vec![dex], VmConfig::default());
+        let recv = vm.heap.alloc_instance(CLASS.into(), vec![]).unwrap();
+        let time = Value::Long(0x1234_5678_9abc_def0);
+        let args = [Value::Null, Value::Null, time.clone()];
+        let sig = "(Landroid/graphics/Canvas;Landroid/view/View;J)J";
+        assert_eq!(
+            guest_call(&mut vm, recv, "time", sig, &args).unwrap(),
+            Some(time)
+        );
+        let args = [Value::Double(2.5), Value::Int(17)];
+        assert_eq!(
+            guest_call(&mut vm, recv, "afterDouble", "(DI)I", &args).unwrap(),
+            Some(Value::Int(17))
+        );
+    }
 
     #[test]
     fn sublist_refresh_handles_deep_nested_chain_iteratively() {

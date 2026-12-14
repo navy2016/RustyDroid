@@ -20,6 +20,8 @@ use rd_vm::value::Value;
 use rd_vm::{Engine, VmConfig};
 
 const APM: &str = "Landroid/app/ApplicationPackageManager;";
+const FLAGS: &str = "Landroid/content/pm/PackageManager$PackageInfoFlags;";
+const FLAGS_SIG: &str = "(J)Landroid/content/pm/PackageManager$PackageInfoFlags;";
 const PKG: &str = "com.test.pm";
 const MAIN_CLASS: &str = "com.test.pm.Main";
 const ALIAS_CLASS: &str = "com.test.pm.LauncherAlias";
@@ -318,21 +320,50 @@ fn unset_flags_stay_null_with_partial_request() {
     assert!(arr_field(&vm, pi, "requestedPermissions").is_none());
 }
 
+#[test]
+fn package_info_flags_dex_factory_keeps_high_bits_from_api_33() {
+    let mut b = DexBuilder::new();
+    let cls = b.class("LFlagsProbe;", "Ljava/lang/Object;");
+    let proto = b.proto_idx(FLAGS, vec!["J".into()]);
+    let of = b.method_idx(FLAGS, proto, "of");
+    let mut code = op35c(0x71, 2, of, [1, 2, 0, 0, 0]);
+    code.extend(op11x(0x0c, 0));
+    code.extend(op11x(0x11, 0));
+    b.direct(
+        cls,
+        "make",
+        FLAGS,
+        vec!["J"],
+        ACC_PUBLIC | ACC_STATIC,
+        Some(b.code(3, 2, 2, code)),
+    );
+    let mut vm = engine_of(&b);
+    let mask = Value::Long((1_i64 << 40) | i64::from(GET_PROVIDERS));
+    let args = [mask.clone()];
+    vm.set_runtime_sdk(32);
+    assert!(vm.invoke_static(FLAGS, "of", FLAGS_SIG, &args).is_err());
+    for sdk in [33, 34, 37] {
+        vm.set_runtime_sdk(sdk);
+        let flags = vm
+            .invoke_static("LFlagsProbe;", "make", FLAGS_SIG, &args)
+            .unwrap();
+        let Value::Obj(flags) = flags else {
+            panic!("expected PackageInfoFlags");
+        };
+        assert_eq!(vm.heap.class_of(flags).unwrap(), FLAGS);
+        let bits = vm.invoke_instance(flags, "getValue", "()J", &[]).unwrap();
+        assert_eq!(bits, mask);
+    }
+}
+
 /// Forma API 33: PackageInfoFlags com backing long `value` — os MESMOS
 /// bits produzem o MESMO PackageInfo.
 #[test]
 fn package_info_flags_object_reads_backing_long() {
     let mut vm = pm_vm();
-    let pif = vm
-        .heap
-        .alloc_instance(
-            "Landroid/content/pm/PackageManager$PackageInfoFlags;".to_string(),
-            vec![(
-                "value".to_string(),
-                Value::Long((GET_ACTIVITIES | GET_PROVIDERS) as i64),
-            )],
-        )
-        .expect("PackageInfoFlags aloca");
+    vm.set_runtime_sdk(33);
+    let mask = Value::Long(i64::from(GET_ACTIVITIES | GET_PROVIDERS));
+    let pif = vm.invoke_static(FLAGS, "of", FLAGS_SIG, &[mask]).unwrap();
     let apm = vm
         .heap
         .alloc_instance(APM.to_string(), Vec::new())
@@ -342,9 +373,12 @@ fn package_info_flags_object_reads_backing_long() {
         &mut vm,
         APM,
         "getPackageInfo",
-        "(Ljava/lang/String;I)Landroid/content/pm/PackageInfo;",
+        concat!(
+            "(Ljava/lang/String;Landroid/content/pm/PackageManager$PackageInfoFlags;)",
+            "Landroid/content/pm/PackageInfo;"
+        ),
         apm,
-        &[pkg, Value::Obj(pif)],
+        &[pkg, pif],
     )
     .expect("getPackageInfo resolve")
     .expect("PackageInfo");
