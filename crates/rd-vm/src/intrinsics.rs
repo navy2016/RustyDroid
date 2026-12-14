@@ -1427,8 +1427,8 @@ fn call_static_intrinsic_rooted(
 /// `receiver` já é Some(ref) — NPE foi tratada pelo chamador.
 /// `Ok(None)` = sem intrínseco → dispatch normal no DEX (classe do usuário).
 /// Valor atual de um AtomicInteger host (campo "value"; tolerante a Long).
-fn atomic_int_cur(vm: &Engine, recv: crate::heap::ObjRef) -> i32 {
-    match vm.heap.get_field(recv, "value") {
+fn atomic_int_cur(vm: &Engine, recv: crate::heap::ObjRef, field: &str) -> i32 {
+    match vm.heap.get_field(recv, field) {
         Ok(Value::Int(v)) => v,
         Ok(Value::Long(v)) => v as i32,
         _ => 0,
@@ -6804,6 +6804,14 @@ fn instance_intrinsic_core(
         crate::err::put_field_result(vm.heap.put_field(recv, "importance", Value::Int(0)))?;
         return Ok(Some(Value::Null));
     }
+    let atomic_int_value_field = if mref_class == ATOMIC_INT {
+        Some(
+            vm.qualified_field_key(recv, mref_class, "value")?
+                .unwrap_or_else(|| "value".to_string()),
+        )
+    } else {
+        None
+    };
     let recv_class = if mref_class == ATOMIC_INT || mref_class == ATOMIC_REF {
         mref_class
     } else {
@@ -7337,90 +7345,180 @@ fn instance_intrinsic_core(
         // NOT_FOUND instead of a guess.
         (THREAD_POOL_EXECUTOR, name, sig) if thread_pool_config(name, sig) => Ok(Some(Value::Null)),
         (ATOMIC_INT, "<init>", "()V") => {
-            crate::err::put_field_result(vm.heap.put_field(recv, "value", Value::Int(0)))?;
+            crate::err::put_field_result(vm.heap.put_field(
+                recv,
+                &atomic_int_value_field,
+                Value::Int(0),
+            ))?;
             Ok(Some(Value::Null))
         }
         (ATOMIC_INT, "<init>", "(I)V") => {
             let v = arg_i32(&args[0]);
-            crate::err::put_field_result(vm.heap.put_field(recv, "value", Value::Int(v)))?;
+            crate::err::put_field_result(vm.heap.put_field(
+                recv,
+                &atomic_int_value_field,
+                Value::Int(v),
+            ))?;
             Ok(Some(Value::Null))
         }
         (ATOMIC_INT, "get", "()I") | (ATOMIC_INT, "intValue", "()I") => {
-            Ok(Some(Value::Int(atomic_int_cur(vm, recv))))
+            Ok(Some(Value::Int(atomic_int_cur(
+                vm,
+                recv,
+                &atomic_int_value_field,
+            ))))
         }
         (ATOMIC_INT, "set" | "lazySet", "(I)V") => {
             let v = arg_i32(&args[0]);
-            crate::err::put_field_result(vm.heap.put_field(recv, "value", Value::Int(v)))?;
+            crate::err::put_field_result(vm.heap.put_field(
+                recv,
+                &atomic_int_value_field,
+                Value::Int(v),
+            ))?;
             Ok(Some(Value::Null))
         }
         (ATOMIC_INT, "getAndSet", "(I)I") => {
-            let cur = atomic_int_cur(vm, recv);
+            let cur = atomic_int_cur(
+                vm,
+                recv,
+                &atomic_int_value_field,
+            );
             let v = arg_i32(&args[0]);
-            crate::err::put_field_result(vm.heap.put_field(recv, "value", Value::Int(v)))?;
+            crate::err::put_field_result(vm.heap.put_field(
+                recv,
+                &atomic_int_value_field,
+                Value::Int(v),
+            ))?;
             Ok(Some(Value::Int(cur)))
         }
         (ATOMIC_INT, "compareAndSet", "(II)Z") | (ATOMIC_INT, "weakCompareAndSet", "(II)Z") => {
-            let cur = atomic_int_cur(vm, recv);
+            let cur = atomic_int_cur(
+                vm,
+                recv,
+                &atomic_int_value_field,
+            );
             let expect = arg_i32(&args[0]);
             if cur == expect {
                 let v = arg_i32(&args[1]);
-                crate::err::put_field_result(vm.heap.put_field(recv, "value", Value::Int(v)))?;
+                crate::err::put_field_result(vm.heap.put_field(
+                    recv,
+                    &atomic_int_value_field,
+                    Value::Int(v),
+                ))?;
                 Ok(Some(Value::Int(1)))
             } else {
                 Ok(Some(Value::Int(0)))
             }
         }
         (ATOMIC_INT, "incrementAndGet", "()I") => {
-            let v = atomic_int_cur(vm, recv).wrapping_add(1);
-            crate::err::put_field_result(vm.heap.put_field(recv, "value", Value::Int(v)))?;
+            let v = atomic_int_cur(
+                vm,
+                recv,
+                &atomic_int_value_field,
+            )
+            .wrapping_add(1);
+            crate::err::put_field_result(vm.heap.put_field(
+                recv,
+                &atomic_int_value_field,
+                Value::Int(v),
+            ))?;
             Ok(Some(Value::Int(v)))
         }
         (ATOMIC_INT, "decrementAndGet", "()I") => {
-            let v = atomic_int_cur(vm, recv).wrapping_sub(1);
-            crate::err::put_field_result(vm.heap.put_field(recv, "value", Value::Int(v)))?;
+            let v = atomic_int_cur(
+                vm,
+                recv,
+                &atomic_int_value_field,
+            )
+            .wrapping_sub(1);
+            crate::err::put_field_result(vm.heap.put_field(
+                recv,
+                &atomic_int_value_field,
+                Value::Int(v),
+            ))?;
             Ok(Some(Value::Int(v)))
         }
         (ATOMIC_INT, "getAndIncrement", "()I") => {
-            let cur = atomic_int_cur(vm, recv);
+            let cur = atomic_int_cur(
+                vm,
+                recv,
+                &atomic_int_value_field,
+            );
             crate::err::put_field_result(vm.heap.put_field(
                 recv,
-                "value",
+                &atomic_int_value_field,
                 Value::Int(cur.wrapping_add(1)),
             ))?;
             Ok(Some(Value::Int(cur)))
         }
         (ATOMIC_INT, "getAndDecrement", "()I") => {
-            let cur = atomic_int_cur(vm, recv);
+            let cur = atomic_int_cur(
+                vm,
+                recv,
+                &atomic_int_value_field,
+            );
             crate::err::put_field_result(vm.heap.put_field(
                 recv,
-                "value",
+                &atomic_int_value_field,
                 Value::Int(cur.wrapping_sub(1)),
             ))?;
             Ok(Some(Value::Int(cur)))
         }
         (ATOMIC_INT, "addAndGet", "(I)I") => {
-            let v = atomic_int_cur(vm, recv).wrapping_add(arg_i32(&args[0]));
-            crate::err::put_field_result(vm.heap.put_field(recv, "value", Value::Int(v)))?;
+            let v = atomic_int_cur(
+                vm,
+                recv,
+                &atomic_int_value_field,
+            )
+            .wrapping_add(arg_i32(&args[0]));
+            crate::err::put_field_result(vm.heap.put_field(
+                recv,
+                &atomic_int_value_field,
+                Value::Int(v),
+            ))?;
             Ok(Some(Value::Int(v)))
         }
         (ATOMIC_INT, "getAndAdd", "(I)I") => {
-            let cur = atomic_int_cur(vm, recv);
+            let cur = atomic_int_cur(
+                vm,
+                recv,
+                &atomic_int_value_field,
+            );
             crate::err::put_field_result(vm.heap.put_field(
                 recv,
-                "value",
+                &atomic_int_value_field,
                 Value::Int(cur.wrapping_add(arg_i32(&args[0]))),
             ))?;
             Ok(Some(Value::Int(cur)))
         }
-        (ATOMIC_INT, "longValue", "()J") => Ok(Some(Value::Long(atomic_int_cur(vm, recv) as i64))),
-        (ATOMIC_INT, "floatValue", "()F") => {
-            Ok(Some(Value::Float(atomic_int_cur(vm, recv) as f32)))
-        }
-        (ATOMIC_INT, "doubleValue", "()D") => {
-            Ok(Some(Value::Double(atomic_int_cur(vm, recv) as f64)))
-        }
+        (ATOMIC_INT, "longValue", "()J") => Ok(Some(Value::Long(
+            atomic_int_cur(
+                vm,
+                recv,
+                &atomic_int_value_field,
+            ) as i64,
+        ))),
+        (ATOMIC_INT, "floatValue", "()F") => Ok(Some(Value::Float(
+            atomic_int_cur(
+                vm,
+                recv,
+                &atomic_int_value_field,
+            ) as f32,
+        ))),
+        (ATOMIC_INT, "doubleValue", "()D") => Ok(Some(Value::Double(
+            atomic_int_cur(
+                vm,
+                recv,
+                &atomic_int_value_field,
+            ) as f64,
+        ))),
         (ATOMIC_INT, "toString", "()Ljava/lang/String;") => {
-            let t = atomic_int_cur(vm, recv).to_string();
+            let t = atomic_int_cur(
+                vm,
+                recv,
+                &atomic_int_value_field,
+            )
+            .to_string();
             Ok(Some(Value::Obj(alloc_string(vm, t)?)))
         }
 

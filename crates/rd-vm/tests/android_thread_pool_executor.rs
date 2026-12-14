@@ -18,6 +18,8 @@ const SCHEDULED_TASK: &str = "LScheduledExecutorTask;";
 const VIEW: &str = "Landroid/view/View;";
 const VIEW_ANIMATOR: &str = "Landroid/view/ViewPropertyAnimator;";
 const VIEW_ANIMATOR_LISTENER: &str = "LViewAnimatorListener;";
+const HIDDEN_ATOMIC_INT: &str = "LHiddenAtomicIntProbe;";
+const ATOMIC_INTEGER: &str = "Ljava/util/concurrent/atomic/AtomicInteger;";
 const THREAD_FACTORY: &str = "Ljava/util/concurrent/ThreadFactory;";
 const CTOR_JDK: &str = "(IIJLjava/util/concurrent/TimeUnit;Ljava/util/concurrent/BlockingQueue;)V";
 
@@ -38,6 +40,28 @@ fn probe_engine() -> rd_vm::Engine {
         Some(b.code(1, 1, 1, code)),
     );
     let view_probe_cls = b.class("LViewAnimatorProbe;", "Ljava/lang/Object;");
+    let hidden_atomic_cls = b.class(HIDDEN_ATOMIC_INT, ATOMIC_INTEGER);
+    b.instance_field(hidden_atomic_cls, "value", "Ljava/lang/Object;");
+    let hidden_value = b.field_idx(HIDDEN_ATOMIC_INT, "Ljava/lang/Object;", "value");
+    let atomic_ctor_proto = b.proto_idx("V", vec!["I".into()]);
+    let atomic_ctor = b.method_idx(ATOMIC_INTEGER, atomic_ctor_proto, "<init>");
+    let atomic_increment_proto = b.proto_idx("I", vec![]);
+    let atomic_increment = b.method_idx(ATOMIC_INTEGER, atomic_increment_proto, "incrementAndGet");
+    let mut atomic_code = op21c(0x22, 0, b.type_idx(HIDDEN_ATOMIC_INT));
+    atomic_code.extend(op11n(0x12, 1, 7));
+    atomic_code.extend(op35c(0x70, 2, atomic_ctor, [0, 1, 0, 0, 0]));
+    atomic_code.extend(op22c(0x5b, 3, 0, hidden_value));
+    atomic_code.extend(op35c(0x6e, 1, atomic_increment, [0, 0, 0, 0, 0]));
+    atomic_code.extend(op11x(0x0a, 2));
+    atomic_code.extend(op11x(0x11, 0));
+    b.direct(
+        "LViewAnimatorProbe;",
+        "atomicValue",
+        HIDDEN_ATOMIC_INT,
+        vec!["Ljava/lang/Object;"],
+        ACC_PUBLIC | ACC_STATIC,
+        Some(b.code(4, 1, 2, atomic_code)),
+    );
     let listener_cls = b.class(
         VIEW_ANIMATOR_LISTENER,
         "Landroid/animation/AnimatorListenerAdapter;",
@@ -175,6 +199,34 @@ fn jdk_constructor_builds_an_executor_service() {
         is,
         Value::Int(1),
         "ThreadPoolExecutor is an ExecutorService"
+    );
+}
+
+#[test]
+fn atomic_integer_intrinsic_preserves_a_hidden_reference_value_field() {
+    let mut e = probe_engine();
+    let payload = e
+        .heap
+        .alloc_instance("Ljava/lang/Object;".to_string(), Vec::new())
+        .unwrap();
+    let Value::Obj(atomic) = e
+        .invoke_static(
+            "LViewAnimatorProbe;",
+            "atomicValue",
+            "(Ljava/lang/Object;)LHiddenAtomicIntProbe;",
+            &[Value::Obj(payload)],
+        )
+        .unwrap()
+    else {
+        panic!("atomic subclass factory should return its receiver");
+    };
+    assert_eq!(
+        e.heap.get_field(atomic, "value").unwrap(),
+        Value::Obj(payload)
+    );
+    assert_eq!(
+        e.invoke_instance(atomic, "get", "()I", &[]).unwrap(),
+        Value::Int(8)
     );
 }
 
