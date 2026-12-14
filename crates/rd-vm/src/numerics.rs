@@ -61,7 +61,7 @@ fn parse_radix(s: &str, radix: i32, min: i128, max: i128) -> Result<i128, VmExit
     Ok(v)
 }
 
-fn decode_integer(s: &str) -> Result<i32, VmExit> {
+pub(crate) fn decode_integer(s: &str) -> Result<i32, VmExit> {
     let (negative, body) = match s.as_bytes().first() {
         Some(b'-') => (true, &s[1..]),
         Some(b'+') => (false, &s[1..]),
@@ -258,35 +258,6 @@ pub(crate) fn static_intrinsic(
     };
     let v = match (cls, name, sig) {
         // ── Integer ──
-        (
-            "Integer",
-            "getInteger",
-            "(Ljava/lang/String;)Ljava/lang/Integer;"
-            | "(Ljava/lang/String;I)Ljava/lang/Integer;",
-        ) => {
-            let property = if matches!(args.first(), Some(Value::Obj(_))) {
-                crate::intrinsics::system_get_property(vm, &args[..1])?
-            } else {
-                None
-            };
-            let parsed = match property {
-                Some(Value::Obj(value)) => decode_integer(vm.heap.as_str(value)?).ok(),
-                _ => None,
-            };
-            let default = if sig == "(Ljava/lang/String;I)Ljava/lang/Integer;" {
-                Some(i(1))
-            } else {
-                None
-            };
-            match parsed.or(default) {
-                Some(value) => Value::Obj(crate::boxes::box_value(
-                    vm,
-                    "Ljava/lang/Integer;",
-                    Value::Int(value),
-                )?),
-                None => Value::Null,
-            }
-        }
         ("Integer", "decode", "(Ljava/lang/String;)Ljava/lang/Integer;") => {
             let value = str_arg(vm, args.first())?;
             let value = decode_integer(&value)?;
@@ -876,10 +847,9 @@ mod tests {
         }
 
         let mut vm = Engine::new(vec![], crate::engine::VmConfig::default());
-        let key = Value::Obj(
-            crate::intrinsics::alloc_string(&mut vm, "rx3.single-priority").unwrap(),
-        );
-        let result = static_intrinsic(
+        let key =
+            Value::Obj(crate::intrinsics::alloc_string(&mut vm, "rx3.single-priority").unwrap());
+        let result = crate::intrinsics::call_static_intrinsic(
             &mut vm,
             "Ljava/lang/Integer;",
             "getInteger",
@@ -892,8 +862,21 @@ mod tests {
             panic!("getInteger should box its default")
         };
         assert_eq!(vm.heap.get_field(value, "value").unwrap(), Value::Int(7));
+        let result = crate::intrinsics::call_static_intrinsic(
+            &mut vm,
+            "Ljava/lang/Integer;",
+            "getInteger",
+            "(Ljava/lang/String;I)Ljava/lang/Integer;",
+            &[Value::Null, Value::Int(9)],
+        )
+        .unwrap()
+        .unwrap();
+        let Value::Obj(value) = result else {
+            panic!("getInteger should return its default for a null key")
+        };
+        assert_eq!(vm.heap.get_field(value, "value").unwrap(), Value::Int(9));
         assert_eq!(
-            static_intrinsic(
+            crate::intrinsics::call_static_intrinsic(
                 &mut vm,
                 "Ljava/lang/Integer;",
                 "getInteger",
@@ -906,7 +889,7 @@ mod tests {
 
         let java_version =
             Value::Obj(crate::intrinsics::alloc_string(&mut vm, "java.version").unwrap());
-        let result = static_intrinsic(
+        let result = crate::intrinsics::call_static_intrinsic(
             &mut vm,
             "Ljava/lang/Integer;",
             "getInteger",

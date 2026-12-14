@@ -918,23 +918,35 @@ fn call_static_intrinsic_rooted(
                     VmExit::Exception(Throwable::new("Ljava/lang/NumberFormatException;", e))
                 })?
         }
-        (INTEGER, "getInteger", "(Ljava/lang/String;)Ljava/lang/Integer;")
-        | (
+        (
             INTEGER,
             "getInteger",
-            "(Ljava/lang/String;I)Ljava/lang/Integer;",
+            "(Ljava/lang/String;)Ljava/lang/Integer;" | "(Ljava/lang/String;I)Ljava/lang/Integer;",
         ) => {
-            let Some(Value::Obj(key)) = args.first() else {
-                return Ok(Some(Value::Null));
+            let property = if matches!(args.first(), Some(Value::Obj(_))) {
+                system_get_property(vm, &args[..1])?
+            } else {
+                None
             };
-            let property = vm.heap.as_str(*key)?.to_string();
-            let value = std::env::var(property)
-                .ok()
-                .and_then(|value| parse_int(&value).ok())
-                .or_else(|| args.get(1).and_then(|value| value.as_int().ok()));
-            value.map(|value| {
-                crate::boxes::box_value(vm, INTEGER, Value::Int(value)).map(Value::Obj)
-            }).transpose().map(Some).unwrap_or(Ok(Some(Value::Null)))?
+            let parsed = match property {
+                Some(Value::Obj(value)) => {
+                    crate::numerics::decode_integer(vm.heap.as_str(value)?).ok()
+                }
+                _ => None,
+            };
+            let default = if sig == "(Ljava/lang/String;I)Ljava/lang/Integer;" {
+                Some(args[1].as_int()?)
+            } else {
+                None
+            };
+            match parsed.or(default) {
+                Some(value) => Ok(Some(Value::Obj(crate::boxes::box_value(
+                    vm,
+                    INTEGER,
+                    Value::Int(value),
+                )?))),
+                None => Ok(Some(Value::Null)),
+            }
         }
         (LONG, "parseLong",  "(Ljava/lang/String;)J") => {
             // issue #48: parseLong(null) → NumberFormatException("null") como

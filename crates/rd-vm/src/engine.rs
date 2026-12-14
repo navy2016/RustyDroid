@@ -977,10 +977,8 @@ impl Engine {
         }
         let anchored = if self.entry_sp == 0 {
             self.entry_sp = sp_now;
-            self.entry_stack_budget = stack_budget_with_hint(
-                detect_native_stack_budget(sp_now),
-                self.stack_size_hint,
-            );
+            self.entry_stack_budget =
+                stack_budget_with_hint(detect_native_stack_budget(sp_now), self.stack_size_hint);
             // #637: derive a separate DEX-depth ceiling from the measured
             // budget. Host-frame cost is also checked explicitly above because
             // 4 KiB/frame was measured for `catchRecurse`, not host dispatch.
