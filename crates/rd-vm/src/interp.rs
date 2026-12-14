@@ -187,6 +187,11 @@ fn exec_frame_regs(
                     let owner = step!(vm.resolve_static_owner(ref_class, fname));
                     step!(vm.ensure_initialized(&owner));
                     let v = step!(finish_sget(vm, &owner, fname, ftype));
+                    if std::env::var_os("RD_TRACE_NEWPIPE_FLOW").is_some()
+                        && owner.contains("FeedEventManager")
+                    {
+                        eprintln!("[feed-static] sget {owner}->{fname} = {v:?}");
+                    }
                     let wide = matches!(v, Value::Long(_) | Value::Double(_));
                     regs[*a as usize] = v;
                     if wide {
@@ -201,6 +206,14 @@ fn exec_frame_regs(
                     let (ref_class, fname, _ftype) = (&fr.0, &fr.1, &fr.2);
                     let owner = step!(vm.resolve_static_owner(ref_class, fname));
                     step!(vm.ensure_initialized(&owner));
+                    if std::env::var_os("RD_TRACE_NEWPIPE_FLOW").is_some()
+                        && owner.contains("FeedEventManager")
+                    {
+                        eprintln!(
+                            "[feed-static] sput {owner}->{fname} = {:?}",
+                            regs[*a as usize]
+                        );
+                    }
                     vm.statics
                         .insert((owner, fname.clone()), regs[*a as usize].clone());
                 }
@@ -1640,7 +1653,23 @@ fn do_invoke(
     // movimento (antes, `raw.to_vec()` copiava o mesmo conteúdo).
     match resolve_or_run_host_invoke(vm, dex_idx, frame_super, invoke_op, method_idx, &raw)? {
         InvokeTarget::Value(v) => Ok(v),
-        InvokeTarget::Dex(d2, def, m) => vm.call(d2, def, &m, raw),
+        InvokeTarget::Dex(d2, def, m) => {
+            if std::env::var_os("RD_TRACE_NEWPIPE_FLOW").is_some() {
+                let target = vm.cp.method_ref(d2, m.method_idx)?;
+                if target.class.contains("FeedEventManager$events$1")
+                    || (target.class == "Lio/reactivex/rxjava3/core/Flowable;"
+                        && target.name == "startWithItem")
+                    || (target.class == "Lio/reactivex/rxjava3/processors/BehaviorProcessor;"
+                        && target.name == "onNext")
+                {
+                    eprintln!(
+                        "[feed-flow] {}->{}{} args={raw:?}",
+                        target.class, target.name, target.proto
+                    );
+                }
+            }
+            vm.call(d2, def, &m, raw)
+        }
     }
 }
 

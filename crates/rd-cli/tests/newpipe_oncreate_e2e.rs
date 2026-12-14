@@ -43,6 +43,7 @@ fn newpipe_attach_base_context_does_not_regress_preferences_and_arrays() {
             "RD_TRACE_METHOD",
             "Lorg/schabi/newpipe/App;->attachBaseContext",
         )
+        .env("RD_TRACE_NEWPIPE_FLOW", "1")
         .args(["app", "run", "--trace", &apk.to_string_lossy()])
         .output()
         .expect("rd app run executa");
@@ -52,6 +53,9 @@ fn newpipe_attach_base_context_does_not_regress_preferences_and_arrays() {
         String::from_utf8_lossy(&out.stderr)
     );
     eprintln!("NewPipe rd app run exit status: {}", out.status);
+    for line in combined.lines().filter(|line| line.starts_with("[feed-")) {
+        eprintln!("{line}");
+    }
     for line in combined
         .lines()
         .rev()
