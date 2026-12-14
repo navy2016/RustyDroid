@@ -918,7 +918,25 @@ fn call_static_intrinsic_rooted(
                     VmExit::Exception(Throwable::new("Ljava/lang/NumberFormatException;", e))
                 })?
         }
-        (LONG, "parseLong", "(Ljava/lang/String;)J") => {
+        (INTEGER, "getInteger", "(Ljava/lang/String;)Ljava/lang/Integer;")
+        | (
+            INTEGER,
+            "getInteger",
+            "(Ljava/lang/String;I)Ljava/lang/Integer;",
+        ) => {
+            let Some(Value::Obj(key)) = args.first() else {
+                return Ok(Some(Value::Null));
+            };
+            let property = vm.heap.as_str(*key)?.to_string();
+            let value = std::env::var(property)
+                .ok()
+                .and_then(|value| parse_int(&value).ok())
+                .or_else(|| args.get(1).and_then(|value| value.as_int().ok()));
+            value.map(|value| {
+                crate::boxes::box_value(vm, INTEGER, Value::Int(value)).map(Value::Obj)
+            }).transpose().map(Some).unwrap_or(Ok(Some(Value::Null)))?
+        }
+        (LONG, "parseLong",  "(Ljava/lang/String;)J") => {
             // issue #48: parseLong(null) → NumberFormatException("null") como
             // parseInt (o javadoc de Long.parseLong especifica NFE, não NPE)
             let s = match args[0].as_ref()? {
@@ -4254,7 +4272,10 @@ fn find_elem(
 /// System.getProperty host (M8): propriedades da plataforma com valores
 /// coerentes com a VM (Android/Linux, single-threaded, determinística).
 /// Chave desconhecida → `Ok(None)` (null, como na JDK).
-fn system_get_property(vm: &mut Engine, args: &[Value]) -> Result<Option<Value>, VmExit> {
+pub(crate) fn system_get_property(
+    vm: &mut Engine,
+    args: &[Value],
+) -> Result<Option<Value>, VmExit> {
     let Some(key_ref) = args[0].as_ref()? else {
         return Err(VmExit::Exception(Throwable::new(
             "Ljava/lang/NullPointerException;",

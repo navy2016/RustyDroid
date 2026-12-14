@@ -46,7 +46,10 @@ fn parse_radix(s: &str, radix: i32, min: i128, max: i128) -> Result<i128, VmExit
     let mut acc: i128 = 0;
     for c in digits.chars() {
         let d = c.to_digit(radix as u32).ok_or_else(|| nfe(s))? as i128;
-        acc = acc * radix as i128 + d;
+        acc = acc
+            .checked_mul(radix as i128)
+            .and_then(|value| value.checked_add(d))
+            .ok_or_else(|| nfe(s))?;
         if acc > max + 1 {
             return Err(nfe(s));
         }
@@ -56,6 +59,32 @@ fn parse_radix(s: &str, radix: i32, min: i128, max: i128) -> Result<i128, VmExit
         return Err(nfe(s));
     }
     Ok(v)
+}
+
+fn decode_integer(s: &str) -> Result<i32, VmExit> {
+    let (negative, body) = match s.as_bytes().first() {
+        Some(b'-') => (true, &s[1..]),
+        Some(b'+') => (false, &s[1..]),
+        _ => (false, s),
+    };
+    let (radix, digits) = if body.starts_with("0x") || body.starts_with("0X") {
+        (16, &body[2..])
+    } else if let Some(digits) = body.strip_prefix('#') {
+        (16, digits)
+    } else if body.starts_with('0') && body.len() > 1 {
+        (8, &body[1..])
+    } else {
+        (10, body)
+    };
+    if digits.starts_with('-') || digits.starts_with('+') {
+        return Err(nfe(s));
+    }
+    let signed = if negative {
+        format!("-{digits}")
+    } else {
+        digits.to_string()
+    };
+    parse_radix(&signed, radix, i32::MIN as i128, i32::MAX as i128).map(|value| value as i32)
 }
 
 fn to_radix(mut v: i128, radix: u32) -> String {
@@ -229,6 +258,44 @@ pub(crate) fn static_intrinsic(
     };
     let v = match (cls, name, sig) {
         // ── Integer ──
+        (
+            "Integer",
+            "getInteger",
+            "(Ljava/lang/String;)Ljava/lang/Integer;"
+            | "(Ljava/lang/String;I)Ljava/lang/Integer;",
+        ) => {
+            let property = if matches!(args.first(), Some(Value::Obj(_))) {
+                crate::intrinsics::system_get_property(vm, &args[..1])?
+            } else {
+                None
+            };
+            let parsed = match property {
+                Some(Value::Obj(value)) => decode_integer(vm.heap.as_str(value)?).ok(),
+                _ => None,
+            };
+            let default = if sig == "(Ljava/lang/String;I)Ljava/lang/Integer;" {
+                Some(i(1))
+            } else {
+                None
+            };
+            match parsed.or(default) {
+                Some(value) => Value::Obj(crate::boxes::box_value(
+                    vm,
+                    "Ljava/lang/Integer;",
+                    Value::Int(value),
+                )?),
+                None => Value::Null,
+            }
+        }
+        ("Integer", "decode", "(Ljava/lang/String;)Ljava/lang/Integer;") => {
+            let value = str_arg(vm, args.first())?;
+            let value = decode_integer(&value)?;
+            Value::Obj(crate::boxes::box_value(
+                vm,
+                "Ljava/lang/Integer;",
+                Value::Int(value),
+            )?)
+        }
         ("Integer", "bitCount", "(I)I") => Value::Int(i(0).count_ones() as i32),
         ("Integer", "numberOfLeadingZeros", "(I)I") => Value::Int(i(0).leading_zeros() as i32),
         ("Integer", "numberOfTrailingZeros", "(I)I") => Value::Int(i(0).trailing_zeros() as i32),
@@ -782,6 +849,91 @@ mod tests {
         assert!(parse_radix("2147483648", 10, i32::MIN as i128, i32::MAX as i128).is_err());
         assert!(parse_radix("", 10, 0, 10).is_err());
         assert_eq!(to_radix(-255, 16), "-ff");
+    }
+
+    #[test]
+    fn integer_decode_and_get_integer_follow_jdk_prefix_and_default_rules() {
+        for (input, expected) in [
+            ("42", 42),
+            ("+0x2a", 42),
+            ("-#2a", -42),
+            ("052", 42),
+            ("-2147483648", i32::MIN),
+        ] {
+            assert_eq!(decode_integer(input).unwrap(), expected, "{input}");
+        }
+        for input in [
+            "",
+            "+",
+            "++1",
+            "0x",
+            "09",
+            "0x-1",
+            "2147483648",
+            "-2147483649",
+        ] {
+            assert!(decode_integer(input).is_err(), "{input}");
+        }
+
+        let mut vm = Engine::new(vec![], crate::engine::VmConfig::default());
+        let key = Value::Obj(
+            crate::intrinsics::alloc_string(&mut vm, "rx3.single-priority").unwrap(),
+        );
+        let result = static_intrinsic(
+            &mut vm,
+            "Ljava/lang/Integer;",
+            "getInteger",
+            "(Ljava/lang/String;I)Ljava/lang/Integer;",
+            &[key.clone(), Value::Int(7)],
+        )
+        .unwrap()
+        .unwrap();
+        let Value::Obj(value) = result else {
+            panic!("getInteger should box its default")
+        };
+        assert_eq!(vm.heap.get_field(value, "value").unwrap(), Value::Int(7));
+        assert_eq!(
+            static_intrinsic(
+                &mut vm,
+                "Ljava/lang/Integer;",
+                "getInteger",
+                "(Ljava/lang/String;)Ljava/lang/Integer;",
+                &[key],
+            )
+            .unwrap(),
+            Some(Value::Null)
+        );
+
+        let java_version =
+            Value::Obj(crate::intrinsics::alloc_string(&mut vm, "java.version").unwrap());
+        let result = static_intrinsic(
+            &mut vm,
+            "Ljava/lang/Integer;",
+            "getInteger",
+            "(Ljava/lang/String;)Ljava/lang/Integer;",
+            &[java_version],
+        )
+        .unwrap()
+        .unwrap();
+        let Value::Obj(value) = result else {
+            panic!("getInteger should box a parsed property")
+        };
+        assert_eq!(vm.heap.get_field(value, "value").unwrap(), Value::Int(0));
+
+        let encoded = Value::Obj(crate::intrinsics::alloc_string(&mut vm, "-0x2a").unwrap());
+        let result = static_intrinsic(
+            &mut vm,
+            "Ljava/lang/Integer;",
+            "decode",
+            "(Ljava/lang/String;)Ljava/lang/Integer;",
+            &[encoded],
+        )
+        .unwrap()
+        .unwrap();
+        let Value::Obj(value) = result else {
+            panic!("Integer.decode should box its result")
+        };
+        assert_eq!(vm.heap.get_field(value, "value").unwrap(), Value::Int(-42));
     }
 
     #[test]
