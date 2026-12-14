@@ -847,8 +847,9 @@ mod tests {
         }
 
         let mut vm = Engine::new(vec![], crate::engine::VmConfig::default());
-        let key =
-            Value::Obj(crate::intrinsics::alloc_string(&mut vm, "rx3.single-priority").unwrap());
+        let key = Value::Obj(
+            crate::intrinsics::alloc_string(&mut vm, "rx3.single-priority".to_string()).unwrap(),
+        );
         let result = crate::intrinsics::call_static_intrinsic(
             &mut vm,
             "Ljava/lang/Integer;",
@@ -887,8 +888,9 @@ mod tests {
             Some(Value::Null)
         );
 
-        let java_version =
-            Value::Obj(crate::intrinsics::alloc_string(&mut vm, "java.version").unwrap());
+        let java_version = Value::Obj(
+            crate::intrinsics::alloc_string(&mut vm, "java.version".to_string()).unwrap(),
+        );
         let result = crate::intrinsics::call_static_intrinsic(
             &mut vm,
             "Ljava/lang/Integer;",
@@ -903,7 +905,9 @@ mod tests {
         };
         assert_eq!(vm.heap.get_field(value, "value").unwrap(), Value::Int(0));
 
-        let encoded = Value::Obj(crate::intrinsics::alloc_string(&mut vm, "-0x2a").unwrap());
+        let encoded = Value::Obj(
+            crate::intrinsics::alloc_string(&mut vm, "-0x2a".to_string()).unwrap(),
+        );
         let result = static_intrinsic(
             &mut vm,
             "Ljava/lang/Integer;",
