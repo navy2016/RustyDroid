@@ -1337,7 +1337,8 @@ fn view_group_add_view_generates_default_and_preserves_explicit_layout_params() 
         .unwrap();
     e.attach_host_state("Landroid/widget/FrameLayout;", frame_layout)
         .unwrap();
-    e.attach_host_state("Landroid/view/View;", frame_child).unwrap();
+    e.attach_host_state("Landroid/view/View;", frame_child)
+        .unwrap();
     e.invoke_instance(
         frame_layout,
         "addView",
@@ -2897,13 +2898,8 @@ fn recycler_layout_manager_is_visible_to_its_dex_layout_factory() {
     let install = vm.invoke_instance(recycler, "install", &set, &args);
     assert_eq!(install.unwrap(), Value::Null);
     assert_eq!(
-        vm.invoke_instance(
-            recycler,
-            "getLayoutManager",
-            &format!("(){MANAGER}"),
-            &[],
-        )
-        .unwrap(),
+        vm.invoke_instance(recycler, "getLayoutManager", &format!("(){MANAGER}"), &[],)
+            .unwrap(),
         Value::Obj(manager)
     );
     assert_eq!(

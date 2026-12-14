@@ -442,11 +442,10 @@ fn main() {
         };
         std::process::exit(code);
     }
-    // Toda a CLI roda numa thread de 32 MiB (mesma razão de `APP_RUNTIME_STACK_BYTES`):
-    // `shot`, `tap`, `dump` e o servidor MCP também executam a pilha do Compose.
-    // Na thread principal de 8 MiB o orçamento de pilha nativa corta a recursão em
-    // ~400 quadros e a primeira tela sai em branco. Todos os comandos encerram com
-    // `process::exit`; o `join` só volta em pânico (código 101, como o runtime faz).
+    // Toda a CLI roda numa thread de 32 MiB (`APP_RUNTIME_STACK_BYTES`): `shot`,
+    // `tap`, `dump` e o servidor MCP também executam a pilha do Compose. Todos os
+    // comandos encerram com `process::exit`; o `join` só volta em pânico (código
+    // 101, como o runtime faz).
     let worker = std::thread::Builder::new()
         .name("rd-main".into())
         .stack_size(APP_RUNTIME_STACK_BYTES)
@@ -636,7 +635,12 @@ fn run(cli: Cli) -> i32 {
             // nele (o app roteia saída para o buffer da sessão, ADR 001).
             // O erro sai pelo caminho padrão do contrato (JSON no stderr).
             let live = live.clone().or_else(|| std::env::var("RD_MCP_LIVE").ok());
-            rd_agent::mcp::serve_stdio_with(std::io::stdin(), std::io::stdout(), live.as_deref())
+            rd_agent::mcp::serve_stdio_with_runtime_stack_size(
+                std::io::stdin(),
+                std::io::stdout(),
+                live.as_deref(),
+                APP_RUNTIME_STACK_BYTES,
+            )
         }
         Cmd::Perf {
             apk,
@@ -1598,12 +1602,11 @@ fn boot_app(
         rd_vm::VmConfig {
             exception_trace,
             fuel: fuel.unwrap_or(rd_vm::VmConfig::default().fuel),
-            // `rd app run` runs on the process main thread (8 MiB stack): the
-            // frame cap of the 2 MiB-safe default (128) is below what Compose +
-            // Room + coroutines need; the native-stack guard still applies.
+            // `rd app run` executes on the explicitly sized app worker thread.
             ..rd_vm::VmConfig::app_runtime()
         },
     );
+    eng.set_native_stack_size_hint(APP_RUNTIME_STACK_BYTES);
     #[cfg(feature = "virtual-devices")]
     if virtual_devices {
         // Opt-in por execução (ADR 011): mesmo estado que o agente MCP habilita.
@@ -1668,7 +1671,7 @@ fn boot_app(
 /// not the host stack — as the limit that decides when a guest recurses too
 /// deep (the native-stack guard still fires first for real runaway recursion,
 /// it just has four times the headroom).
-const APP_RUNTIME_STACK_BYTES: usize = 32 * 1024 * 1024;
+const APP_RUNTIME_STACK_BYTES: usize = rd_vm::engine::APP_RUNTIME_STACK_BYTES;
 
 fn cmd_app_run(
     path: &Path,

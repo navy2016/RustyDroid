@@ -90,6 +90,7 @@ pub struct SessionHub {
     max_sessions: usize,
     /// Orçamento de heap de cada sessão deste hub (bytes).
     heap_budget: usize,
+    native_stack_size_hint: Option<usize>,
     /// Roteador de entrada: registra toda entrada injetada (ADR 023, decisão 3).
     pub input: InputRouter,
 }
@@ -119,6 +120,7 @@ impl SessionHub {
             sessions: vec![first],
             max_sessions,
             heap_budget,
+            native_stack_size_hint: None,
             input: InputRouter::default(),
         }
     }
@@ -126,6 +128,13 @@ impl SessionHub {
     /// Sessão padrão: a que atende tools sem `engine_id`.
     pub fn default_session(&mut self) -> &mut AgentSession {
         &mut self.sessions[0]
+    }
+
+    pub(crate) fn set_native_stack_size_hint(&mut self, bytes: usize) {
+        self.native_stack_size_hint = Some(bytes);
+        for session in &mut self.sessions {
+            session.set_native_stack_size_hint(bytes);
+        }
     }
 
     fn default_id(&self) -> &str {
@@ -150,6 +159,9 @@ impl SessionHub {
         }
         let mut s = AgentSession::new();
         s.set_heap_budget(self.heap_budget);
+        if let Some(bytes) = self.native_stack_size_hint {
+            s.set_native_stack_size_hint(bytes);
+        }
         let id = s.session_id.clone();
         self.sessions.push(s);
         Ok(id)
@@ -386,6 +398,16 @@ mod session_hub_tests {
         let path = dir.join("hub.apk");
         std::fs::write(&path, bytes).expect("apk");
         path.to_string_lossy().into_owned()
+    }
+
+    #[test]
+    fn runtime_stack_size_hint_is_inherited_by_open_sessions() {
+        let mut hub = SessionHub::with_limit(2);
+        let bytes = rd_vm::engine::APP_RUNTIME_STACK_BYTES;
+        hub.set_native_stack_size_hint(bytes);
+        assert_eq!(hub.sessions[0].native_stack_size_hint, Some(bytes));
+        hub.open().unwrap();
+        assert_eq!(hub.sessions[1].native_stack_size_hint, Some(bytes));
     }
 
     #[test]

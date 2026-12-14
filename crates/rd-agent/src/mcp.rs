@@ -528,6 +528,7 @@ pub struct AgentSession {
     /// Orçamento de heap desta sessão em bytes (ADR 023, decisão 5). Quem
     /// define é o `SessionHub`; sem hub vale o padrão do VM.
     heap_budget: usize,
+    native_stack_size_hint: Option<usize>,
     behavior: SwitchTable,
     /// Round 6: cached screen model / PNG per frame version, resource
     /// subscriptions, pending notifications and the live viewer.
@@ -577,6 +578,7 @@ impl AgentSession {
             snapshot_dirty: std::collections::HashSet::new(),
             devices: DeviceTable::embedded().expect("devices.toml embutido parseia"),
             heap_budget: rd_vm::VmConfig::default().heap_budget,
+            native_stack_size_hint: None,
             behavior: SwitchTable::embedded().expect("behavior-switches.toml embutido parseia"),
             log_generation: 0,
             tool_error_count: 0,
@@ -588,6 +590,10 @@ impl AgentSession {
     /// `launch`; um app já rodando mantém o orçamento com que foi criado.
     pub fn set_heap_budget(&mut self, bytes: usize) {
         self.heap_budget = bytes;
+    }
+
+    pub(crate) fn set_native_stack_size_hint(&mut self, bytes: usize) {
+        self.native_stack_size_hint = Some(bytes);
     }
 
     /// Ajusta a política pós-construção (testes e embedders — o server
@@ -1824,6 +1830,9 @@ impl AgentSession {
                 ..VmConfig::app_runtime()
             };
             let mut e = Engine::new_with_decode(dexes, decode, config);
+            if let Some(bytes) = self.native_stack_size_hint {
+                e.set_native_stack_size_hint(bytes);
+            }
             phase("engine_new", t_new);
             e.set_resources_arc(resources);
             e
@@ -3749,12 +3758,34 @@ const MAX_MCP_STDIO_LINE_BYTES: usize = 32 * 1024 * 1024;
 /// targets, updated after every tool call (long-poll, no polling storm).
 pub fn serve_stdio_with<R: std::io::Read, W: std::io::Write>(
     input: R,
+    output: W,
+    live: Option<&str>,
+) -> Result<(), RdError> {
+    serve_stdio_inner(input, output, live, None)
+}
+
+/// `serve_stdio_with` for a host that explicitly sizes its runtime thread.
+pub fn serve_stdio_with_runtime_stack_size<R: std::io::Read, W: std::io::Write>(
+    input: R,
+    output: W,
+    live: Option<&str>,
+    stack_size: usize,
+) -> Result<(), RdError> {
+    serve_stdio_inner(input, output, live, Some(stack_size))
+}
+
+fn serve_stdio_inner<R: std::io::Read, W: std::io::Write>(
+    input: R,
     mut output: W,
     live: Option<&str>,
+    stack_size_hint: Option<usize>,
 ) -> Result<(), RdError> {
     use std::io::Read;
     let mut reader = std::io::BufReader::new(input);
     let mut hub = SessionHub::new();
+    if let Some(bytes) = stack_size_hint {
+        hub.set_native_stack_size_hint(bytes);
+    }
     if let Some(addr) = live.filter(|a| !a.is_empty()) {
         let local = hub.default_session().enable_live(addr)?;
         eprintln!("[rd mcp] live viewer: http://{local}/");

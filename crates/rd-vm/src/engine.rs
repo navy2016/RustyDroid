@@ -59,6 +59,9 @@ const NATIVE_STACK_GUARD_RESERVE: usize = 512 * 1024;
 const NATIVE_STACK_HEADROOM: usize = 1024 * 1024;
 const FALLBACK_NATIVE_STACK_BYTES: usize = 1_280 * 1024;
 const MAX_MAIN_NATIVE_STACK_BYTES: usize = 6 * 1024 * 1024;
+
+/// Stack requested by CLI and MCP app-runtime worker threads.
+pub const APP_RUNTIME_STACK_BYTES: usize = 32 * 1024 * 1024;
 /// Piso absoluto do orçamento de pilha nativa. Não pode ser maior que o que a
 /// pilha realmente tem: com o piso antigo (256 KiB fixos) uma thread de 256 KiB
 /// recebia um orçamento igual ao tamanho inteiro da pilha e abortava com SIGABRT
@@ -91,6 +94,13 @@ const HOST_NEXT_FRAME_RESERVE: usize = 256 * 1024;
 /// até uma chamada trivial; com 16 frames × ~4 KiB = 64 KiB, ainda cabe numa
 /// pilha de 256 KiB com folga para o guard page.
 const MIN_DEPTH_FLOOR: usize = 16;
+
+fn stack_budget_with_hint(measured: usize, stack_size_hint: Option<usize>) -> usize {
+    match stack_size_hint {
+        Some(bytes) => bytes.saturating_sub(NATIVE_STACK_GUARD_RESERVE + NATIVE_STACK_HEADROOM),
+        None => measured,
+    }
+}
 
 #[inline(never)]
 fn current_stack_addr() -> usize {
@@ -402,6 +412,7 @@ pub struct Engine {
     pub(crate) gc_slots_after: usize,
     pub(crate) gc_frames: Vec<Vec<crate::heap::ObjRef>>,
     host_depth: usize,
+    stack_size_hint: Option<usize>,
     entry_sp: usize,
     entry_stack_budget: usize,
     /// Teto de profundidade derivado do orçamento de pilha da entrada atual.
@@ -445,6 +456,12 @@ impl Engine {
     /// usa um disco próprio e vazio.
     pub fn set_vfs(&mut self, vfs: crate::jfile::VfsHandle) {
         self.fw.vfs = vfs;
+    }
+
+    /// Supplies the current thread's explicitly requested stack size before
+    /// guest execution. Keep this Engine on the same thread after setting it.
+    pub fn set_native_stack_size_hint(&mut self, bytes: usize) {
+        self.stack_size_hint = Some(bytes);
     }
 
     pub fn new(dexes: Vec<rd_dex::Dex>, config: VmConfig) -> Self {
@@ -536,6 +553,7 @@ impl Engine {
             gc_slots_after: 0,
             gc_frames: Vec::new(),
             host_depth: 0,
+            stack_size_hint: None,
             entry_sp: 0,
             entry_stack_budget: FALLBACK_NATIVE_STACK_BYTES,
             entry_depth_cap: usize::MAX,
@@ -959,7 +977,10 @@ impl Engine {
         }
         let anchored = if self.entry_sp == 0 {
             self.entry_sp = sp_now;
-            self.entry_stack_budget = detect_native_stack_budget(sp_now);
+            self.entry_stack_budget = stack_budget_with_hint(
+                detect_native_stack_budget(sp_now),
+                self.stack_size_hint,
+            );
             // #637: derive a separate DEX-depth ceiling from the measured
             // budget. Host-frame cost is also checked explicitly above because
             // 4 KiB/frame was measured for `catchRecurse`, not host dispatch.
@@ -1883,6 +1904,17 @@ mod stack_budget_tests {
 #[cfg(all(test, target_os = "linux"))]
 mod native_stack_budget_tests {
     use super::*;
+
+    #[test]
+    fn explicit_stack_hint_applies_guard_and_headroom_without_changing_fallback() {
+        let measured = FALLBACK_NATIVE_STACK_BYTES;
+        assert_eq!(stack_budget_with_hint(measured, None), measured);
+        let requested = APP_RUNTIME_STACK_BYTES / 2;
+        assert_eq!(
+            stack_budget_with_hint(measured, Some(requested)),
+            requested - NATIVE_STACK_GUARD_RESERVE - NATIVE_STACK_HEADROOM
+        );
+    }
 
     /// #469: em thread de 2 MiB, o orçamento deixa pelo menos 1 MiB de folga
     /// entre o orçamento e o início (base) da pilha — margem para o último
