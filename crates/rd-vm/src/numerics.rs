@@ -905,9 +905,8 @@ mod tests {
         };
         assert_eq!(vm.heap.get_field(value, "value").unwrap(), Value::Int(0));
 
-        let encoded = Value::Obj(
-            crate::intrinsics::alloc_string(&mut vm, "-0x2a".to_string()).unwrap(),
-        );
+        let encoded =
+            Value::Obj(crate::intrinsics::alloc_string(&mut vm, "-0x2a".to_string()).unwrap());
         let result = static_intrinsic(
             &mut vm,
             "Ljava/lang/Integer;",

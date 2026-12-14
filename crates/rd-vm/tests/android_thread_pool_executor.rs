@@ -21,6 +21,7 @@ const CTOR_JDK: &str = "(IIJLjava/util/concurrent/TimeUnit;Ljava/util/concurrent
 fn probe_engine() -> rd_vm::Engine {
     let mut b = DexBuilder::new();
     let cls = b.class("LTpeProbe;", "Ljava/lang/Object;");
+    let scheduled_cls = b.class("LScheduledExecutorProbe;", "Ljava/lang/Object;");
     let svc_t = b.type_idx("Ljava/util/concurrent/ExecutorService;");
     let mut code = op22c(0x20, 0, 0, svc_t); // instance-of v0, v0, ExecutorService
     code.extend(op11x(0x0f, 0)); // return v0
@@ -31,6 +32,27 @@ fn probe_engine() -> rd_vm::Engine {
         vec!["Ljava/lang/Object;"],
         ACC_PUBLIC | ACC_STATIC,
         Some(b.code(1, 1, 1, code)),
+    );
+    let scheduled_type = b.type_idx(SCHEDULED_TPE);
+    let ctor_proto = b.proto_idx("V", vec!["I".into(), THREAD_FACTORY.into()]);
+    let ctor = b.method_idx(SCHEDULED_TPE, ctor_proto, "<init>");
+    let setter_proto = b.proto_idx("V", vec!["Z".into()]);
+    let setter = b.method_idx(SCHEDULED_TPE, setter_proto, "setRemoveOnCancelPolicy");
+    let object_proto = b.proto_idx("V", vec![]);
+    let object_ctor = b.method_idx("Ljava/lang/Object;", object_proto, "<init>");
+    let mut code = op21c(0x22, 0, scheduled_type);
+    code.extend(op35c(0x70, 1, object_ctor, [0, 0, 0, 0, 0]));
+    code.extend(op35c(0x70, 3, ctor, [0, 1, 2, 0, 0]));
+    code.extend(op11n(0x12, 1, 1));
+    code.extend(op35c(0x6e, 2, setter, [0, 1, 0, 0, 0]));
+    code.extend(op11x(0x11, 0));
+    b.direct(
+        scheduled_cls,
+        "create",
+        SCHEDULED_TPE,
+        vec!["I", THREAD_FACTORY],
+        ACC_PUBLIC | ACC_STATIC,
+        Some(b.code(3, 2, 3, code)),
     );
     engine_of(&b)
 }
@@ -70,37 +92,28 @@ fn jdk_constructor_builds_an_executor_service() {
     );
 }
 
-/// The configuration setters CameraX calls are accepted (the inline executor
-/// does not apply them), and their getters are not invented.
 #[test]
 fn scheduled_executor_factory_constructor_and_cancel_policy_are_supported() {
     let mut e = probe_engine();
-    let executor = e
-        .heap
-        .alloc_instance(SCHEDULED_TPE.to_string(), Vec::new())
-        .unwrap();
     let factory = e
         .heap
         .alloc_instance(THREAD_FACTORY.to_string(), Vec::new())
         .unwrap();
-    e.invoke_instance(
-        executor,
-        "<init>",
-        "(ILjava/util/concurrent/ThreadFactory;)V",
-        &[Value::Int(1), Value::Obj(factory)],
-    )
-    .unwrap();
+    let Value::Obj(executor) = e
+        .invoke_static(
+            "LScheduledExecutorProbe;",
+            "create",
+            &format!("(ILjava/util/concurrent/ThreadFactory;){SCHEDULED_TPE}"),
+            &[Value::Int(1), Value::Obj(factory)],
+        )
+        .unwrap()
+    else {
+        panic!("scheduled executor constructor helper should return its object");
+    };
     assert_eq!(
         e.heap.get_field(executor, "rd_factory").unwrap(),
         Value::Obj(factory)
     );
-    e.invoke_instance(
-        executor,
-        "setRemoveOnCancelPolicy",
-        "(Z)V",
-        &[Value::Int(1)],
-    )
-    .unwrap();
     assert_eq!(
         e.invoke_static(
             "LTpeProbe;",
@@ -113,6 +126,8 @@ fn scheduled_executor_factory_constructor_and_cancel_policy_are_supported() {
     );
 }
 
+/// The configuration setters CameraX calls are accepted (the inline executor
+/// does not apply them), and their getters are not invented.
 #[test]
 fn configuration_setters_are_accepted_and_getters_are_not_invented() {
     let mut e = probe_engine();
