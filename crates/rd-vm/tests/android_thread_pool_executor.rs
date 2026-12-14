@@ -38,8 +38,10 @@ fn probe_engine() -> rd_vm::Engine {
         Some(b.code(1, 1, 1, code)),
     );
     let view_probe_cls = b.class("LViewAnimatorProbe;", "Ljava/lang/Object;");
-    let listener_cls =
-        b.class(VIEW_ANIMATOR_LISTENER, "Landroid/animation/AnimatorListenerAdapter;");
+    let listener_cls = b.class(
+        VIEW_ANIMATOR_LISTENER,
+        "Landroid/animation/AnimatorListenerAdapter;",
+    );
     b.static_field(listener_cls, "ended", "I", SVal::Int(0));
     let ended = b.field_idx(VIEW_ANIMATOR_LISTENER, "I", "ended");
     let mut listener_code = op21c(0x60, 0, ended);

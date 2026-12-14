@@ -50,20 +50,6 @@ pub const BUNDLE: &str = "Landroid/os/Bundle;";
 pub const PARCEL: &str = "Landroid/os/Parcel;";
 pub const VIEW: &str = "Landroid/view/View;";
 const VIEW_PROPERTY_ANIMATOR: &str = "Landroid/view/ViewPropertyAnimator;";
-const VIEW_ANIMATOR_FLOAT: &str = concat!("(F)", VIEW_PROPERTY_ANIMATOR);
-const VIEW_ANIMATOR_LONG: &str = concat!("(J)", VIEW_PROPERTY_ANIMATOR);
-const VIEW_ANIMATOR_INTERPOLATOR: &str = concat!(
-    "(Landroid/animation/TimeInterpolator;)",
-    VIEW_PROPERTY_ANIMATOR,
-);
-const VIEW_ANIMATOR_UPDATE_LISTENER: &str = concat!(
-    "(Landroid/animation/ValueAnimator$AnimatorUpdateListener;)",
-    VIEW_PROPERTY_ANIMATOR,
-);
-const VIEW_ANIMATOR_LISTENER: &str = concat!(
-    "(Landroid/animation/Animator$AnimatorListener;)",
-    VIEW_PROPERTY_ANIMATOR,
-);
 pub(crate) const VIEW_ON_TOUCH_LISTENER: &str = "view:on_touch_listener";
 pub const VIEWGROUP: &str = "Landroid/view/ViewGroup;";
 pub const TEXTVIEW: &str = "Landroid/widget/TextView;";
@@ -3948,6 +3934,10 @@ fn view_property_animator_listener(
     Ok(())
 }
 
+fn view_property_animator_method(sig: &str, parameters: &str) -> bool {
+    sig.strip_prefix(parameters) == Some(VIEW_PROPERTY_ANIMATOR)
+}
+
 fn view_property_animator_instance(
     vm: &mut Engine,
     name: &str,
@@ -3955,13 +3945,13 @@ fn view_property_animator_instance(
     animator: ObjRef,
     args: &[Value],
 ) -> Result<Option<Value>, VmExit> {
-    let fluent_float = match (name, sig) {
-        ("alpha", VIEW_ANIMATOR_FLOAT) => Some("Alpha"),
-        ("rotation", VIEW_ANIMATOR_FLOAT) => Some("Rotation"),
-        ("scaleX", VIEW_ANIMATOR_FLOAT) => Some("ScaleX"),
-        ("scaleY", VIEW_ANIMATOR_FLOAT) => Some("ScaleY"),
-        ("translationX", VIEW_ANIMATOR_FLOAT) => Some("TranslationX"),
-        ("translationY", VIEW_ANIMATOR_FLOAT) => Some("TranslationY"),
+    let fluent_float = match name {
+        "alpha" if view_property_animator_method(sig, "(F)") => Some("Alpha"),
+        "rotation" if view_property_animator_method(sig, "(F)") => Some("Rotation"),
+        "scaleX" if view_property_animator_method(sig, "(F)") => Some("ScaleX"),
+        "scaleY" if view_property_animator_method(sig, "(F)") => Some("ScaleY"),
+        "translationX" if view_property_animator_method(sig, "(F)") => Some("TranslationX"),
+        "translationY" if view_property_animator_method(sig, "(F)") => Some("TranslationY"),
         _ => None,
     };
     if let Some(property) = fluent_float {
@@ -3977,8 +3967,8 @@ fn view_property_animator_instance(
         ))?;
         return Ok(Some(Value::Obj(animator)));
     }
-    match (name, sig) {
-        ("setDuration", VIEW_ANIMATOR_LONG) | ("setStartDelay", VIEW_ANIMATOR_LONG) => {
+    match name {
+        "setDuration" | "setStartDelay" if view_property_animator_method(sig, "(J)") => {
             let value = args.first().cloned().unwrap_or(Value::Long(0));
             crate::err::put_field_result(vm.heap.put_field(
                 animator,
@@ -3991,26 +3981,37 @@ fn view_property_animator_instance(
             ))?;
             Ok(Some(Value::Obj(animator)))
         }
-        ("getDuration", "()J") => Ok(Some(
+        "getDuration" if sig == "()J" => Ok(Some(
             vm.heap
                 .get_field(animator, "rd_duration")
                 .unwrap_or(Value::Long(300)),
         )),
-        ("setInterpolator", VIEW_ANIMATOR_INTERPOLATOR)
-        | ("setUpdateListener", VIEW_ANIMATOR_UPDATE_LISTENER) => {
-            let field = if name == "setInterpolator" {
-                "rd_interpolator"
-            } else {
-                "rd_update_listener"
-            };
+        "setInterpolator" if view_property_animator_method(
+            sig,
+            "(Landroid/animation/TimeInterpolator;)",
+        ) => {
             crate::err::put_field_result(vm.heap.put_field(
                 animator,
-                field,
+                "rd_interpolator",
                 args.first().cloned().unwrap_or(Value::Null),
             ))?;
             Ok(Some(Value::Obj(animator)))
         }
-        ("setListener", VIEW_ANIMATOR_LISTENER) => {
+        "setUpdateListener" if view_property_animator_method(
+            sig,
+            "(Landroid/animation/ValueAnimator$AnimatorUpdateListener;)",
+        ) => {
+            crate::err::put_field_result(vm.heap.put_field(
+                animator,
+                "rd_update_listener",
+                args.first().cloned().unwrap_or(Value::Null),
+            ))?;
+            Ok(Some(Value::Obj(animator)))
+        }
+        "setListener" if view_property_animator_method(
+            sig,
+            "(Landroid/animation/Animator$AnimatorListener;)",
+        ) => {
             crate::err::put_field_result(vm.heap.put_field(
                 animator,
                 "rd_listener",
@@ -4018,7 +4019,7 @@ fn view_property_animator_instance(
             ))?;
             Ok(Some(Value::Obj(animator)))
         }
-        ("start", "()V") => {
+        "start" if sig == "()V" => {
             let Some(Value::Obj(view)) = vm.heap.get_field(animator, "rd_view").ok() else {
                 return Ok(Some(Value::Null));
             };
@@ -4033,7 +4034,10 @@ fn view_property_animator_instance(
                 "TranslationX",
                 "TranslationY",
             ] {
-                if let Ok(value) = vm.heap.get_field(animator, &format!("rd_property_{property}")) {
+                if let Ok(value) = vm
+                    .heap
+                    .get_field(animator, &format!("rd_property_{property}"))
+                {
                     vm.view_props.insert((view, property.to_string()), value);
                 }
             }
@@ -4042,7 +4046,7 @@ fn view_property_animator_instance(
             crate::err::put_field_result(vm.heap.put_field(animator, "rd_running", Value::Int(0)))?;
             Ok(Some(Value::Null))
         }
-        ("cancel", "()V") => {
+        "cancel" if sig == "()V" => {
             if vm
                 .heap
                 .get_field(animator, "rd_running")
@@ -4052,9 +4056,11 @@ fn view_property_animator_instance(
             {
                 view_property_animator_listener(vm, animator, "onAnimationCancel")?;
                 view_property_animator_listener(vm, animator, "onAnimationEnd")?;
-                crate::err::put_field_result(
-                    vm.heap.put_field(animator, "rd_running", Value::Int(0)),
-                )?;
+                crate::err::put_field_result(vm.heap.put_field(
+                    animator,
+                    "rd_running",
+                    Value::Int(0),
+                ))?;
             }
             Ok(Some(Value::Null))
         }
@@ -4100,10 +4106,7 @@ fn call_host_instance_rooted(
         r
     };
 
-    if mref_class == VIEW
-        && name == "animate"
-        && sig == "()Landroid/view/ViewPropertyAnimator;"
-    {
+    if mref_class == VIEW && name == "animate" && sig == "()Landroid/view/ViewPropertyAnimator;" {
         if !is_view(vm) || !matches!(vm.fw.get(recv), Some(HostObj::View { .. })) {
             return Ok(None);
         }
@@ -4114,9 +4117,11 @@ fn call_host_instance_rooted(
                 let animator = vm
                     .heap
                     .alloc_instance(VIEW_PROPERTY_ANIMATOR.to_string(), Vec::new())?;
-                crate::err::put_field_result(
-                    vm.heap.put_field(animator, "rd_view", Value::Obj(recv)),
-                )?;
+                crate::err::put_field_result(vm.heap.put_field(
+                    animator,
+                    "rd_view",
+                    Value::Obj(recv),
+                ))?;
                 vm.view_props.insert(key, Value::Obj(animator));
                 animator
             }
