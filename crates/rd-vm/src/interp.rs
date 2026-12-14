@@ -1649,26 +1649,121 @@ fn do_invoke(
     method_idx: u32,
     raw: Vec<Value>,
 ) -> Result<Value, VmExit> {
+    let trace_flow = std::env::var_os("RD_TRACE_NEWPIPE_FLOW").is_some();
+    let trace_ref = if trace_flow {
+        vm.cp.method_ref(dex_idx, method_idx).ok()
+    } else {
+        None
+    };
+    let receiver_class = if trace_flow {
+        raw.first()
+            .and_then(|value| value.as_ref().ok().flatten())
+            .and_then(|receiver| vm.heap.class_of(receiver).ok())
+            .map(str::to_string)
+    } else {
+        None
+    };
+    let caller = if trace_flow {
+        vm.frame_labels.last().and_then(|&(dex, method)| {
+            vm.cp
+                .method_ref(dex, method)
+                .ok()
+                .map(|reference| format!("{}->{}{}", reference.class, reference.name, reference.proto))
+        })
+    } else {
+        None
+    };
+    let is_flow_trace = |class: &str, name: &str| {
+        let operator = [
+            "FlowableFilter",
+            "FlowableMap",
+            "FlowableJust",
+            "ScalarSubscription",
+            "MaybeConcatArray",
+            "FlowableConcatArray",
+            "FlowableSubscribeOn",
+            "FlowableObserveOn",
+            "FlowableCombineLatest",
+            "BehaviorProcessor",
+            "BehaviorSubscription",
+            "FeedEventManager$events$1",
+        ]
+        .iter()
+        .any(|operator| class.contains(operator));
+        operator
+            && (matches!(
+                name,
+                "onNext"
+                    | "tryOnNext"
+                    | "emitNext"
+                    | "request"
+                    | "subscribe"
+                    | "subscribeActual"
+                    | "startWithItem"
+                    | "concatArray"
+                    | "test"
+                    | "apply"
+            ) || (name == "<init>"
+                && (class.contains("Flowable")
+                    || class.contains("ScalarSubscription")
+                    || class.contains("MaybeConcatArray"))))
+    };
+    let caller_is_flow = caller.as_deref().is_some_and(|caller| {
+        [
+            "FlowableFilter",
+            "FlowableMap",
+            "FlowableJust",
+            "ScalarSubscription",
+            "MaybeConcatArray",
+            "FlowableConcatArray",
+            "FlowableSubscribeOn",
+            "FlowableObserveOn",
+            "FlowableCombineLatest",
+            "BehaviorProcessor",
+            "BehaviorSubscription",
+            "FeedEventManager$events$1",
+        ]
+        .iter()
+        .any(|operator| caller.contains(operator))
+    });
+    let trace_call = trace_ref.as_ref().is_some_and(|reference| {
+        is_flow_trace(&reference.class, &reference.name)
+            || receiver_class
+                .as_deref()
+                .is_some_and(|class| is_flow_trace(class, &reference.name))
+            || (caller_is_flow
+                && matches!(
+                    reference.name.as_str(),
+                    "onNext" | "tryOnNext" | "emitNext" | "request" | "subscribe" | "test"
+                ))
+    });
+    if trace_call {
+        if let Some(reference) = &trace_ref {
+            eprintln!(
+                "[flow-call] caller={} receiver={} target={}->{}{} args={raw:?}",
+                caller.as_deref().unwrap_or("<root>"),
+                receiver_class.as_deref().unwrap_or("<static>"),
+                reference.class,
+                reference.name,
+                reference.proto
+            );
+        }
+    }
     // ADR 034 C: o vetor de argumentos já é próprio; o alvo DEX o recebe por
     // movimento (antes, `raw.to_vec()` copiava o mesmo conteúdo).
     match resolve_or_run_host_invoke(vm, dex_idx, frame_super, invoke_op, method_idx, &raw)? {
-        InvokeTarget::Value(v) => Ok(v),
-        InvokeTarget::Dex(d2, def, m) => {
-            if std::env::var_os("RD_TRACE_NEWPIPE_FLOW").is_some() {
-                let target = vm.cp.method_ref(d2, m.method_idx)?;
-                if target.class.contains("FeedEventManager$events$1")
-                    || (target.class == "Lio/reactivex/rxjava3/core/Flowable;"
-                        && target.name == "startWithItem")
-                    || (target.class == "Lio/reactivex/rxjava3/processors/BehaviorProcessor;"
-                        && target.name == "onNext")
-                {
-                    eprintln!(
-                        "[feed-flow] {}->{}{} args={raw:?}",
-                        target.class, target.name, target.proto
-                    );
-                }
+        InvokeTarget::Value(v) => {
+            if trace_call {
+                eprintln!("[flow-return] {} = {v:?}", trace_ref.as_ref().unwrap().name);
             }
-            vm.call(d2, def, &m, raw)
+            Ok(v)
+        }
+        InvokeTarget::Dex(d2, def, m) => {
+            let result = vm.call(d2, def, &m, raw)?;
+            if trace_call {
+                eprintln!("[flow-return] {} = {result:?}", trace_ref.as_ref().unwrap().name);
+            }
+            Ok(result)
         }
     }
 }

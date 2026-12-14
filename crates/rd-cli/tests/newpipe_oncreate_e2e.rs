@@ -53,7 +53,9 @@ fn newpipe_attach_base_context_does_not_regress_preferences_and_arrays() {
         String::from_utf8_lossy(&out.stderr)
     );
     eprintln!("NewPipe rd app run exit status: {}", out.status);
-    for line in combined.lines().filter(|line| line.starts_with("[feed-")) {
+    for line in combined.lines().filter(|line| {
+        line.starts_with("[feed-") || line.starts_with("[flow-call]") || line.starts_with("[flow-return]")
+    }) {
         eprintln!("{line}");
     }
     for line in combined
