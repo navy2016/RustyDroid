@@ -2735,6 +2735,22 @@ fn exec_supported(name: &str, sig: &str) -> bool {
             | ("shutdown", "()V")
             | ("shutdownNow", "()Ljava/util/List;")
             | ("awaitTermination", "(JLjava/util/concurrent/TimeUnit;)Z")
+            | (
+                "schedule",
+                "(Ljava/lang/Runnable;JLjava/util/concurrent/TimeUnit;)Ljava/util/concurrent/ScheduledFuture;"
+            )
+            | (
+                "schedule",
+                "(Ljava/util/concurrent/Callable;JLjava/util/concurrent/TimeUnit;)Ljava/util/concurrent/ScheduledFuture;"
+            )
+            | (
+                "scheduleAtFixedRate",
+                "(Ljava/lang/Runnable;JJLjava/util/concurrent/TimeUnit;)Ljava/util/concurrent/ScheduledFuture;"
+            )
+            | (
+                "scheduleWithFixedDelay",
+                "(Ljava/lang/Runnable;JJLjava/util/concurrent/TimeUnit;)Ljava/util/concurrent/ScheduledFuture;"
+            )
             | ("isShutdown", "()Z")
             | ("isTerminated", "()Z")
     )
@@ -7301,9 +7317,11 @@ fn instance_intrinsic_core(
         }
         (_, "<init>", SCHEDULED_POOL_FACTORY_CTOR) if mref_class == SCHEDULED_POOL => {
             if let Some(factory @ Value::Obj(_)) = args.get(1) {
-                crate::err::put_field_result(
-                    vm.heap.put_field(recv, "rd_factory", factory.clone()),
-                )?;
+                crate::err::put_field_result(vm.heap.put_field(
+                    recv,
+                    "rd_factory",
+                    factory.clone(),
+                ))?;
             }
             Ok(Some(Value::Null))
         }

@@ -14,6 +14,7 @@ use rd_vm::{Engine, ObjRef, Value, VmExit};
 
 const TPE: &str = "Ljava/util/concurrent/ThreadPoolExecutor;";
 const SCHEDULED_TPE: &str = "Ljava/util/concurrent/ScheduledThreadPoolExecutor;";
+const SCHEDULED_TASK: &str = "LScheduledExecutorTask;";
 const THREAD_FACTORY: &str = "Ljava/util/concurrent/ThreadFactory;";
 const CTOR_JDK: &str = "(IIJLjava/util/concurrent/TimeUnit;Ljava/util/concurrent/BlockingQueue;)V";
 
@@ -33,26 +34,62 @@ fn probe_engine() -> rd_vm::Engine {
         ACC_PUBLIC | ACC_STATIC,
         Some(b.code(1, 1, 1, code)),
     );
+    let task_cls = b.class(SCHEDULED_TASK, "Ljava/lang/Object;");
+    b.static_field(task_cls, "runs", "I", SVal::Int(0));
+    let runs = b.field_idx(SCHEDULED_TASK, "I", "runs");
+    let mut task_code = op21c(0x60, 0, runs);
+    task_code.extend(op11n(0x12, 1, 1));
+    task_code.extend(op22b(0xd8, 0, 0, 1));
+    task_code.extend(op21c(0x67, 0, runs));
+    task_code.extend(op10x(0x0e));
+    b.r#virtual(
+        task_cls,
+        "run",
+        "V",
+        vec![],
+        ACC_PUBLIC,
+        Some(b.code(2, 1, 0, task_code)),
+    );
     let scheduled_type = b.type_idx(SCHEDULED_TPE);
     let ctor_proto = b.proto_idx("V", vec!["I".into(), THREAD_FACTORY.into()]);
     let ctor = b.method_idx(SCHEDULED_TPE, ctor_proto, "<init>");
+    let schedule_proto = b.proto_idx(
+        "Ljava/util/concurrent/ScheduledFuture;",
+        vec![
+            "Ljava/lang/Runnable;".into(),
+            "J".into(),
+            "J".into(),
+            "Ljava/util/concurrent/TimeUnit;".into(),
+        ],
+    );
+    let schedule = b.method_idx(SCHEDULED_TPE, schedule_proto, "scheduleWithFixedDelay");
     let setter_proto = b.proto_idx("V", vec!["Z".into()]);
     let setter = b.method_idx(SCHEDULED_TPE, setter_proto, "setRemoveOnCancelPolicy");
     let object_proto = b.proto_idx("V", vec![]);
     let object_ctor = b.method_idx("Ljava/lang/Object;", object_proto, "<init>");
     let mut code = op21c(0x22, 0, scheduled_type);
     code.extend(op35c(0x70, 1, object_ctor, [0, 0, 0, 0, 0]));
-    code.extend(op35c(0x70, 3, ctor, [0, 1, 2, 0, 0]));
-    code.extend(op11n(0x12, 1, 1));
-    code.extend(op35c(0x6e, 2, setter, [0, 1, 0, 0, 0]));
-    code.extend(op11x(0x11, 0));
+    code.extend(op35c(0x70, 3, ctor, [0, 7, 8, 0, 0]));
+    code.extend(op12x(0x07, 7, 0));
+    code.extend([0x0778, schedule, 0]);
+    code.extend(op11x(0x0c, 1));
+    code.extend(op11n(0x12, 8, 1));
+    code.extend(op35c(0x6e, 2, setter, [0, 8, 0, 0, 0]));
+    code.extend(op11x(0x11, 7));
     b.direct(
         scheduled_cls,
         "create",
         SCHEDULED_TPE,
-        vec!["I", THREAD_FACTORY],
+        vec![
+            "Ljava/lang/Runnable;",
+            "J",
+            "J",
+            "Ljava/util/concurrent/TimeUnit;",
+            "I",
+            THREAD_FACTORY,
+        ],
         ACC_PUBLIC | ACC_STATIC,
-        Some(b.code(3, 2, 3, code)),
+        Some(b.code(9, 8, 7, code)),
     );
     engine_of(&b)
 }
@@ -99,12 +136,25 @@ fn scheduled_executor_factory_constructor_and_cancel_policy_are_supported() {
         .heap
         .alloc_instance(THREAD_FACTORY.to_string(), Vec::new())
         .unwrap();
+    let task = e
+        .heap
+        .alloc_instance(SCHEDULED_TASK.to_string(), Vec::new())
+        .unwrap();
     let Value::Obj(executor) = e
         .invoke_static(
             "LScheduledExecutorProbe;",
             "create",
-            &format!("(ILjava/util/concurrent/ThreadFactory;){SCHEDULED_TPE}"),
-            &[Value::Int(1), Value::Obj(factory)],
+            &format!(
+                "(Ljava/lang/Runnable;JJLjava/util/concurrent/TimeUnit;I{THREAD_FACTORY}){SCHEDULED_TPE}"
+            ),
+            &[
+                Value::Obj(task),
+                Value::Long(10),
+                Value::Long(10),
+                Value::Null,
+                Value::Int(1),
+                Value::Obj(factory),
+            ],
         )
         .unwrap()
     else {
@@ -113,6 +163,11 @@ fn scheduled_executor_factory_constructor_and_cancel_policy_are_supported() {
     assert_eq!(
         e.heap.get_field(executor, "rd_factory").unwrap(),
         Value::Obj(factory)
+    );
+    assert_eq!(
+        e.statics
+            .get(&(SCHEDULED_TASK.into(), "runs".into())),
+        Some(&Value::Int(1))
     );
     assert_eq!(
         e.invoke_static(
