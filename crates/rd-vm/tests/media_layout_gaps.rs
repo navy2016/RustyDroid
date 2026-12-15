@@ -119,6 +119,68 @@ fn weighted_dex_view_under_host_linear_layout_fills_leftover_height() {
 }
 
 #[test]
+fn dialog_callbacks_change_the_current_frame_without_an_extra_tick() {
+    const DIALOG: &str = "Landroid/app/Dialog;";
+    const CONTENT: &str = "LFrameContent;";
+    const SHOW: &str = "LShowDialog;";
+    const HIDE: &str = "LDismissDialog;";
+    let mut b = DexBuilder::new();
+    b.class(CONTENT, "Landroid/view/View;");
+    let void = b.proto_idx("V", vec![]);
+    for (task, action) in [(SHOW, "show"), (HIDE, "dismiss")] {
+        let cls = b.class(task, "Ljava/lang/Object;");
+        b.instance_field(cls, "dialog", DIALOG);
+        let field = b.field_idx(task, DIALOG, "dialog");
+        let method = b.method_idx(DIALOG, void, action);
+        let mut run = op22c(0x54, 0, 1, field);
+        run.extend(op35c(0x6e, 1, method, [0, 0, 0, 0, 0]));
+        run.extend(op10x(0x0e));
+        let code = b.code(2, 1, 1, run);
+        b.r#virtual(cls, "run", "V", vec![], ACC_PUBLIC, Some(code));
+    }
+
+    let mut e = engine_of(&b);
+    let content = host_view(&mut e, CONTENT);
+    let activity = install_window(&mut e, content);
+    let handler = host_view(&mut e, "Landroid/os/Handler;");
+    let dialog = host_view(&mut e, DIALOG);
+    let ctx = [Value::Obj(activity)];
+    let init = "(Landroid/content/Context;)V";
+    e.invoke_instance(dialog, "<init>", init, &ctx).unwrap();
+    let body = host_view(&mut e, "Landroid/widget/TextView;");
+    let sig = "(Landroid/view/View;)V";
+    let args = [Value::Obj(body)];
+    e.invoke_instance(dialog, "setContentView", sig, &args)
+        .unwrap();
+
+    let frame = |e: &mut rd_vm::Engine| {
+        let before = e.fw.clock();
+        e.draw_frame().unwrap();
+        assert_eq!(e.fw.clock(), before + 16);
+        let mut rgb = [255; 3 * 8 * 8];
+        e.rasterize_frame(&mut rgb, 8, 8);
+        rgb
+    };
+    let clear = frame(&mut e);
+    for (class, showing) in [(SHOW, true), (HIDE, false), (SHOW, true)] {
+        let task = host_view(&mut e, class);
+        let target = Value::Obj(dialog);
+        e.heap.put_field(task, "dialog", target).unwrap();
+        let args = [Value::Obj(task), Value::Long(16)];
+        let sig = "(Ljava/lang/Runnable;J)Z";
+        e.invoke_instance(handler, "postDelayed", sig, &args)
+            .unwrap();
+        let pixels = frame(&mut e);
+        assert_eq!(e.m8_dialog(dialog).unwrap().showing, showing);
+        assert_eq!(pixels != clear, showing);
+    }
+    assert!(e.key_event("BACK").unwrap().delivered);
+    assert!(!e.m8_dialog(dialog).unwrap().showing);
+    assert_eq!(frame(&mut e), clear);
+    assert!(!e.activity_is_finished());
+}
+
+#[test]
 fn alert_dialog_is_listed_in_post_tap_dump() {
     let mut e = rd_vm::Engine::new(Vec::new(), rd_vm::VmConfig::default());
     let b = e

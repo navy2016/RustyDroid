@@ -322,7 +322,8 @@ fn arm64_shared_mapping_survives_close_and_tracks_java_truncation() {
     let output = stream(&mut e, "Ljava/io/FileOutputStream;");
     for byte in b"JK" {
         let value = Value::Int(i32::from(*byte));
-        e.invoke_instance(output, "write", "(I)V", &[value]).unwrap();
+        e.invoke_instance(output, "write", "(I)V", &[value])
+            .unwrap();
     }
     e.invoke_instance(output, "close", "()V", &[]).unwrap();
     let finish = e.invoke_static(C, "mapFinish", "()I", &[]).unwrap();

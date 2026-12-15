@@ -1904,7 +1904,9 @@ impl Engine {
         let _ = now;
         let _ = self.advance_clock(16);
         let (f2, t2) = (self.fuel_used, t0.elapsed());
-        // 3. record the frame
+        // A posted callback can show or dismiss a window during this vsync.
+        // Record the current stack, not the one captured for measurement.
+        let dialogs = crate::m8::showing_dialog_roots(self);
         let canvas = self.begin_frame_canvas(fw_, fh_)?;
         self.record_view(canvas, content, 0)?;
         for (_, root) in &dialogs {
