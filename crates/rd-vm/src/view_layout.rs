@@ -2490,15 +2490,9 @@ pub(crate) fn save_hierarchy_state(
     Ok(())
 }
 
-/// AOSP `View`/`ViewGroup.dispatchSaveInstanceState` default: store
-/// `onSaveInstanceState()` under this view's id (id != NO_ID, save enabled),
-/// then walk save-from-parent-enabled children through their (virtual)
-/// dispatch.
-pub(crate) fn dispatch_save_instance_state(
-    vm: &mut Engine,
-    v: ObjRef,
-    container: ObjRef,
-) -> Result<(), VmExit> {
+// ViewGroup's self-only dispatch bypasses the recursive walk but still calls
+// the receiver's virtual onSaveInstanceState / onRestoreInstanceState.
+pub(crate) fn save_self_only(vm: &mut Engine, v: ObjRef, container: ObjRef) -> Result<(), VmExit> {
     let id = view_id(vm, v);
     if id != NO_ID && is_save_enabled(vm, v) {
         let state = match crate::jcollections::guest_call(
@@ -2515,6 +2509,15 @@ pub(crate) fn dispatch_save_instance_state(
             state_container_put(vm, container, id, Value::Obj(state))?;
         }
     }
+    Ok(())
+}
+
+pub(crate) fn dispatch_save_instance_state(
+    vm: &mut Engine,
+    v: ObjRef,
+    container: ObjRef,
+) -> Result<(), VmExit> {
+    save_self_only(vm, v, container)?;
     for child in child_views(vm, v) {
         if !is_save_from_parent_enabled(vm, child) {
             continue;
@@ -2555,10 +2558,7 @@ pub(crate) fn restore_hierarchy_state(
     Ok(())
 }
 
-/// AOSP `View`/`ViewGroup.dispatchRestoreInstanceState` default: hand
-/// `container.get(id)` to the (virtual) `onRestoreInstanceState` when the
-/// view has an entry, then walk the children.
-pub(crate) fn dispatch_restore_instance_state(
+pub(crate) fn restore_self_only(
     vm: &mut Engine,
     v: ObjRef,
     container: ObjRef,
@@ -2580,6 +2580,15 @@ pub(crate) fn dispatch_restore_instance_state(
             )?;
         }
     }
+    Ok(())
+}
+
+pub(crate) fn dispatch_restore_instance_state(
+    vm: &mut Engine,
+    v: ObjRef,
+    container: ObjRef,
+) -> Result<(), VmExit> {
+    restore_self_only(vm, v, container)?;
     for child in child_views(vm, v) {
         if !is_save_from_parent_enabled(vm, child) {
             continue;

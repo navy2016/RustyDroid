@@ -498,6 +498,92 @@ fn restore_is_noop_without_entries_and_for_missing_ids() {
 }
 
 #[test]
+fn dex_group_freezes_and_thaws_only_its_own_parcelable() {
+    const GROUP: &str = "Landroid/view/ViewGroup;";
+    const LIST: &str = "LRecyclingGroup;";
+    const ARRAY: &str = "Landroid/util/SparseArray;";
+    const STATE: &str = "Landroid/os/Parcelable;";
+    let mut b = rec_view_builder();
+    let cls = b.class(LIST, GROUP);
+    b.class("LAppList;", LIST);
+    let proto = b.proto_idx("V", vec![ARRAY.into()]);
+    for (dispatch, own) in [
+        ("dispatchSaveInstanceState", "dispatchFreezeSelfOnly"),
+        ("dispatchRestoreInstanceState", "dispatchThawSelfOnly"),
+    ] {
+        let method = b.method_idx(GROUP, proto, own);
+        let mut body = op35c(0x6e, 2, method, [0, 1, 0, 0, 0]);
+        body.extend(op10x(0x0e));
+        let code = b.code(2, 2, 2, body);
+        b.r#virtual(cls, dispatch, "V", vec![ARRAY], ACC_PUBLIC, Some(code));
+    }
+    b.instance_field(cls, "restored", STATE);
+    let restored = b.field_idx(LIST, STATE, "restored");
+    let proto = b.proto_idx(STATE, vec![]);
+    let parent = b.method_idx(GROUP, proto, "onSaveInstanceState");
+    let init = b.proto_idx("V", vec![STATE.into()]);
+    let ctor = b.method_idx("LMyState;", init, "<init>");
+    let mut body = op21c(0x22, 0, b.type_idx_cached("LMyState;"));
+    body.extend(op35c(0x6f, 1, parent, [2, 0, 0, 0, 0]));
+    body.extend(op11x(0x0c, 1));
+    body.extend(op35c(0x70, 2, ctor, [0, 1, 0, 0, 0]));
+    body.extend(op11x(0x11, 0));
+    let code = b.code(3, 1, 2, body);
+    b.r#virtual(
+        cls,
+        "onSaveInstanceState",
+        STATE,
+        vec![],
+        ACC_PUBLIC,
+        Some(code),
+    );
+    let mut body = op22c(0x5b, 1, 0, restored);
+    body.extend(op10x(0x0e));
+    let code = b.code(2, 2, 0, body);
+    b.r#virtual(
+        cls,
+        "onRestoreInstanceState",
+        "V",
+        vec![STATE],
+        ACC_PUBLIC,
+        Some(code),
+    );
+
+    let mut e = engine_of(&b);
+    let list = view_of(&mut e, "LAppList;");
+    let child = view_of(&mut e, "LRecView;");
+    for (view, id) in [(list, 51), (child, 52)] {
+        let arg = [Value::Int(id)];
+        e.invoke_instance(view, "setId", "(I)V", &arg).unwrap();
+    }
+    let args = [Value::Obj(child)];
+    let sig = "(Landroid/view/View;)V";
+    e.invoke_instance(list, "addView", sig, &args).unwrap();
+    let sa = container_of(&mut e);
+    save(&mut e, list, sa);
+    let entries = entries_of(&mut e, sa);
+    let [(51, Value::Obj(saved))] = entries.as_slice() else {
+        panic!("unexpected state entries: {entries:?}");
+    };
+    assert_eq!(e.heap.class_of(*saved).unwrap(), "LMyState;");
+    assert_eq!(int_static(&e, "LFlags;", "saves"), 0);
+
+    // Seed a real child entry so an accidental recursive restore is observable.
+    save(&mut e, child, sa);
+    assert_eq!(entries_of(&mut e, sa).len(), 2);
+    restore(&mut e, list, sa);
+    let restored = e.heap.get_field(list, "restored").unwrap();
+    assert_eq!(restored, Value::Obj(*saved));
+    assert_eq!(int_static(&e, "LFlags;", "restores"), 0);
+    let off = [Value::Int(0)];
+    e.invoke_instance(list, "setSaveEnabled", "(Z)V", &off)
+        .unwrap();
+    let disabled = container_of(&mut e);
+    save(&mut e, list, disabled);
+    assert!(entries_of(&mut e, disabled).is_empty());
+}
+
+#[test]
 fn dex_dispatch_override_wins_over_host_default() {
     // Um ViewGroup DEX com override de dispatchSaveInstanceState intercepta a
     // caminhada inteira (AOSP: virtual) — e o super landing segue o host.

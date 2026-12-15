@@ -5779,6 +5779,25 @@ fn call_host_instance_rooted(
                 ))),
             }
         }
+        (VIEWGROUP, "dispatchFreezeSelfOnly" | "dispatchThawSelfOnly")
+            if sig == "(Landroid/util/SparseArray;)V" =>
+        {
+            if !vm.cp.is_subtype(&recv_class, VIEWGROUP) {
+                return Ok(None);
+            }
+            let Some(Value::Obj(container)) = args.first() else {
+                return Err(VmExit::Exception(crate::err::Throwable::new(
+                    "Ljava/lang/NullPointerException;",
+                    format!("{name}: container is null"),
+                )));
+            };
+            if name == "dispatchFreezeSelfOnly" {
+                crate::view_layout::save_self_only(vm, recv, *container)?;
+            } else {
+                crate::view_layout::restore_self_only(vm, recv, *container)?;
+            }
+            Ok(Some(Value::Null))
+        }
         (VIEW, "dispatchSaveInstanceState") | (VIEWGROUP, "dispatchSaveInstanceState")
             if sig == "(Landroid/util/SparseArray;)V" && is_view(vm) =>
         {
