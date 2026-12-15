@@ -1531,6 +1531,25 @@ mod tests {
         write_bytes(h, "/data/user/0/com.example.ab/files/z.txt", b"z".to_vec());
     }
 
+    #[cfg(feature = "native")]
+    #[test]
+    fn cleared_native_descriptor_cannot_reach_or_close_a_reused_number() {
+        let disk = VfsHandle::new();
+        seed(&disk);
+        let path = "/data/user/0/com.example.a/files/x.txt";
+        let old = NativeFd::open(&disk, path, OS_O_RDONLY, 0).unwrap();
+        let number = old.number(&disk).unwrap();
+        assert_eq!(old.number(&VfsHandle::new()), Err(OS_EBADF));
+        clear_package_data(&disk, "com.example.a");
+        let other = "/data/user/0/com.example.b/files/y.txt";
+        let fd = os_open(&disk, other, OS_O_RDONLY, 0).unwrap();
+        assert_eq!(fd, number);
+        assert_eq!(old.number(&disk), Err(OS_EBADF));
+        drop(old);
+        assert_eq!(os_read(&disk, fd, 1).unwrap(), b"b");
+        os_close(&disk, fd).unwrap();
+    }
+
     #[test]
     fn clear_package_data_isolates_packages() {
         let h = VfsHandle::new();
@@ -1662,7 +1681,7 @@ const OS_O_CREAT: i32 = 0o100;
 const OS_O_EXCL: i32 = 0o200;
 const OS_O_TRUNC: i32 = 0o1000;
 const OS_O_APPEND: i32 = 0o2000;
-const OS_O_DIRECTORY: i32 = 0o200000;
+pub(crate) const OS_O_DIRECTORY: i32 = 0o200000;
 const OS_O_PATH: i32 = 0o10000000;
 
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -1870,6 +1889,10 @@ fn os_alloc_desc(vfs: &mut Vfs, path: String, flags: i32, pos: u64) -> Result<i3
 }
 
 pub(crate) fn os_open(h: &VfsHandle, path: &str, flags: i32, mode: i32) -> Result<i32, i32> {
+    open_description(h, path, flags, mode).map(|(fd, _)| fd)
+}
+
+fn open_description(h: &VfsHandle, path: &str, flags: i32, mode: i32) -> Result<(i32, i64), i32> {
     if path.is_empty() {
         return Err(OS_ENOENT);
     }
@@ -1931,8 +1954,52 @@ pub(crate) fn os_open(h: &VfsHandle, path: &str, flags: i32, mode: i32) -> Resul
                 vfs.meta.insert(path.clone(), meta);
             }
         }
-        os_alloc_desc(vfs, path, flags, 0)
+        let fd = os_alloc_desc(vfs, path, flags, 0)?;
+        Ok((fd, os_desc_id(vfs, fd)?))
     })
+}
+
+// Package clear can release and reuse an fd while native code still holds it.
+#[cfg(feature = "native")]
+#[derive(Debug)]
+pub(crate) struct NativeFd {
+    disk: VfsHandle,
+    fd: i32,
+    id: i64,
+}
+
+#[cfg(feature = "native")]
+impl NativeFd {
+    pub(crate) fn open(disk: &VfsHandle, path: &str, flags: i32, mode: i32) -> Result<Self, i32> {
+        let (fd, id) = open_description(disk, path, flags, mode)?;
+        Ok(Self {
+            disk: disk.clone(),
+            fd,
+            id,
+        })
+    }
+
+    pub(crate) fn number(&self, disk: &VfsHandle) -> Result<i32, i32> {
+        if !Arc::ptr_eq(&self.disk.0, &disk.0) {
+            return Err(OS_EBADF);
+        }
+        if disk.with(|v| os_desc_id(v, self.fd))? != self.id {
+            return Err(OS_EBADF);
+        }
+        Ok(self.fd)
+    }
+}
+
+#[cfg(feature = "native")]
+impl Drop for NativeFd {
+    fn drop(&mut self) {
+        self.disk.with(|v| {
+            if v.fds.get(&self.fd) == Some(&self.id) {
+                v.fds.remove(&self.fd);
+                os_cleanup_desc(v, self.id);
+            }
+        });
+    }
 }
 
 pub(crate) fn os_register_path(h: &VfsHandle, path: &str, flags: i32, pos: u64) -> Option<i32> {

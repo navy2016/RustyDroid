@@ -27,6 +27,8 @@ fn engine(abi: &str) -> Engine {
         ("netShutdown", "I", vec!["I"]),
         ("netClose", "I", vec!["I"]),
         ("netErrno", "I", vec![]),
+        ("diskOpen", "I", vec![]),
+        ("diskUpdate", "I", vec!["I"]),
         ("callbackv", "I", vec!["I"]),
         ("mixv", "J", vec![]),
         (
@@ -232,6 +234,48 @@ fn native_dalvik_jni_all_supported_abis() {
         assert!(e.native_report()["instructions"].as_u64().unwrap() > 0);
     }
 }
+#[test]
+fn arm64_native_files_share_java_data_and_reject_stale_descriptors() {
+    let mut e = engine("arm64-v8a");
+    let open = |e: &mut Engine| e.invoke_static(C, "diskOpen", "()I", &[]).unwrap();
+    assert_eq!(open(&mut e), Value::Int(-2));
+    let path = Value::Obj(e.heap.alloc_string("/fixture.db".into()).unwrap());
+    let output = e
+        .heap
+        .alloc_instance("Ljava/io/FileOutputStream;".into(), vec![])
+        .unwrap();
+    let sig = "(Ljava/lang/String;)V";
+    e.invoke_instance(output, "<init>", sig, std::slice::from_ref(&path))
+        .unwrap();
+    e.invoke_instance(output, "write", "(I)V", &[Value::Int(65)])
+        .unwrap();
+    e.invoke_instance(output, "close", "()V", &[]).unwrap();
+    let fd = open(&mut e);
+    assert!(matches!(fd, Value::Int(n) if n >= 256));
+    let update = |e: &mut Engine| {
+        e.invoke_static(C, "diskUpdate", "(I)I", std::slice::from_ref(&fd))
+            .unwrap()
+    };
+    assert_eq!(update(&mut e), Value::Int(0));
+    assert_eq!(update(&mut e), Value::Int(-9));
+    let input = e
+        .heap
+        .alloc_instance("Ljava/io/FileInputStream;".into(), vec![])
+        .unwrap();
+    e.invoke_instance(input, "<init>", sig, &[path]).unwrap();
+    for expected in [65, 66, -1] {
+        let byte = e.invoke_instance(input, "read", "()I", &[]).unwrap();
+        assert_eq!(byte, Value::Int(expected));
+    }
+    e.invoke_instance(input, "close", "()V", &[]).unwrap();
+    e.set_vfs(rd_vm::VfsHandle::new());
+    assert_eq!(open(&mut e), Value::Int(-2));
+    let state = e.native_report();
+    assert_eq!(state["abi"], "Arm64");
+    assert!(state["instructions"].as_u64().unwrap() > 0);
+    assert!(state["missing_imports"].as_array().unwrap().is_empty());
+}
+
 #[test]
 fn native_tcp_round_trip_and_permission_revocation_all_abis() {
     use std::io::{Read, Write};

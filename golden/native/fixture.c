@@ -54,6 +54,58 @@ long recv(int,void *,unsigned long,int);
 int shutdown(int,int);
 int close(int);
 int *__errno(void);
+#if defined(__aarch64__)
+/* Android LP64 stat, independent of the build host's headers. */
+struct rd_stat {
+  unsigned long dev, ino;
+  unsigned int mode, nlink, uid, gid;
+  unsigned long rdev, pad;
+  long size;
+  int blksize, pad2;
+  long blocks, atime, atime_ns, mtime, mtime_ns, ctime, ctime_ns, unused;
+};
+_Static_assert(sizeof(struct rd_stat) == 128, "arm64 stat");
+int lstat(const char *, struct rd_stat *);
+int stat(const char *, struct rd_stat *);
+int fstat(int, struct rd_stat *);
+int open(const char *, int, ...);
+int access(const char *, int);
+int fsync(int);
+int ftruncate(int, long);
+long pread(int, void *, unsigned long, long);
+long pwrite(int, const void *, unsigned long, long);
+long read(int, void *, unsigned long);
+int unlink(const char *);
+jint Java_test_Native_diskOpen(JNIEnv *e, jclass c) {
+  (void)e; (void)c;
+  const char *path = "/fixture.db";
+  struct rd_stat st;
+  if (lstat(path, &st)) return -*__errno();
+  if ((st.mode & 0170000) != 0100000 || st.size != 1 || st.nlink != 1) return -101;
+  if (access(path, 6) || !st.ino || st.blksize != 4096 || st.blocks != 1) return -102;
+  if (open(path, 0x4000) != -1 || *__errno() != 20) return -103;
+  int fd = open(path, 2 | 0x8000 | 0x80000);
+  return fd < 0 ? -*__errno() : fd;
+}
+jint Java_test_Native_diskUpdate(JNIEnv *e, jclass c, jint fd) {
+  (void)e; (void)c;
+  struct rd_stat st, other;
+  unsigned char value[3];
+  if (fstat(fd, &st)) return -*__errno();
+  if (stat("/fixture.db", &other) || st.ino != other.ino || st.dev != other.dev) return -104;
+  if (pread(fd, value, 1, 0) != 1 || value[0] != 65) return -105;
+  if (pwrite(fd, "BC", 2, 1) != 2 || read(fd, value, 3) != 3) return -106;
+  if (value[0] != 65 || value[1] != 66 || value[2] != 67) return -107;
+  if (ftruncate(fd, 2) || fsync(fd) || close(fd)) return -108;
+  if (fstat(fd, &st) != -1 || *__errno() != 9) return -109;
+  if (lstat("/fixture.db", &st) || st.size != 2) return -110;
+  fd = open("/fixture.db-journal", 2 | 64 | 128, 0600);
+  if (fd < 0 || write(fd, "x", 1) != 1 || close(fd)) return -111;
+  if (unlink("/fixture.db-journal")) return -112;
+  if (stat("/fixture.db-journal", &st) != -1 || *__errno() != 2) return -113;
+  return 0;
+}
+#endif
 jint Java_test_Native_netOpen(JNIEnv *e,jclass c,jint port) {
   (void)e; (void)c;
   char service[16]; rd_addrinfo hints={0}, *r=0;

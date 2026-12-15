@@ -653,10 +653,27 @@ impl Runtime {
         address: u64,
         args: &[Argument],
         fuel: u64,
-        mut bridge: F,
+        bridge: F,
     ) -> Result<Return>
     where
         F: FnMut(&mut Self, &Trap) -> Result<Return>,
+    {
+        self.call_with_imports(address, args, fuel, bridge, |_, _, _| Ok(None))
+    }
+
+    /// A session can supply imports backed by its own virtual devices. None
+    /// keeps the normal libc dispatch, including missing-import accounting.
+    pub fn call_with_imports<F, I>(
+        &mut self,
+        address: u64,
+        args: &[Argument],
+        fuel: u64,
+        mut bridge: F,
+        mut imports: I,
+    ) -> Result<Return>
+    where
+        F: FnMut(&mut Self, &Trap) -> Result<Return>,
+        I: FnMut(&mut Self, &str, &Trap) -> Result<Option<Return>>,
     {
         let mut v = self.request(json!({"op":"call","address":address,"args":args,"fuel":fuel}))?;
         // The worker reports a running per-call total with every event; only
@@ -684,7 +701,10 @@ impl Runtime {
                         sp: v["sp"].as_u64().unwrap_or(0),
                     };
                     let r = if let Some(n) = self.import_names.get(&t.slot).cloned() {
-                        self.libc(&n, &t)?
+                        match imports(self, &n, &t)? {
+                            Some(value) => value,
+                            None => self.libc(&n, &t)?,
+                        }
                     } else {
                         bridge(self, &t)?
                     };

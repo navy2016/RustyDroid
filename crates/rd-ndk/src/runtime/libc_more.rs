@@ -741,7 +741,7 @@ impl Runtime {
         self.net.sockets.get_mut(&fd).ok_or(EBADF)
     }
 
-    fn native_error_return(&mut self, errno: u32) -> Result<Return> {
+    pub fn native_error_return(&mut self, errno: u32) -> Result<Return> {
         self.set_errno(errno)?;
         Ok(Return {
             bits: u64::MAX,

@@ -7,6 +7,8 @@ use rd_ndk::runtime::{Argument, NetworkPolicy, Return, Runtime, Trap, ENV, JAVA_
 use rd_ndk::{RdError, Result};
 use std::collections::{BTreeMap, BTreeSet};
 
+mod files;
+
 #[derive(Debug, Clone, Default)]
 struct CachedReport {
     instructions: u64,
@@ -232,6 +234,7 @@ impl TrackedRefs {
 #[derive(Debug)]
 pub struct NativeState {
     runtime: Option<Runtime>,
+    files: files::Files,
     abi: Abi,
     refs: TrackedRefs,
     registered: BTreeMap<(String, String, String), u64>,
@@ -434,6 +437,7 @@ fn ensure(vm: &mut Engine) -> std::result::Result<(), VmExit> {
         cached.sync_from(&rt);
         vm.native = Some(NativeState {
             runtime: Some(rt),
+            files: files::Files::default(),
             abi,
             refs: TrackedRefs::default(),
             registered: BTreeMap::new(),
@@ -741,10 +745,13 @@ fn network_policy(vm: &Engine) -> NetworkPolicy {
 }
 
 fn run(vm: &mut Engine, address: u64, args: &[Argument]) -> Result<Return> {
-    let mut rt = state_mut(vm)?
+    let state = state_mut(vm)?;
+    let mut rt = state
         .runtime
         .take()
         .ok_or_else(|| ndk("native runtime unavailable for call"))?;
+    let mut files = std::mem::take(&mut state.files);
+    let disk = vm.fw.vfs.clone();
     rt.set_network_policy(network_policy(vm));
     let scope_depth = vm.heap.gc_scope_depth();
     let pushed_sentinel_frame = vm.gc_frames.is_empty();
@@ -756,11 +763,17 @@ fn run(vm: &mut Engine, address: u64, args: &[Argument]) -> Result<Return> {
     // release garbage during long native loops and `JNI_OnLoad`.
     vm.heap.gc_guest_enter();
     let fuel = vm.fuel_remaining().min(5_000_000);
-    let call_res = rt.call(address, args, fuel, |rt, t| {
-        let result = bridge(vm, rt, t);
-        rt.set_network_policy(network_policy(vm));
-        result
-    });
+    let call_res = rt.call_with_imports(
+        address,
+        args,
+        fuel,
+        |rt, t| {
+            let result = bridge(vm, rt, t);
+            rt.set_network_policy(network_policy(vm));
+            result
+        },
+        |rt, name, trap| files.dispatch(&disk, rt, name, trap),
+    );
     vm.heap.gc_scope_restore(scope_depth);
     if pushed_sentinel_frame {
         vm.gc_frames.pop();
@@ -768,6 +781,7 @@ fn run(vm: &mut Engine, address: u64, args: &[Argument]) -> Result<Return> {
     if let Some(s) = vm.native.as_mut() {
         s.cached.sync_from(&rt);
         s.runtime = Some(rt);
+        s.files = files;
     }
     call_res
 }
