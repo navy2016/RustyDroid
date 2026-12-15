@@ -11,6 +11,9 @@ use std::time::Duration;
 pub const ENV: u64 = 0x50000000;
 pub const JAVA_VM: u64 = ENV + 8;
 pub const TRAPS: u64 = 0x70000000;
+// Separate from ELF images (below 0x20000000), malloc, JNI, TLS and the stack.
+pub const FILE_MAP_START: u64 = 0x2800_0000;
+pub const FILE_MAP_END: u64 = FILE_MAP_START + 16 * 1024 * 1024;
 const ARENA: u64 = 0x40000000;
 const ARENA_SIZE: u64 = 64 * 1024 * 1024;
 const WORKER: &str = include_str!("../worker/native_worker.py");
@@ -44,6 +47,13 @@ struct Library {
     base: u64,
     elf: Elf,
 }
+#[derive(Clone, Copy)]
+struct FilePages {
+    end: u64,
+    live_end: u64,
+    writable: bool,
+}
+
 pub struct Runtime {
     /// Estado de libc_more (fuso UTC, semáforos, handle de pthread_self).
     libc: libc_more::LibcState,
@@ -60,6 +70,7 @@ pub struct Runtime {
     pub logs: Vec<String>,
     pub allocations: u64,
     sizes: BTreeMap<u64, usize>,
+    file_pages: BTreeMap<u64, FilePages>,
     data_imports: BTreeMap<String, u64>,
     errno: u64,
     net: libc_more::NativeNet,
@@ -183,6 +194,7 @@ impl Runtime {
             logs: Vec::new(),
             allocations: 0,
             sizes: BTreeMap::new(),
+            file_pages: BTreeMap::new(),
             data_imports: BTreeMap::new(),
             errno: 0,
             net: libc_more::NativeNet::default(),
@@ -247,6 +259,138 @@ impl Runtime {
         self.request(json!({"op":"unmap","address":address,"size":size}))?;
         Ok(())
     }
+    fn check_file_range(&self, address: u64, size: u64) -> Result<()> {
+        if self.abi != Abi::Arm64
+            || !(FILE_MAP_START..FILE_MAP_END).contains(&address)
+            || !address.is_multiple_of(4096)
+            || size == 0
+            || !size.is_multiple_of(4096)
+            || size > FILE_MAP_END - address
+        {
+            return Err(RdError::new("NATIVE_MEMORY", "invalid file mapping range"));
+        }
+        Ok(())
+    }
+
+    pub fn map_file_data(&mut self, address: u64, bytes: &[u8], writable: bool) -> Result<()> {
+        let size = bytes.len() as u64;
+        self.check_file_range(address, size)?;
+        self.map(address, size)?;
+        let init = self.write_file_data(address, bytes).and_then(|()| {
+            if writable {
+                Ok(())
+            } else {
+                self.protect(address, size, 1)
+            }
+        });
+        if let Err(err) = init {
+            self.unmap(address, size)?;
+            return Err(err);
+        }
+        self.file_pages.insert(
+            address,
+            FilePages {
+                end: address + size,
+                live_end: address + size,
+                writable,
+            },
+        );
+        Ok(())
+    }
+
+    fn file_pages_at(&self, address: u64) -> Result<FilePages> {
+        self.file_pages
+            .get(&address)
+            .copied()
+            .ok_or_else(|| RdError::new("NATIVE_MEMORY", "unknown file mapping"))
+    }
+
+    pub fn read_file_data(&mut self, base: u64) -> Result<Vec<u8>> {
+        let pages = self.file_pages_at(base)?;
+        let size = (pages.end - base) as usize;
+        let mut guest = Vec::with_capacity(size);
+        let mut cursor = base;
+        while cursor < pages.live_end {
+            let count = (pages.live_end - cursor).min(256 * 1024) as usize;
+            let chunk = self.read(cursor, count)?;
+            if chunk.len() != count {
+                return Err(ioerr("short mapped file read"));
+            }
+            guest.extend_from_slice(&chunk);
+            cursor += count as u64;
+        }
+        guest.resize(size, 0);
+        Ok(guest)
+    }
+
+    // Whole pages past a truncated EOF must fault. Keep the virtual range reserved
+    // so a later extension can restore access without moving the mapping.
+    pub fn refresh_file_data(
+        &mut self,
+        base: u64,
+        image: &[u8],
+        len: usize,
+        changed: bool,
+    ) -> Result<()> {
+        let mut pages = self.file_pages_at(base)?;
+        if image.len() as u64 != pages.end - base || len > image.len() {
+            return Err(ioerr("file mapping length overflow"));
+        }
+        let live = len.next_multiple_of(4096);
+        let end = base + live as u64;
+        // Even all-zero new pages may still contain data from before the truncation.
+        if live != 0 && (changed || end > pages.live_end) {
+            self.write_file_data(base, &image[..live])?;
+        }
+        if end == pages.live_end {
+            return Ok(());
+        }
+        if end < pages.live_end {
+            self.protect(end, pages.live_end - end, 0)?;
+        } else {
+            let perms = if pages.writable { 3 } else { 1 };
+            self.protect(pages.live_end, end - pages.live_end, perms)?;
+        }
+        pages.live_end = end;
+        self.file_pages.insert(base, pages);
+        Ok(())
+    }
+
+    fn write_file_data(&mut self, address: u64, bytes: &[u8]) -> Result<()> {
+        for (i, chunk) in bytes.chunks(256 * 1024).enumerate() {
+            self.write_bytes(address + (i * 256 * 1024) as u64, chunk)?;
+        }
+        Ok(())
+    }
+
+    pub fn unmap_file_data(&mut self, address: u64, size: u64) -> Result<()> {
+        if self.file_pages_at(address)?.end - address != size {
+            return Err(ioerr("partial file unmap"));
+        }
+        self.unmap(address, size)?;
+        self.file_pages.remove(&address);
+        Ok(())
+    }
+
+    // Unicorn's host memory APIs ignore page permissions. Enforce them for
+    // guest buffers passed through libc and JNI too.
+    fn check_file_access(&self, address: u64, size: usize, write: bool) -> Result<()> {
+        let end = address.saturating_add(size as u64);
+        if size == 0 || end <= FILE_MAP_START || address >= FILE_MAP_END {
+            return Ok(());
+        }
+        for (_, pages) in self.file_pages.range(..end).rev() {
+            if pages.end <= address {
+                break;
+            }
+            let past_eof = pages.live_end < pages.end && end > pages.live_end;
+            if (write && !pages.writable) || past_eof {
+                return Err(RdError::new("NATIVE_FAULT", "protected file mapping"));
+            }
+        }
+        Ok(())
+    }
+
     fn apply_segment_protections(&mut self, base: u64, size: u64, elf: &Elf) -> Result<()> {
         const PAGE: u64 = 4096;
         const UC_PROT_READ: u32 = 1;
@@ -296,6 +440,7 @@ impl Runtime {
         if size > 16 * 1024 * 1024 {
             return Err(RdError::new("NATIVE_MEMORY", "read exceeds 16 MiB limit"));
         }
+        self.check_file_access(address, size, false)?;
         let v = self.request(json!({"op":"read","address":address,"size":size}))?;
         unhex(
             v["hex"]
@@ -304,6 +449,10 @@ impl Runtime {
         )
     }
     pub fn write(&mut self, address: u64, bytes: &[u8]) -> Result<()> {
+        self.check_file_access(address, bytes.len(), true)?;
+        self.write_bytes(address, bytes)
+    }
+    fn write_bytes(&mut self, address: u64, bytes: &[u8]) -> Result<()> {
         if bytes.len() > 16 * 1024 * 1024 {
             return Err(RdError::new("NATIVE_MEMORY", "write exceeds 16 MiB limit"));
         }
@@ -2326,6 +2475,7 @@ for raw in sys.stdin:
             logs: Vec::new(),
             allocations: 0,
             sizes: BTreeMap::new(),
+            file_pages: BTreeMap::new(),
             data_imports: BTreeMap::new(),
             errno: 0,
             net: libc_more::NativeNet::default(),

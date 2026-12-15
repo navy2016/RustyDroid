@@ -105,6 +105,101 @@ jint Java_test_Native_diskUpdate(JNIEnv *e, jclass c, jint fd) {
   if (stat("/fixture.db-journal", &st) != -1 || *__errno() != 2) return -113;
   return 0;
 }
+
+void *mmap(void *, unsigned long, int, int, int, long);
+int munmap(void *, unsigned long);
+int msync(void *, unsigned long, int);
+void *mremap(void *, unsigned long, unsigned long, int, ...);
+#define MAP_FAILED ((void *)-1L)
+static volatile unsigned char *shared;
+
+jint Java_test_Native_mapStart(JNIEnv *e, jclass c) {
+  (void)e; (void)c;
+  int fd = open("/fixture.db-shm", 2 | 64 | 512, 0600);
+  if (fd < 0 || ftruncate(fd, 32768) || pwrite(fd, "ab", 2, 0) != 2) return -201;
+  shared = mmap(0, 32768, 3, 1, fd, 0);
+  if (shared == MAP_FAILED) return -*__errno();
+  if (((unsigned long)shared & 4095) || close(fd)) return -202;
+  if (shared[0] != 'a' || shared[1] != 'b' || shared[32767]) return -203;
+  shared[0] = 'G';
+  shared[32767] = 'Z';
+  return 0;
+}
+
+jint Java_test_Native_mapFinish(JNIEnv *e, jclass c) {
+  (void)e; (void)c;
+  if (shared[0] != 'J' || shared[1] != 'K' || shared[2]) return -204;
+  int fd = open("/fixture.db-shm", 2);
+  if (fd < 0 || ftruncate(fd, 32768) || shared[32767]) return -233;
+  if (ftruncate(fd, 2) || close(fd)) return -234;
+  if (munmap((void *)shared, 4096) != -1 || *__errno() != 22) return -205;
+  shared[1] = 'M';
+  shared[2] = '!';
+  if (munmap((void *)shared, 32768)) return -206;
+  if (munmap((void *)shared, 32768) != -1 || *__errno() != 22) return -207;
+  return 0;
+}
+
+jint Java_test_Native_mapPeek(JNIEnv *e, jclass c) {
+  (void)e; (void)c;
+  return shared[0];
+}
+
+jint Java_test_Native_mapTruncated(JNIEnv *e, jclass c) {
+  (void)e; (void)c;
+  int fd = open("/fixture.db-shm", 2);
+  if (fd < 0 || ftruncate(fd, 2) || close(fd)) return -208;
+  return shared[32767];
+}
+
+jint Java_test_Native_mapOffset(JNIEnv *e, jclass c) {
+  (void)e; (void)c;
+  int fd = open("/pages", 2 | 64 | 512, 0600);
+  if (fd < 0 || pwrite(fd, "Ax", 2, 4096) != 2) return -210;
+  volatile unsigned char *p = mmap(0, 2, 3, 1, fd, 4096);
+  if (p == MAP_FAILED) return -*__errno();
+  if (p[0] != 'A' || p[1] != 'x' || p[2]) return -211;
+  p[0] = 'B';
+  unsigned char b[3];
+  if (pread(fd, b, 2, 4096) != 2 || b[0] != 'B') return -212;
+  if (pwrite(fd, "C", 1, 4097) != 1 || p[1] != 'C') return -213;
+  if (mmap(0, 2, 3, 1, fd, 4096) != MAP_FAILED || *__errno() != 95) return -214;
+  if (mremap((void *)p, 2, 8192, 1) != MAP_FAILED || *__errno() != 95) return -215;
+  p[0] = 'D';
+  p[2] = 'X';
+  if (msync((void *)p, 2, 4) || read(fd, b, 1) != 1 || b[0]) return -216;
+  if (pread(fd, b, 3, 4096) != 2 || b[0] != 'D' || b[1] != 'C') return -217;
+  if (munmap((void *)p, 2) || close(fd)) return -218;
+  fd = open("/pages", 0);
+  if (mmap(0, 1, 3, 1, fd, 0) != MAP_FAILED || *__errno() != 13) return -219;
+  volatile unsigned char *copy = mmap(0, 2, 3, 2, fd, 4096);
+  if (copy == MAP_FAILED || copy[0] != 'D') return -220;
+  copy[0] = 'Q';
+  if (msync((void *)copy, 2, 4) || munmap((void *)copy, 2)) return -221;
+  if (pread(fd, b, 2, 4096) != 2 || b[0] != 'D') return -222;
+  if (mmap(0, 0, 1, 1, fd, 0) != MAP_FAILED || *__errno() != 22) return -223;
+  if (mmap(0, 1, 1, 1, fd, 1) != MAP_FAILED || *__errno() != 22) return -224;
+  if (mmap(0, 1, 1, 1, fd, 1L << 32) != MAP_FAILED || *__errno() != 22) return -225;
+  if (mmap(0, 1, 5, 1, fd, 0) != MAP_FAILED || *__errno() != 13) return -226;
+  if (mmap(0, 1, 1, 17, fd, 0) != MAP_FAILED || *__errno() != 95) return -227;
+  if (mmap(0, ~0UL, 1, 1, fd, 0) != MAP_FAILED || *__errno() != 12) return -228;
+  if (mmap(0, 1, 1, 0, fd, 0) != MAP_FAILED || *__errno() != 22) return -235;
+  if (close(fd) || mmap(0, 1, 1, 1, fd, 0) != MAP_FAILED || *__errno() != 9) return -229;
+  fd = open("/pages", 1);
+  if (mmap(0, 1, 1, 2, fd, 0) != MAP_FAILED || *__errno() != 13) return -236;
+  if (close(fd)) return -237;
+  return 0;
+}
+
+jint Java_test_Native_mapReadOnly(JNIEnv *e, jclass c) {
+  (void)e; (void)c;
+  int fd = open("/ro", 2 | 64 | 512, 0600);
+  if (fd < 0 || write(fd, "R", 1) != 1) return -230;
+  volatile unsigned char *p = mmap(0, 1, 1, 1, fd, 0);
+  if (p == MAP_FAILED || p[0] != 'R' || close(fd)) return -231;
+  p[0] = 'W';
+  return -232;
+}
 #endif
 jint Java_test_Native_netOpen(JNIEnv *e,jclass c,jint port) {
   (void)e; (void)c;

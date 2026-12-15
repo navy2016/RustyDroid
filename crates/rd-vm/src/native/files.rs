@@ -1,7 +1,7 @@
 //! Bionic AArch64 file imports over the same in-memory disk as java.io.
-use crate::jfile::{self, NativeFd, OsStatData, VfsHandle, OS_EBADF, OS_EINVAL};
+use crate::jfile::{self, NativeFd, NativeMapping, OsStatData, VfsHandle, OS_EBADF, OS_EINVAL};
 use rd_ndk::elf::Abi;
-use rd_ndk::runtime::{Return, Runtime, Trap};
+use rd_ndk::runtime::{Return, Runtime, Trap, FILE_MAP_END, FILE_MAP_START};
 use rd_ndk::RdError;
 use std::collections::BTreeMap;
 
@@ -9,6 +9,11 @@ use std::collections::BTreeMap;
 const FIRST_FD: i32 = 256;
 const PATH_MAX: usize = 4096;
 const MAX_IO: u64 = 16 * 1024 * 1024;
+const PAGE: u64 = 4096;
+const MAP_SHARED: u32 = 1;
+const MAP_PRIVATE: u32 = 2;
+const ENOMEM: i32 = 12;
+const EOPNOTSUPP: i32 = 95;
 const EFAULT: i32 = 14;
 const ENAMETOOLONG: i32 = 36;
 const O_DIRECTORY: i32 = 0x4000;
@@ -22,8 +27,21 @@ struct File {
     flags: i32,
 }
 
+#[derive(Debug)]
+struct View {
+    backing: NativeMapping,
+    size: u64,
+    writable: bool,
+    // Private copies live only in the worker. Shared views need a merge baseline.
+    shadow: Option<Vec<u8>>,
+}
+
 #[derive(Debug, Default)]
-pub(super) struct Files(BTreeMap<i32, File>);
+pub(super) struct Files {
+    fds: BTreeMap<i32, File>,
+    views: BTreeMap<u64, View>,
+    pub(super) first_mmap: Option<serde_json::Value>,
+}
 
 enum Error {
     Errno(i32),
@@ -87,10 +105,32 @@ impl Files {
         if rt.abi != Abi::Arm64 {
             return Ok(None);
         }
-        let [a, b, c, d, ..] = trap.args.as_slice() else {
+        let &[a, b, c, d, e, f, ..] = trap.args.as_slice() else {
             return Err(super::ndk("short AArch64 argument register set"));
         };
-        match self.call(disk, rt, name, [*a, *b, *c, *d]) {
+        let truncate = matches!(name, "open" | "open64") && b & 0o1000 != 0;
+        let inode = match name {
+            "read" | "pread" | "pread64" | "fsync" | "fdatasync" => self.inode(a),
+            "write" | "pwrite" | "pwrite64" | "ftruncate" => self.inode(a),
+            "mmap" | "mmap64" => self.inode(e),
+            _ => None,
+        };
+        if inode.is_some() || truncate {
+            self.sync(disk, rt, inode, true)?;
+        }
+        let result = match name {
+            "mmap" | "mmap64" => self.mmap(disk, rt, [a, b, c, d, e, f]).map(Some),
+            "munmap" => self.sync_view(rt, a, b, true).map(Some),
+            "msync" if matches!(c as u32, 1 | 4) => self.sync_view(rt, a, b, false).map(Some),
+            "msync" => Err(OS_EINVAL.into()),
+            "mremap" => Err(EOPNOTSUPP.into()),
+            _ => self.call(disk, rt, name, [a, b, c, d]),
+        };
+        let modified = matches!(name, "write" | "pwrite" | "pwrite64" | "ftruncate");
+        if (truncate || (modified && inode.is_some())) && matches!(result, Ok(Some(_))) {
+            self.sync(disk, rt, inode, false)?;
+        }
+        match result {
             Ok(Some(bits)) => Ok(Some(Return {
                 bits,
                 fp_bits: None,
@@ -101,9 +141,142 @@ impl Files {
         }
     }
 
+    fn inode(&self, fd: u64) -> Option<i64> {
+        self.fds.get(&(fd as i32)).map(|file| file.handle.inode())
+    }
+
+    pub(super) fn sync(
+        &mut self,
+        disk: &VfsHandle,
+        rt: &mut Runtime,
+        inode: Option<i64>,
+        writeback: bool,
+    ) -> rd_ndk::Result<()> {
+        let mut stale = Vec::new();
+        for (&base, view) in &mut self.views {
+            if inode.is_some_and(|ino| ino != view.backing.ino) {
+                continue;
+            }
+            if !view.backing.valid(disk) {
+                stale.push(base);
+            } else {
+                view.sync(rt, base, writeback)?;
+            }
+        }
+        for base in stale {
+            rt.unmap_file_data(base, self.views[&base].size)?;
+            self.views.remove(&base);
+        }
+        Ok(())
+    }
+
+    fn sync_view(
+        &mut self,
+        rt: &mut Runtime,
+        base: u64,
+        len: u64,
+        unmap: bool,
+    ) -> Result<u64, Error> {
+        let view = self.views.get_mut(&base).ok_or(OS_EINVAL)?;
+        if len.checked_next_multiple_of(PAGE) != Some(view.size) {
+            return Err(OS_EINVAL.into());
+        }
+        view.sync(rt, base, true)?;
+        if unmap {
+            rt.unmap_file_data(base, view.size)?;
+            self.views.remove(&base);
+        }
+        Ok(0)
+    }
+
+    fn mmap(
+        &mut self,
+        disk: &VfsHandle,
+        rt: &mut Runtime,
+        [hint, len, prot, flags, fd, offset]: [u64; 6],
+    ) -> Result<u64, Error> {
+        let (prot, flags, fd) = (prot as u32, flags as u32, fd as i32);
+        let file = self.fds.get(&fd);
+        let result = (|| {
+            if len == 0 || !offset.is_multiple_of(PAGE) || offset > i64::MAX as u64 {
+                return Err(OS_EINVAL.into());
+            }
+            if prot & 4 != 0 {
+                return Err(jfile::OS_EACCES.into());
+            }
+            if flags & 3 == 0 {
+                return Err(OS_EINVAL.into());
+            }
+            if !matches!(flags, MAP_SHARED | MAP_PRIVATE) || !matches!(prot, 1 | 3) {
+                return Err(EOPNOTSUPP.into());
+            }
+            if len > FILE_MAP_END - FILE_MAP_START || self.views.len() >= 128 {
+                return Err(ENOMEM.into());
+            }
+            let size = len.next_multiple_of(PAGE);
+            let writable = prot == 3;
+            let shared = flags == MAP_SHARED;
+            let handle = &file.ok_or(OS_EBADF)?.handle;
+            let mut base = FILE_MAP_START;
+            for (&address, view) in &self.views {
+                // Two independent worker pages cannot model immediate shared aliases.
+                let start = view.backing.offset as u64;
+                if shared
+                    && view.shadow.is_some()
+                    && view.backing.ino == handle.inode()
+                    && offset < start + view.size
+                    && start < offset + size
+                {
+                    return Err(EOPNOTSUPP.into());
+                }
+                if base <= address && base + size > address {
+                    base = address + view.size;
+                }
+            }
+            if base + size > FILE_MAP_END {
+                return Err(ENOMEM.into());
+            }
+            let writeback = shared && writable;
+            let (backing, image) = handle.mapping(disk, offset, size as usize, writeback)?;
+            if let Err(error) = rt.map_file_data(base, &image, writable) {
+                return Err(if error.code == "NATIVE_OOM" {
+                    Error::Errno(ENOMEM)
+                } else {
+                    Error::Worker(error)
+                });
+            }
+            self.views.insert(
+                base,
+                View {
+                    backing,
+                    size,
+                    writable,
+                    shadow: shared.then_some(image),
+                },
+            );
+            Ok(base)
+        })();
+        if self.first_mmap.is_none() {
+            let suffix = file
+                .and_then(|f| f.handle.number(disk).ok())
+                .and_then(|n| jfile::os_fd_path(disk, n).ok())
+                .map(|path| path.ends_with("-shm"));
+            let errno = match &result {
+                Err(Error::Errno(n)) => Some(*n),
+                _ => None,
+            };
+            self.first_mmap = Some(serde_json::json!({
+                "hint": hint, "length": len, "prot": prot, "flags": flags,
+                "fd": fd, "offset": offset, "shm_suffix": suffix,
+                "address": result.as_ref().ok(), "errno": errno,
+            }));
+        }
+        result
+    }
+
     fn open(&mut self, disk: &VfsHandle, path: &str, flags: i32, mode: i32) -> Result<u64, i32> {
         let fd = (FIRST_FD..FIRST_FD + 1024)
-            .find(|n| !self.0.contains_key(n))
+            .find(|n| !self.fds.contains_key(n))
             .ok_or(jfile::OS_EMFILE)?;
         // AArch64 O_DIRECTORY differs from the virtual android.system.Os bit.
         // The disk has no symbolic links. O_NOFOLLOW is always satisfied.
@@ -115,7 +288,7 @@ impl Files {
             vfs_flags |= jfile::OS_O_DIRECTORY;
         }
         let handle = NativeFd::open(disk, path, vfs_flags, mode)?;
-        self.0.insert(fd, File { handle, flags });
+        self.fds.insert(fd, File { handle, flags });
         Ok(fd as u64)
     }
 
@@ -133,7 +306,7 @@ impl Files {
                     return Err(EFAULT.into());
                 }
                 let stat = if name == "fstat" {
-                    let fd = self.0.get(&key).ok_or(OS_EBADF)?.handle.number(disk)?;
+                    let fd = self.fds.get(&key).ok_or(OS_EBADF)?.handle.number(disk)?;
                     jfile::os_fstat(disk, fd)?
                 } else {
                     jfile::os_stat(disk, &path(rt, a)?)?
@@ -164,17 +337,17 @@ impl Files {
             }
             "read" | "write" | "fcntl" | "close" if key < FIRST_FD => return Ok(None),
             "close" => {
-                let file = self.0.remove(&key).ok_or(OS_EBADF)?;
+                let file = self.fds.remove(&key).ok_or(OS_EBADF)?;
                 file.handle.number(disk)?;
                 0
             }
             "fcntl" => {
-                let file = self.0.get_mut(&key).ok_or(OS_EBADF)?;
+                let file = self.fds.get_mut(&key).ok_or(OS_EBADF)?;
                 file.handle.number(disk)?;
                 file.control(rt, b as i32, c)?
             }
             "read" | "pread" | "pread64" | "write" | "pwrite" | "pwrite64" => {
-                let fd = self.0.get(&key).ok_or(OS_EBADF)?.handle.number(disk)?;
+                let fd = self.fds.get(&key).ok_or(OS_EBADF)?.handle.number(disk)?;
                 if c > MAX_IO {
                     return Err(OS_EINVAL.into());
                 }
@@ -205,7 +378,7 @@ impl Files {
                 }
             }
             "lseek" | "fsync" | "fdatasync" | "ftruncate" | "fchmod" | "fchown" => {
-                let fd = self.0.get(&key).ok_or(OS_EBADF)?.handle.number(disk)?;
+                let fd = self.fds.get(&key).ok_or(OS_EBADF)?.handle.number(disk)?;
                 match name {
                     "lseek" => {
                         let pos = jfile::os_lseek(disk, fd, b as i64, c as i32)?;
@@ -221,6 +394,23 @@ impl Files {
             _ => return Ok(None),
         };
         Ok(Some(result))
+    }
+}
+
+impl View {
+    fn sync(&mut self, rt: &mut Runtime, base: u64, writeback: bool) -> rd_ndk::Result<()> {
+        let Some(shadow) = &mut self.shadow else {
+            return Ok(());
+        };
+        let guest = if self.writable && writeback {
+            Some(rt.read_file_data(base)?)
+        } else {
+            None
+        };
+        if let Some((len, changed)) = self.backing.sync(shadow, guest.as_deref()) {
+            rt.refresh_file_data(base, shadow, len, changed)?;
+        }
+        Ok(())
     }
 }
 

@@ -376,7 +376,7 @@ pub fn context_dirs(
             // Close/forget any open SQLite handle first; otherwise its next
             // committed mutation would rewrite (resurrect) the deleted image.
             let was_open = crate::jsqlite::forget_database(vm, &p);
-            let deleted = vm.fw.vfs.clone().with(|v| v.files.remove(&p).is_some());
+            let deleted = delete_file(&vm.fw.vfs, &p);
             Value::Int((was_open || deleted) as i32)
         }
         _ => return Ok(None),
@@ -464,6 +464,15 @@ fn atomic_rename(h: &VfsHandle, from: &str, to: &str) -> bool {
         let Some(bytes) = v.files.remove(from) else {
             return false;
         };
+        v.meta.remove(to);
+        if let Some(meta) = v.meta.remove(from) {
+            v.meta.insert(to.to_string(), meta);
+        }
+        for desc in v.open_descs.values_mut() {
+            if desc.path == from {
+                desc.path = to.to_string();
+            }
+        }
         v.files.insert(to.to_string(), bytes);
         true
     })
@@ -1436,7 +1445,11 @@ pub(crate) fn delete_file(h: &VfsHandle, p: &str) -> bool {
     let p = absolute(p);
     h.with(|v| {
         v.host_db_digests.remove(&p);
-        v.files.remove(&p).is_some()
+        let removed = v.files.remove(&p).is_some();
+        if removed {
+            v.meta.remove(&p);
+        }
+        removed
     })
 }
 
@@ -1529,6 +1542,41 @@ mod tests {
         );
         write_bytes(h, "/data/user/0/com.example.b/files/y.txt", b"b".to_vec());
         write_bytes(h, "/data/user/0/com.example.ab/files/z.txt", b"z".to_vec());
+    }
+
+    #[cfg(feature = "native")]
+    #[test]
+    fn native_mapping_follows_rename_and_never_writes_a_replacement() {
+        let disk = VfsHandle::new();
+        let old = "/data/user/0/com.example.a/map";
+        let new = "/data/user/0/com.example.a/renamed";
+        write_bytes(&disk, old, b"abc".to_vec());
+        let file = NativeFd::open(&disk, old, OS_O_RDWR, 0).unwrap();
+        let (view, mut shadow) = file.mapping(&disk, 0, 4096, true).unwrap();
+        drop(file);
+        assert!(view.valid(&disk));
+        assert!(!view.valid(&VfsHandle::new()));
+        os_rename(&disk, old, new).unwrap();
+        let mut guest = shadow.clone();
+        guest[0] = b'X';
+        guest[3] = b'!';
+        write_bytes(&disk, new, b"aYc".to_vec());
+        assert_eq!(view.sync(&mut shadow, Some(&guest)), Some((3, true)));
+        assert_eq!(read_bytes(&disk, new).unwrap(), b"XYc");
+        assert_eq!(&shadow[..4], b"XYc\0");
+        os_unlink(&disk, new).unwrap();
+        write_bytes(&disk, new, b"new".to_vec());
+        let other = NativeFd::open(&disk, new, OS_O_RDWR, 0).unwrap();
+        assert_ne!(other.inode(), view.ino);
+        guest[0] = b'Z';
+        assert_eq!(view.sync(&mut shadow, Some(&guest)), None);
+        assert_eq!(read_bytes(&disk, new).unwrap(), b"new");
+        let (fresh, _) = other.mapping(&disk, 0, 4096, true).unwrap();
+        clear_package_data(&disk, "com.example.a");
+        assert!(!fresh.valid(&disk));
+        assert!(!view.valid(&disk));
+        assert_eq!(fresh.sync(&mut shadow, Some(&guest)), None);
+        assert!(read_bytes(&disk, new).is_none());
     }
 
     #[cfg(feature = "native")]
@@ -1877,22 +1925,28 @@ fn os_alloc_desc(vfs: &mut Vfs, path: String, flags: i32, pos: u64) -> Result<i3
     while vfs.fds.contains_key(&fd) {
         fd += 1;
     }
-    if vfs.next_desc < 1 {
-        vfs.next_desc = 1;
-    }
-    let desc_id = vfs.next_desc;
-    vfs.next_desc += 1;
-    vfs.open_descs
-        .insert(desc_id, OpenDesc { path, flags, pos });
+    let desc_id = os_new_description(vfs, path, flags, pos);
     vfs.fds.insert(fd, desc_id);
     Ok(fd)
 }
 
-pub(crate) fn os_open(h: &VfsHandle, path: &str, flags: i32, mode: i32) -> Result<i32, i32> {
-    open_description(h, path, flags, mode).map(|(fd, _)| fd)
+fn os_new_description(vfs: &mut Vfs, path: String, flags: i32, pos: u64) -> i64 {
+    let id = vfs.next_desc.max(1);
+    vfs.next_desc = id + 1;
+    vfs.open_descs.insert(id, OpenDesc { path, flags, pos });
+    id
 }
 
-fn open_description(h: &VfsHandle, path: &str, flags: i32, mode: i32) -> Result<(i32, i64), i32> {
+pub(crate) fn os_open(h: &VfsHandle, path: &str, flags: i32, mode: i32) -> Result<i32, i32> {
+    open_description(h, path, flags, mode).map(|(fd, _, _)| fd)
+}
+
+fn open_description(
+    h: &VfsHandle,
+    path: &str,
+    flags: i32,
+    mode: i32,
+) -> Result<(i32, i64, i64), i32> {
     if path.is_empty() {
         return Err(OS_ENOENT);
     }
@@ -1954,8 +2008,9 @@ fn open_description(h: &VfsHandle, path: &str, flags: i32, mode: i32) -> Result<
                 vfs.meta.insert(path.clone(), meta);
             }
         }
+        let ino = vfs.meta.get(&path).ok_or(OS_ENOENT)?.ino;
         let fd = os_alloc_desc(vfs, path, flags, 0)?;
-        Ok((fd, os_desc_id(vfs, fd)?))
+        Ok((fd, os_desc_id(vfs, fd)?, ino))
     })
 }
 
@@ -1966,16 +2021,67 @@ pub(crate) struct NativeFd {
     disk: VfsHandle,
     fd: i32,
     id: i64,
+    ino: i64,
 }
 
 #[cfg(feature = "native")]
 impl NativeFd {
     pub(crate) fn open(disk: &VfsHandle, path: &str, flags: i32, mode: i32) -> Result<Self, i32> {
-        let (fd, id) = open_description(disk, path, flags, mode)?;
+        let (fd, id, ino) = open_description(disk, path, flags, mode)?;
         Ok(Self {
             disk: disk.clone(),
             fd,
             id,
+            ino,
+        })
+    }
+
+    pub(crate) fn inode(&self) -> i64 {
+        self.ino
+    }
+
+    pub(crate) fn mapping(
+        &self,
+        disk: &VfsHandle,
+        offset: u64,
+        size: usize,
+        shared_write: bool,
+    ) -> Result<(NativeMapping, Vec<u8>), i32> {
+        if !Arc::ptr_eq(&self.disk.0, &disk.0) {
+            return Err(OS_EBADF);
+        }
+        disk.with(|v| {
+            let (id, path, flags, _) = os_desc_snapshot(v, self.fd)?;
+            if id != self.id || flags & OS_O_PATH != 0 {
+                return Err(OS_EBADF);
+            }
+            if flags & 3 == OS_O_WRONLY || (shared_write && flags & 3 != OS_O_RDWR) {
+                return Err(OS_EACCES);
+            }
+            if v.meta.get(&path).map(|m| m.ino) != Some(self.ino) {
+                return Err(OS_EBADF);
+            }
+            let bytes = v.files.get(&path).ok_or(19)?; // ENODEV for directories
+            let start = usize::try_from(offset).map_err(|_| OS_EINVAL)?;
+            let tail = bytes.get(start..).ok_or(OS_EINVAL)?;
+            // A short final page is zero-padded. A whole page beyond EOF is unsupported.
+            if size > tail.len().next_multiple_of(4096) {
+                return Err(OS_EINVAL);
+            }
+            let mut image = vec![0; size];
+            let count = size.min(tail.len());
+            image[..count].copy_from_slice(&tail[..count]);
+            // A mapping has its own description, but no guest fd. Rename and clear-data
+            // still find it, while close/dup2 cannot release or redirect it.
+            let access = if shared_write { OS_O_RDWR } else { OS_O_RDONLY };
+            let id = os_new_description(v, path, access, offset);
+            let mapping = NativeMapping {
+                disk: disk.clone(),
+                id,
+                ino: self.ino,
+                offset: start,
+            };
+            Ok((mapping, image))
         })
     }
 
@@ -1987,6 +2093,60 @@ impl NativeFd {
             return Err(OS_EBADF);
         }
         Ok(self.fd)
+    }
+}
+
+#[cfg(feature = "native")]
+#[derive(Debug)]
+pub(crate) struct NativeMapping {
+    disk: VfsHandle,
+    id: i64,
+    pub(crate) ino: i64,
+    pub(crate) offset: usize,
+}
+
+#[cfg(feature = "native")]
+impl NativeMapping {
+    pub(crate) fn valid(&self, disk: &VfsHandle) -> bool {
+        Arc::ptr_eq(&self.disk.0, &disk.0) && disk.with(|v| v.open_descs.contains_key(&self.id))
+    }
+
+    // Merge only changed guest bytes under the VFS lock. Never extend a truncated
+    // file or redirect a live, unlinked view to a replacement at the same path.
+    pub(crate) fn sync(&self, shadow: &mut [u8], guest: Option<&[u8]>) -> Option<(usize, bool)> {
+        self.disk.with(|v| {
+            let desc = v.open_descs.get(&self.id)?;
+            if v.meta.get(&desc.path)?.ino != self.ino {
+                return None;
+            }
+            let bytes = v.files.get_mut(&desc.path)?;
+            let len = shadow.len().min(bytes.len().saturating_sub(self.offset));
+            let start = self.offset.min(bytes.len());
+            let region = &mut bytes[start..start + len];
+            if let Some(data) = guest {
+                if desc.flags == OS_O_RDWR && *shadow != *data {
+                    for ((dst, old), new) in region.iter_mut().zip(shadow.iter()).zip(data) {
+                        if old != new {
+                            *dst = *new;
+                        }
+                    }
+                }
+            }
+            let current = guest.unwrap_or(shadow);
+            let refresh = current[..len] != *region || current[len..].iter().any(|b| *b != 0);
+            shadow[..len].copy_from_slice(region);
+            shadow[len..].fill(0);
+            Some((len, refresh))
+        })
+    }
+}
+
+#[cfg(feature = "native")]
+impl Drop for NativeMapping {
+    fn drop(&mut self) {
+        self.disk.with(|v| {
+            v.open_descs.remove(&self.id);
+        });
     }
 }
 

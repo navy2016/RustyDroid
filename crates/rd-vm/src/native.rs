@@ -750,7 +750,8 @@ fn run(vm: &mut Engine, address: u64, args: &[Argument]) -> Result<Return> {
         .runtime
         .take()
         .ok_or_else(|| ndk("native runtime unavailable for call"))?;
-    let mut files = std::mem::take(&mut state.files);
+    // Import and JNI traps run serially and share the same file mappings.
+    let mut files = std::cell::RefCell::new(std::mem::take(&mut state.files));
     let disk = vm.fw.vfs.clone();
     rt.set_network_policy(network_policy(vm));
     let scope_depth = vm.heap.gc_scope_depth();
@@ -763,17 +764,30 @@ fn run(vm: &mut Engine, address: u64, args: &[Argument]) -> Result<Return> {
     // release garbage during long native loops and `JNI_OnLoad`.
     vm.heap.gc_guest_enter();
     let fuel = vm.fuel_remaining().min(5_000_000);
-    let call_res = rt.call_with_imports(
-        address,
-        args,
-        fuel,
-        |rt, t| {
-            let result = bridge(vm, rt, t);
-            rt.set_network_policy(network_policy(vm));
-            result
-        },
-        |rt, name, trap| files.dispatch(&disk, rt, name, trap),
-    );
+    let call_res = (|| {
+        files.get_mut().sync(&disk, &mut rt, None, false)?;
+        let result = rt.call_with_imports(
+            address,
+            args,
+            fuel,
+            |rt, t| {
+                // Java callbacks and class initializers may read or mutate the VFS.
+                let callback = matches!(t.slot, 27..=30 | 33..=94 | 113..=162);
+                if callback {
+                    files.borrow_mut().sync(&disk, rt, None, true)?;
+                }
+                let result = bridge(vm, rt, t);
+                rt.set_network_policy(network_policy(vm));
+                if callback {
+                    files.borrow_mut().sync(&disk, rt, None, false)?;
+                }
+                result
+            },
+            |rt, name, trap| files.borrow_mut().dispatch(&disk, rt, name, trap),
+        );
+        let sync = files.get_mut().sync(&disk, &mut rt, None, true);
+        result.and_then(|value| sync.map(|()| value))
+    })();
     vm.heap.gc_scope_restore(scope_depth);
     if pushed_sentinel_frame {
         vm.gc_frames.pop();
@@ -781,7 +795,7 @@ fn run(vm: &mut Engine, address: u64, args: &[Argument]) -> Result<Return> {
     if let Some(s) = vm.native.as_mut() {
         s.cached.sync_from(&rt);
         s.runtime = Some(rt);
-        s.files = files;
+        s.files = files.into_inner();
     }
     call_res
 }
@@ -2320,6 +2334,7 @@ impl Engine {
                     "registered_methods": s.registered.len(),
                     "missing_imports": rt.missing_imports,
                     "lazy_imports": rt.lazily_bound_imports().len(),
+                    "first_mmap": s.files.first_mmap,
                     "logs": rt.logs,
                 }),
                 None => serde_json::json!({

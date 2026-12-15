@@ -202,7 +202,8 @@ def main():
             elif op == 'map':
                 n = q['size']
                 if n < 0 or mapped + n > MAX_MEMORY:
-                    raise ValueError('native mapped-memory budget exceeded')
+                    send({'event': 'error', 'code': 'NATIVE_OOM', 'cause': 'native mapped-memory budget exceeded'})
+                    continue
                 perms = q.get('perms', UC_PROT_READ | UC_PROT_WRITE)
                 if not isinstance(perms, int) or perms < UC_PROT_NONE or perms > UC_PROT_ALL:
                     raise ValueError('invalid memory permissions')

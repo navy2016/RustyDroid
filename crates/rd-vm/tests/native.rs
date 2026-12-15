@@ -29,6 +29,12 @@ fn engine(abi: &str) -> Engine {
         ("netErrno", "I", vec![]),
         ("diskOpen", "I", vec![]),
         ("diskUpdate", "I", vec!["I"]),
+        ("mapStart", "I", vec![]),
+        ("mapFinish", "I", vec![]),
+        ("mapPeek", "I", vec![]),
+        ("mapTruncated", "I", vec![]),
+        ("mapOffset", "I", vec![]),
+        ("mapReadOnly", "I", vec![]),
         ("callbackv", "I", vec!["I"]),
         ("mixv", "J", vec![]),
         (
@@ -274,6 +280,90 @@ fn arm64_native_files_share_java_data_and_reject_stale_descriptors() {
     assert_eq!(state["abi"], "Arm64");
     assert!(state["instructions"].as_u64().unwrap() > 0);
     assert!(state["missing_imports"].as_array().unwrap().is_empty());
+}
+
+#[test]
+fn arm64_shared_mapping_survives_close_and_tracks_java_truncation() {
+    let mut e = engine("arm64-v8a");
+    let before = e.native_report()["instructions"].as_u64().unwrap();
+    let start = e.invoke_static(C, "mapStart", "()I", &[]).unwrap();
+    assert_eq!(start, Value::Int(0));
+    let state = e.native_report();
+    assert_eq!(state["abi"], "Arm64");
+    assert!(state["instructions"].as_u64().unwrap() > before);
+    let first = &state["first_mmap"];
+    assert_eq!(first["hint"], 0);
+    assert_eq!(first["length"], 32768);
+    assert_eq!(first["prot"], 3);
+    assert_eq!(first["flags"], 1);
+    assert!(first["fd"].as_i64().unwrap() >= 256);
+    assert_eq!(first["offset"], 0);
+    assert_eq!(first["shm_suffix"], true);
+    assert!(first["address"].as_u64().unwrap() > 0);
+    assert!(first["errno"].is_null());
+
+    let stream = |e: &mut Engine, class: &str| {
+        let path = e.heap.alloc_string("/fixture.db-shm".into()).unwrap();
+        let stream = e.heap.alloc_instance(class.into(), vec![]).unwrap();
+        let sig = "(Ljava/lang/String;)V";
+        e.invoke_instance(stream, "<init>", sig, &[Value::Obj(path)])
+            .unwrap();
+        stream
+    };
+    let check = |e: &mut Engine, expected: &[i32]| {
+        let input = stream(e, "Ljava/io/FileInputStream;");
+        for &byte in expected {
+            let got = e.invoke_instance(input, "read", "()I", &[]).unwrap();
+            assert_eq!(got, Value::Int(byte));
+        }
+        e.invoke_instance(input, "close", "()V", &[]).unwrap();
+    };
+    check(&mut e, &[71, 98]);
+    let output = stream(&mut e, "Ljava/io/FileOutputStream;");
+    for byte in b"JK" {
+        let value = Value::Int(i32::from(*byte));
+        e.invoke_instance(output, "write", "(I)V", &[value]).unwrap();
+    }
+    e.invoke_instance(output, "close", "()V", &[]).unwrap();
+    let finish = e.invoke_static(C, "mapFinish", "()I", &[]).unwrap();
+    assert_eq!(finish, Value::Int(0));
+    check(&mut e, &[74, 77, -1]);
+    let state = e.native_report();
+    assert!(state["missing_imports"].as_array().unwrap().is_empty());
+    let fault = e.invoke_static(C, "mapPeek", "()I", &[]).unwrap_err();
+    assert!(matches!(fault, VmExit::Error(e) if e.code == "NATIVE_FAULT"));
+}
+
+#[test]
+fn arm64_mmap_whole_pages_past_truncated_eof_fault() {
+    let mut e = engine("arm64-v8a");
+    let start = e.invoke_static(C, "mapStart", "()I", &[]).unwrap();
+    assert_eq!(start, Value::Int(0));
+    let fault = e.invoke_static(C, "mapTruncated", "()I", &[]).unwrap_err();
+    assert!(matches!(fault, VmExit::Error(e) if e.code == "NATIVE_FAULT"));
+}
+
+#[test]
+fn arm64_mmap_offset_private_copy_and_errno() {
+    let mut e = engine("arm64-v8a");
+    let before = e.native_report()["instructions"].as_u64().unwrap();
+    let result = e.invoke_static(C, "mapOffset", "()I", &[]).unwrap();
+    assert_eq!(result, Value::Int(0));
+    let state = e.native_report();
+    assert_eq!(state["first_mmap"]["offset"], 4096);
+    assert_eq!(state["first_mmap"]["length"], 2);
+    assert!(state["instructions"].as_u64().unwrap() > before);
+    assert!(state["missing_imports"].as_array().unwrap().is_empty());
+}
+
+#[test]
+fn arm64_mmap_read_only_rejects_guest_stores() {
+    let mut e = engine("arm64-v8a");
+    let fault = e.invoke_static(C, "mapReadOnly", "()I", &[]).unwrap_err();
+    assert!(matches!(fault, VmExit::Error(e) if e.code == "NATIVE_FAULT"));
+    let state = e.native_report();
+    assert_eq!(state["first_mmap"]["prot"], 1);
+    assert!(state["first_mmap"]["address"].is_u64());
 }
 
 #[test]
