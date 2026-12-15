@@ -529,6 +529,29 @@ jobs:
                           row['draw_warnings'] = [s.splitlines()[0][:240] for s in texts if s.startswith('warning:')]
                       print('MCP trace:', json.dumps(row, ensure_ascii=True)[:3000])
           PY
+      - name: Cold-launch NewPipe and verify confirmation and BACK independently
+        run: |
+          set -euo pipefail
+          mkdir -p target/newpipe-dialog-mcp
+          docker run --rm --network none --read-only --tmpfs /tmp --cap-drop ALL \
+            --user "$(id -u):$(id -g)" --workdir /run \
+            --volume "$GITHUB_WORKSPACE/scripts:/scripts:ro" \
+            --volume "$GITHUB_WORKSPACE/data:/run/data:ro" \
+            --volume "$GITHUB_WORKSPACE/target/debug/rd:/run/rd:ro" \
+            --volume "$GITHUB_WORKSPACE/target/native-worker:/native-worker:ro" \
+            --volume "$GITHUB_WORKSPACE/golden-apks/cache:/apks:ro" \
+            --volume "$GITHUB_WORKSPACE/target/newpipe-dialog-mcp:/evidence" \
+            --env PYTHONPATH=/native-worker --env RD_NATIVE_PYTHON=python3 \
+            --env PYTHONDONTWRITEBYTECODE=1 rd-alpine \
+            sh -ec 'test ! -e /dev/kvm; test "$(uname -m)" = aarch64;
+              exec python3 /scripts/newpipe-dialog-mcp.py --rd /run/rd --apks /apks --out /evidence'
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        if: always()
+        with:
+          name: newpipe-dialog-alpine-arm64-mcp
+          path: target/newpipe-dialog-mcp/
+          if-no-files-found: error
+          retention-days: 7
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         if: always()
         with:
