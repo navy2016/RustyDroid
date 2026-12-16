@@ -39,6 +39,24 @@ impl Engine {
     }
 
     pub fn set_runtime_sdk(&mut self, runtime_sdk: u32) {
+        use crate::android_build::{BUILD, VERSION};
+        if self.runtime_sdk == runtime_sdk {
+            return;
+        }
+        if self.cp.find_class(VERSION).is_none() {
+            for field in [
+                "SDK_INT",
+                "SDK",
+                "RELEASE",
+                "RELEASE_OR_CODENAME",
+                "RELEASE_OR_PREVIEW_DISPLAY",
+            ] {
+                self.statics.remove(&(VERSION.into(), field.into()));
+            }
+        }
+        if self.cp.find_class(BUILD).is_none() {
+            self.statics.remove(&(BUILD.into(), "FINGERPRINT".into()));
+        }
         // Cached SDK constants otherwise outlive their public field metadata.
         let device = crate::android_media::DEVICE;
         if runtime_sdk < self.runtime_sdk && self.cp.find_class(device).is_none() {

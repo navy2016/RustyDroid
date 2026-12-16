@@ -745,8 +745,23 @@ pub enum ArscVal {
 pub struct ArscEntry {
     pub name: String,
     pub val: ArscVal,
-    /// issue #47: config da entrada — None = default; Some("pt") = locale.
     pub lang: Option<String>,
+    pub sdk: u16,
+}
+
+impl ArscEntry {
+    fn qualifiers(&self) -> (Option<&str>, u16) {
+        (self.lang.as_deref(), self.sdk)
+    }
+}
+
+// 同名资源的所有配置共用一个索引，须按名称首次出现的顺序分配，避免后续资源的 ID 错位。
+fn entry_names(entries: &[ArscEntry]) -> impl Iterator<Item = &str> {
+    let mut seen = std::collections::BTreeSet::new();
+    entries
+        .iter()
+        .map(|e| e.name.as_str())
+        .filter(move |&name| seen.insert(name))
 }
 
 #[derive(Default)]
@@ -785,7 +800,7 @@ impl ArscFix {
     pub fn resid_of(&self, t: &str, name: &str) -> u32 {
         let ti = self.types.iter().position(|(n, _)| *n == t).expect("tipo") as u32 + 1;
         let es = &self.types.iter().find(|(n, _)| *n == t).unwrap().1;
-        let ei = es.iter().position(|e| e.name == name).expect("entrada") as u32;
+        let ei = entry_names(es).position(|n| n == name).expect("entrada") as u32;
         0x7F00_0000 | (ti << 16) | ei
     }
 
@@ -794,6 +809,7 @@ impl ArscFix {
             name: name.to_string(),
             val: ArscVal::Int(0),
             lang: None,
+            sdk: 0,
         });
         self.resid_of("layout", name)
     }
@@ -809,6 +825,7 @@ impl ArscFix {
             name: name.to_string(),
             val: ArscVal::Str(path),
             lang: None,
+            sdk: 0,
         });
         self.resid_of("menu", name)
     }
@@ -824,6 +841,7 @@ impl ArscFix {
             name: name.to_string(),
             val: ArscVal::Str(path),
             lang: None,
+            sdk: 0,
         });
         self.resid_of("layout", name)
     }
@@ -845,11 +863,16 @@ impl ArscFix {
             name: name.to_string(),
             val: ArscVal::Str(path),
             lang: None,
+            sdk: 0,
         });
         self.resid_of(kind, name)
     }
 
     pub fn add_string(&mut self, name: &str, value: &str) -> u32 {
+        self.add_string_sdk(name, value, 0)
+    }
+
+    pub fn add_string_sdk(&mut self, name: &str, value: &str, sdk: u16) -> u32 {
         if !self.values.iter().any(|v| v == value) {
             self.values.push(value.to_string());
         }
@@ -857,6 +880,7 @@ impl ArscFix {
             name: name.to_string(),
             val: ArscVal::Str(value.to_string()),
             lang: None,
+            sdk,
         });
         self.resid_of("string", name)
     }
@@ -871,6 +895,7 @@ impl ArscFix {
             name: name.to_string(),
             val: ArscVal::Str(value.to_string()),
             lang: Some(lang.to_string()),
+            sdk: 0,
         });
         self.resid_of("string", name)
     }
@@ -880,6 +905,7 @@ impl ArscFix {
             name: name.to_string(),
             val: ArscVal::Int(0),
             lang: None,
+            sdk: 0,
         });
         self.resid_of("id", name)
     }
@@ -890,6 +916,7 @@ impl ArscFix {
             name: name.to_string(),
             val: ArscVal::Dim(((dp as u32) << 8) | 1), // unit 1 = DIP
             lang: None,
+            sdk: 0,
         });
         self.resid_of("dimen", name)
     }
@@ -900,6 +927,7 @@ impl ArscFix {
             name: name.to_string(),
             val: ArscVal::Bool(value),
             lang: None,
+            sdk: 0,
         });
         self.resid_of("bool", name)
     }
@@ -926,6 +954,7 @@ impl ArscFix {
             name: name.to_string(),
             val: ArscVal::Int(0),
             lang: None,
+            sdk: 0,
         });
         self.resid_of("attr", name)
     }
@@ -936,6 +965,7 @@ impl ArscFix {
             name: name.to_string(),
             val: ArscVal::Int(argb as i32),
             lang: None,
+            sdk: 0,
         });
         self.resid_of("color", name)
     }
@@ -946,6 +976,7 @@ impl ArscFix {
             name: name.to_string(),
             val: ArscVal::Style { parent, items },
             lang: None,
+            sdk: 0,
         });
         self.resid_of("style", name)
     }
@@ -970,23 +1001,8 @@ impl ArscFix {
         let mut type_chunks = Vec::new();
         for (i, (_, entries)) in self.types.iter().enumerate() {
             let type_id = (i + 1) as u8;
-            // issue #47: entry index é por NAME ÚNICO — o mesmo name em 2
-            // configs = o MESMO res_id com valores por config (como o aapt
-            // emite); antes cada add_* criava index novo e a config pt virava
-            // resid DIFERENTE em vez de segunda config do mesmo id
-            let mut names: Vec<&str> = Vec::new();
-            for e in entries {
-                if !names.contains(&e.name.as_str()) {
-                    names.push(&e.name);
-                }
-            }
-            let mut config_default = vec![0u8; 28];
-            config_default[0..4].copy_from_slice(&28u32.to_le_bytes()); // size
-            let mut config_lang = vec![0u8; 28];
-            config_lang[0..4].copy_from_slice(&28u32.to_le_bytes());
-            config_lang[8..10].copy_from_slice(b"pt"); // language (ResTable_config@8)
+            let names: Vec<_> = entry_names(entries).collect();
             let cheader: u16 = 20 + 28; // header + config (28 bytes)
-            let has_lang = entries.iter().any(|e| e.lang.is_some());
 
             // issue #47: typeSpec (0x0202) antes do type — o aapt real emite um
             // por type id (flags de entrada); o parser pula, mas o fixture
@@ -1004,18 +1020,23 @@ impl ArscFix {
             }
             type_chunks.push(spec);
 
-            // variantes de config: default + locale (NO_ENTRY onde ausente)
-            let mut variants: Vec<(&[u8], bool)> = vec![(&config_default, false)];
-            if has_lang {
-                variants.push((&config_lang, true));
+            let mut variants = std::collections::BTreeSet::from([(None, 0u16)]);
+            for entry in entries {
+                variants.insert(entry.qualifiers());
             }
-            for (config, want_lang) in variants {
+            for (lang, sdk) in variants {
+                let mut config = [0u8; 28];
+                config[0..4].copy_from_slice(&28u32.to_le_bytes());
+                if let Some(lang) = lang {
+                    config[8..10].copy_from_slice(lang.as_bytes());
+                }
+                config[24..26].copy_from_slice(&sdk.to_le_bytes());
                 let mut offsets = Vec::new();
                 let mut body = Vec::new();
                 for n in &names {
                     let Some(e) = entries
                         .iter()
-                        .find(|e| e.name == *n && e.lang.is_some() == want_lang)
+                        .find(|e| e.name == *n && e.qualifiers() == (lang, sdk))
                     else {
                         offsets.push(0xFFFF_FFFFu32); // NO_ENTRY
                         continue;
@@ -1058,7 +1079,7 @@ impl ArscFix {
                 c.extend((names.len() as u32).to_le_bytes()); // entryCount
                 let entries_start = cheader as u32 + (offsets.len() as u32) * 4;
                 c.extend(entries_start.to_le_bytes());
-                c.extend_from_slice(config);
+                c.extend_from_slice(&config);
                 c.extend(offsets.iter().flat_map(|o| o.to_le_bytes()));
                 c.extend(&body);
                 let csz = c.len() as u32;

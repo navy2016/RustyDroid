@@ -344,7 +344,7 @@ impl Engine {
                 .filter(|o| matches!(o, 1 | 2)),
             night: Some(st.dark_mode),
             density: (dpi.is_finite() && dpi > 0.0).then_some(dpi.min(65_000.0) as u16),
-            sdk: u16::try_from(crate::android_build::sdk_int()).ok(),
+            sdk: u16::try_from(self.runtime_sdk).ok(),
         }
     }
 }

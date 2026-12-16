@@ -302,6 +302,76 @@ fn fixture() -> Engine {
     engine_of(&b)
 }
 
+const VERSION: &str = "Landroid/os/Build$VERSION;";
+const BUILD: &str = "Landroid/os/Build;";
+
+#[test]
+fn runtime_sdk_switch_updates_dex_and_existing_reflective_fields() {
+    let mut b = DexBuilder::new();
+    let cls = b.class("LCaso;", "Ljava/lang/Object;");
+    let access = ACC_PUBLIC | ACC_STATIC;
+    let sdk = b.field_idx(VERSION, "I", "SDK_INT");
+    let mut code = op21c(0x60, 0, sdk);
+    code.extend(op11x(0x0f, 0));
+    let body = b.code(1, 0, 0, code);
+    b.direct(cls, "level", "I", vec![], access, Some(body));
+    let string = "Ljava/lang/String;";
+    for (owner, field) in [(VERSION, "RELEASE"), (BUILD, "FINGERPRINT")] {
+        let id = b.field_idx(owner, string, field);
+        let mut code = op21c(0x62, 0, id);
+        code.extend(op11x(0x11, 0));
+        let body = b.code(1, 0, 0, code);
+        b.direct(cls, field, string, vec![], access, Some(body));
+    }
+    let mut e = engine_of(&b);
+    e.set_runtime_sdk(26);
+    let level = host_field(&mut e, VERSION, "SDK_INT");
+    let release = host_field(&mut e, VERSION, "RELEASE");
+    let fingerprint = host_field(&mut e, BUILD, "FINGERPRINT");
+    let model = host_field(&mut e, BUILD, "MODEL");
+    let device = field_get(&mut e, model);
+    for (sdk, version) in [(26, "8.0.0"), (37, "17"), (36, "16"), (26, "8.0.0")] {
+        e.set_runtime_sdk(sdk);
+        let arg = [Value::Null];
+        let sig = "(Ljava/lang/Object;)I";
+        let reflected = e.invoke_instance(level, "getInt", sig, &arg).unwrap();
+        assert_eq!(reflected, Value::Int(sdk as i32));
+        assert_eq!(invoke(&mut e, "level", "()I", &[]).unwrap(), reflected);
+        let sig = "()Ljava/lang/String;";
+        let label = invoke(&mut e, "RELEASE", sig, &[]).unwrap();
+        assert_eq!(text_of(&e, &label), version);
+        assert_eq!(field_get(&mut e, release), label);
+        let id = invoke(&mut e, "FINGERPRINT", sig, &[]).unwrap();
+        assert!(text_of(&e, &id).contains(&format!(":{version}/")));
+        assert_eq!(field_get(&mut e, fingerprint), id);
+        assert_eq!(field_get(&mut e, model), device);
+    }
+}
+
+#[test]
+fn sdk_changes_preserve_dex_owned_build_statics() {
+    let mut b = DexBuilder::new();
+    let probe = b.class("LCaso;", "Ljava/lang/Object;");
+    let access = ACC_PUBLIC | ACC_STATIC;
+    for (owner, name, value) in [(VERSION, "SDK_INT", 101), (BUILD, "FINGERPRINT", 202)] {
+        let cls = b.class(owner, "Ljava/lang/Object;");
+        b.static_field(cls, name, "I", SVal::Int(value));
+        let field = b.field_idx(owner, "I", name);
+        let mut code = op21c(0x60, 0, field);
+        code.extend(op11x(0x0f, 0));
+        let body = b.code(1, 0, 0, code);
+        b.direct(probe, name, "I", vec![], access, Some(body));
+    }
+    let mut e = engine_of(&b);
+    for sdk in [26, 37, 36, 26] {
+        e.set_runtime_sdk(sdk);
+        for (name, value) in [("SDK_INT", 101), ("FINGERPRINT", 202)] {
+            let actual = invoke(&mut e, name, "()I", &[]).unwrap();
+            assert_eq!(actual, Value::Int(value));
+        }
+    }
+}
+
 // ── 1) Locale.* existem e têm os valores JDK (FALHA→PASSA) ─────────────────
 
 /// ANTES do fix: sget-object Locale.US → Null → getLanguage() em receiver

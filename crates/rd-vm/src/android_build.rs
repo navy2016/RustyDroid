@@ -6,11 +6,9 @@
 //! `Handler.class.getDeclaredConstructor(...)`), which a headless runtime
 //! cannot and should not emulate.
 //!
-//! The emulated platform defaults to API 34 (Android 14), the level whose
-//! behaviour the runtime models. `RD_SDK_INT` overrides it, which is useful
-//! to exercise an app's legacy branches deliberately. Device identity
-//! matches the virtual device profile (moto-e5 class), and `SUPPORTED_ABIS`
-//! lists the ABIs the NDK emulation executes.
+//! `RD_SDK_INT` 仅用于初始化，默认值为 API 34（Android 14）。同一进程中的引擎
+//! 可以独立切换 SDK，因此读取版本字段时不能再依赖进程环境变量。
+//! 设备标识对应 moto-e5 级别的虚拟设备，`SUPPORTED_ABIS` 表示 NDK 模拟器支持的 ABI。
 
 use crate::engine::Engine;
 use crate::err::VmExit;
@@ -42,7 +40,8 @@ fn release_for(sdk: i32) -> &'static str {
         33 => "13",
         34 => "14",
         35 => "15",
-        _ => "16",
+        36 => "16",
+        _ => "17",
     }
 }
 
@@ -58,7 +57,7 @@ pub(crate) fn host_static(
     owner: &str,
     field: &str,
 ) -> Result<Option<Value>, VmExit> {
-    let sdk = sdk_int();
+    let sdk = vm.runtime_sdk as i32;
     if owner == VERSION {
         return Ok(Some(match field {
             "SDK_INT" => Value::Int(sdk),
@@ -130,6 +129,38 @@ pub(crate) fn host_static(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    fn text(vm: &mut Engine, owner: &str, field: &str) -> String {
+        let value = vm.resolve_host_static(owner, field).unwrap();
+        let Some(Value::Obj(r)) = value else {
+            panic!("missing {owner}->{field}");
+        };
+        vm.heap.as_str(r).unwrap().to_owned()
+    }
+
+    #[test]
+    fn build_version_and_resources_follow_the_engine_sdk() {
+        let mut first = Engine::new(vec![], Default::default());
+        let mut other = Engine::new(vec![], Default::default());
+        other.set_runtime_sdk(26);
+        let old = other.resolve_host_static(VERSION, "RELEASE").unwrap();
+        for (sdk, release) in [(26, "8.0.0"), (37, "17"), (36, "16"), (26, "8.0.0")] {
+            first.set_runtime_sdk(sdk);
+            let level = first.resolve_host_static(VERSION, "SDK_INT").unwrap();
+            assert_eq!(level, Some(Value::Int(sdk as i32)));
+            assert_eq!(text(&mut first, VERSION, "SDK"), sdk.to_string());
+            for name in ["RELEASE", "RELEASE_OR_CODENAME", "RELEASE_OR_PREVIEW_DISPLAY"] {
+                assert_eq!(text(&mut first, VERSION, name), release);
+            }
+            let fingerprint = text(&mut first, BUILD, "FINGERPRINT");
+            assert!(fingerprint.contains(&format!(":{release}/")));
+            #[cfg(feature = "virtual-devices")]
+            assert_eq!(first.resource_device_config().sdk, Some(sdk as u16));
+            assert_eq!(text(&mut other, VERSION, "RELEASE"), "8.0.0");
+        }
+        other.set_runtime_sdk(26);
+        assert_eq!(other.resolve_host_static(VERSION, "RELEASE").unwrap(), old);
+    }
 
     #[test]
     fn release_names() {

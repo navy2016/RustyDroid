@@ -2019,6 +2019,30 @@ fn layout_dimension_overflow_is_typed_error() {
 
 // ── issue #47: fixture fiel ao aapt (typeSpec, 2 configs, layout-land)
 
+#[test]
+fn shared_apk_selects_versioned_strings_per_engine_after_sdk_switches() {
+    use common::apkfix::{build_apk_sdk, ArscFix};
+
+    let mut table = ArscFix::new();
+    let label = table.add_string("label", "base");
+    assert_eq!(table.add_string_sdk("label", "v37", 37), label);
+    assert_eq!(table.add_string_sdk("label", "v36", 36), label);
+    let other = table.add_string("other", "unchanged");
+    let bytes = build_apk_sdk("com.test", "LMain;", table.build(), vec![], 26, 37);
+    let apk = std::sync::Arc::new(rd_apk::Apk::from_bytes(bytes).unwrap());
+    let mut first = rd_vm::Engine::new(vec![], Default::default());
+    let mut second = rd_vm::Engine::new(vec![], Default::default());
+    first.set_resources_arc(apk.clone());
+    second.set_resources_arc(apk);
+    second.set_runtime_sdk(36);
+    for (sdk, expected) in [(26, "base"), (37, "v37"), (36, "v36"), (35, "base")] {
+        first.set_runtime_sdk(sdk);
+        assert_eq!(first.resolve_string(label).unwrap(), expected);
+        assert_eq!(first.resolve_string(other).unwrap(), "unchanged");
+        assert_eq!(second.resolve_string(label).unwrap(), "v36");
+    }
+}
+
 /// resources.arsc com 2 configs (default + locale "pt") e typeSpec: o parser
 /// entrega as DUAS variantes no modelo e o resolve sem config-alvo escolhe a
 /// default (menos específica — comportamento documentado; a escolha por
