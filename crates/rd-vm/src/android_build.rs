@@ -149,7 +149,11 @@ mod tests {
             let level = first.resolve_host_static(VERSION, "SDK_INT").unwrap();
             assert_eq!(level, Some(Value::Int(sdk as i32)));
             assert_eq!(text(&mut first, VERSION, "SDK"), sdk.to_string());
-            for name in ["RELEASE", "RELEASE_OR_CODENAME", "RELEASE_OR_PREVIEW_DISPLAY"] {
+            for name in [
+                "RELEASE",
+                "RELEASE_OR_CODENAME",
+                "RELEASE_OR_PREVIEW_DISPLAY",
+            ] {
                 assert_eq!(text(&mut first, VERSION, name), release);
             }
             let fingerprint = text(&mut first, BUILD, "FINGERPRINT");
