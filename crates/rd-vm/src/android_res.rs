@@ -721,7 +721,7 @@ fn alloc_vector(
     Ok(Some(Value::Obj(d)))
 }
 
-fn value_of(vm: &Engine, id: i32) -> Result<ResolvedValue, VmExit> {
+pub(crate) fn value_of(vm: &Engine, id: i32) -> Result<ResolvedValue, VmExit> {
     if let Some(v) = framework_color(id as u32) {
         return Ok(v);
     }

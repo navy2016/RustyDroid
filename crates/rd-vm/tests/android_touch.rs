@@ -235,6 +235,145 @@ fn up_without_down_does_not_perform_click() {
 }
 
 #[test]
+fn seek_bar_dex_listener_observes_committed_values_origin_and_tracking_order() {
+    const BAR: &str = "Landroid/widget/SeekBar;";
+    const BASE: &str = "Landroid/widget/ProgressBar;";
+    const PROBE: &str = "LSeekProbe;";
+    const LISTENER: &str = "Landroid/widget/SeekBar$OnSeekBarChangeListener;";
+    let mut b = DexBuilder::new();
+    let cls = b.class(PROBE, "Ljava/lang/Object;");
+    let fields = ["trace", "value", "user", "observed"];
+    let [trace, value, user, observed] = fields.map(|name| {
+        b.instance_field(cls, name, "I");
+        b.field_idx(PROBE, "I", name)
+    });
+    let set = b.proto_idx("V", vec!["I".into()]);
+    let max = b.method_idx(BASE, set, "setMax");
+    let progress = b.method_idx(BASE, set, "setProgress");
+    let get = b.proto_idx("I", vec![]);
+    let read = b.method_idx(BASE, get, "getProgress");
+    let set = b.proto_idx("V", vec![LISTENER.into()]);
+    let listen = b.method_idx(BAR, set, "setOnSeekBarChangeListener");
+    // 进度方法的声明类是父类，监听器的声明类是子类。
+    let mut bind = op21c(0x1f, 2, b.type_idx(BAR));
+    bind.extend(op21s(0x13, 0, 100));
+    bind.extend(op35c(0x6e, 2, max, [2, 0, 0, 0, 0]));
+    bind.extend(op21s(0x13, 0, 150));
+    bind.extend(op35c(0x6e, 2, progress, [2, 0, 0, 0, 0]));
+    bind.extend(op35c(0x6e, 1, read, [2, 0, 0, 0, 0]));
+    bind.extend(op11x(0x0a, 0));
+    bind.extend(op35c(0x6e, 2, listen, [2, 1, 0, 0, 0]));
+    bind.extend(op11x(0x0f, 0));
+    b.r#virtual(
+        cls,
+        "bind",
+        "I",
+        vec!["Landroid/view/View;"],
+        ACC_PUBLIC,
+        Some(b.code(3, 2, 2, bind)),
+    );
+    // 每个回调追加一位，重复通知和顺序错误都会改变结果。
+    for (name, digit) in [
+        ("onStartTrackingTouch", 1),
+        ("onProgressChanged", 2),
+        ("onStopTrackingTouch", 3),
+    ] {
+        let mut code = op22c(0x52, 0, 1, trace);
+        code.extend(op22b(0xda, 0, 0, 10));
+        code.extend(op22b(0xd8, 0, 0, digit));
+        code.extend(op22c(0x59, 0, 1, trace));
+        let mut params = vec![BAR];
+        if digit == 2 {
+            params.extend(["I", "Z"]);
+            code.extend(op22c(0x59, 3, 1, value));
+            code.extend(op22c(0x59, 4, 1, user));
+            code.extend(op35c(0x6e, 1, read, [2, 0, 0, 0, 0]));
+            code.extend(op11x(0x0a, 0));
+            code.extend(op22c(0x59, 0, 1, observed));
+        }
+        code.extend(op10x(0x0e));
+        let ins = 1 + params.len() as u16;
+        let body = b.code(ins + 1, ins, 1, code);
+        b.r#virtual(cls, name, "V", params, ACC_PUBLIC, Some(body));
+    }
+    let mut vm = engine_of(&b);
+    let listener = vm.new_dex_instance_pub(PROBE).unwrap();
+    let bar = view_of(&mut vm, BAR);
+    let sig = "(Landroid/view/View;)I";
+    let bind = vm.invoke_instance(listener, "bind", sig, &[Value::Obj(bar)]);
+    assert_eq!(bind.unwrap(), Value::Int(100));
+    let state = |vm: &Engine| {
+        fields.map(|name| {
+            let field = vm.heap.get_field(listener, name).unwrap();
+            field.as_int().unwrap()
+        })
+    };
+    let args = [Value::Int(75), Value::Int(1)];
+    vm.invoke_instance(bar, "setProgress", "(IZ)V", &args)
+        .unwrap();
+    vm.invoke_instance(bar, "setProgress", "(I)V", &args[..1])
+        .unwrap();
+    assert_eq!(state(&vm), [2, 75, 0, 75]);
+    let bounds = [0, 0, 120, 48].map(Value::Int);
+    let layout = vm.invoke_instance(bar, "layout", "(IIII)V", &bounds);
+    layout.unwrap();
+    let padding = [10, 0, 10, 0].map(Value::Int);
+    vm.invoke_instance(bar, "setPadding", "(IIII)V", &padding)
+        .unwrap();
+    assert!(dispatch(&mut vm, bar, 0, 3.0, 12.0));
+    assert_eq!(state(&vm), [212, 0, 1, 0]);
+    assert!(dispatch(&mut vm, bar, 2, 35.0, 12.0));
+    assert_eq!(state(&vm), [2122, 25, 1, 25]);
+    assert!(dispatch(&mut vm, bar, 1, 118.0, 12.0));
+    assert_eq!(state(&vm), [212223, 100, 1, 100]);
+    assert!(dispatch(&mut vm, bar, 0, 110.0, 12.0));
+    assert!(dispatch(&mut vm, bar, 3, 10.0, 12.0));
+    assert!(!dispatch(&mut vm, bar, 1, 10.0, 12.0));
+    vm.invoke_instance(bar, "setEnabled", "(Z)V", &[Value::Int(0)])
+        .unwrap();
+    assert!(!dispatch(&mut vm, bar, 0, 10.0, 12.0));
+    let name = "setOnSeekBarChangeListener";
+    vm.invoke_instance(bar, name, &format!("({LISTENER})V"), &[Value::Int(0)])
+        .unwrap();
+    vm.invoke_instance(bar, "setProgress", "(I)V", &[Value::Int(8)])
+        .unwrap();
+    assert_eq!(state(&vm), [21222313, 100, 1, 100]);
+    let result = vm.invoke_instance(bar, "getProgress", "()I", &[]);
+    assert_eq!(result.unwrap(), Value::Int(8));
+    let plain = view_of(&mut vm, BASE);
+    let bad = vm.invoke_instance(listener, "bind", sig, &[Value::Obj(plain)]);
+    let cast = "Ljava/lang/ClassCastException;";
+    assert!(matches!(bad, Err(rd_vm::VmExit::Exception(e)) if e.class == cast));
+}
+
+#[test]
+fn seek_bar_rounds_half_steps_and_handles_the_full_integer_range() {
+    let mut vm = engine_of(&DexBuilder::new());
+    let bar = view_of(&mut vm, "Landroid/widget/SeekBar;");
+    let bounds = [0, 0, 120, 48].map(Value::Int);
+    let layout = vm.invoke_instance(bar, "layout", "(IIII)V", &bounds);
+    layout.unwrap();
+    let padding = [5, 0, 35, 0].map(Value::Int);
+    vm.invoke_instance(bar, "setPadding", "(IIII)V", &padding)
+        .unwrap();
+    for (min, max, x, expected) in [
+        (0, 100, 51.0, 58),
+        (i32::MIN, i32::MAX, 45.0, 0),
+        (i32::MIN, i32::MAX, 0.0, i32::MIN),
+        (i32::MIN, i32::MAX, 119.0, i32::MAX),
+    ] {
+        for (method, value) in [("setMin", min), ("setMax", max)] {
+            let args = [Value::Int(value)];
+            vm.invoke_instance(bar, method, "(I)V", &args).unwrap();
+        }
+        assert!(dispatch(&mut vm, bar, 0, x, 24.0));
+        assert!(dispatch(&mut vm, bar, 1, x, 24.0));
+        let progress = vm.invoke_instance(bar, "getProgress", "()I", &[]);
+        assert_eq!(progress.unwrap(), Value::Int(expected));
+    }
+}
+
+#[test]
 fn host_click_listener_fires_when_no_dex_perform_click_override() {
     let mut b = DexBuilder::new();
     let _view_cls = b.class("LTabLike2;", "Landroid/view/View;");

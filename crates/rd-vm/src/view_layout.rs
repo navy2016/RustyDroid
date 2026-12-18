@@ -1560,6 +1560,10 @@ pub(crate) fn instance_intrinsic(
             Some(Value::Obj(ev)) => Value::Int(host_dispatch_touch(vm, recv, *ev)? as i32),
             _ => Value::Int(0),
         },
+        ("onTouchEvent", TOUCH_SIG) if vm.is_seek_bar(recv) => match args.first() {
+            Some(Value::Obj(ev)) => Value::Int(i32::from(seek_touch(vm, recv, *ev)?)),
+            _ => Value::Int(0),
+        },
         ("onTouchEvent" | "onInterceptTouchEvent", TOUCH_SIG) => Value::Int(0),
         // AOSP ViewGroup.dispatchDraw (reached via `super.dispatchDraw`):
         // draw each visible child in order through the (overridable)
@@ -2314,6 +2318,57 @@ fn host_dispatch_touch_inner(vm: &mut Engine, v: ObjRef, ev: ObjRef) -> Result<b
     view_on_touch_event_default(vm, v, ev)
 }
 
+fn seek_touch(vm: &mut Engine, v: ObjRef, ev: ObjRef) -> Result<bool, VmExit> {
+    use crate::android_motion::{ACTION_DOWN, ACTION_MOVE, ACTION_UP};
+    const ACTION_CANCEL: i32 = 3;
+    const TRACKING: &str = "rd_seek_tracking";
+    const SIG: &str = "(Landroid/widget/SeekBar;)V";
+
+    let width = match vm.fw.get(v) {
+        Some(HostObj::View {
+            enabled: true, w, ..
+        }) => *w,
+        _ => {
+            vm.view_props.remove(&(v, TRACKING.into()));
+            return Ok(false);
+        }
+    };
+    let action = vm.heap.get_field(ev, "rd_action")?.as_int()? & 0xff;
+    if action == ACTION_DOWN {
+        if let Some(listener) = vm.seek_listener(v) {
+            vm.invoke_instance(listener, "onStartTrackingTouch", SIG, &[Value::Obj(v)])?;
+        }
+        set_prop(vm, v, TRACKING, 1);
+    } else if prop(vm, v, TRACKING) != Some(1) {
+        return Ok(false);
+    }
+    if matches!(action, ACTION_UP | ACTION_CANCEL) {
+        vm.view_props.remove(&(v, TRACKING.into()));
+    }
+    if matches!(action, ACTION_DOWN | ACTION_MOVE | ACTION_UP) {
+        let left = prop(vm, v, "paddingLeft").unwrap_or(0).max(0);
+        let right = prop(vm, v, "paddingRight").unwrap_or(0).max(0);
+        let track = width.saturating_sub(left).saturating_sub(right);
+        let (x, _) = crate::android_motion::xy(vm, ev);
+        if track > 0 && x.is_finite() {
+            let pos = (x.round() as i32).saturating_sub(left).clamp(0, track);
+            let track = i64::from(track);
+            let mut p = crate::framework::Progress::read(vm, v);
+            // 先按整像素定位，再用宽整数舍入，避免半格误差和 i32 跨度溢出。
+            let range = i64::from(p.max) - i64::from(p.min);
+            let delta = (i64::from(pos) * range + track / 2) / track;
+            p.value = (i64::from(p.min) + delta) as i32;
+            p.apply(vm, v, true)?;
+        }
+    }
+    if matches!(action, ACTION_UP | ACTION_CANCEL) {
+        if let Some(listener) = vm.seek_listener(v) {
+            vm.invoke_instance(listener, "onStopTrackingTouch", SIG, &[Value::Obj(v)])?;
+        }
+    }
+    Ok(true)
+}
+
 /// AOSP `View.onTouchEvent` default (the framework implementation reached
 /// when no DEX override resolves): CLICKABLE views consume DOWN/UP/CANCEL
 /// and run `performClick` on UP over an active press; others return false.
@@ -2324,6 +2379,9 @@ pub(crate) fn view_on_touch_event_default(
     v: ObjRef,
     ev: ObjRef,
 ) -> Result<bool, VmExit> {
+    if vm.is_seek_bar(v) {
+        return seek_touch(vm, v, ev);
+    }
     let clickable = matches!(
         vm.fw.get(v),
         Some(HostObj::View {

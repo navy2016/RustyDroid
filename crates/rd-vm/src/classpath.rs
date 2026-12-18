@@ -2011,6 +2011,13 @@ pub(crate) fn builtin_hierarchy(class: &str) -> Option<&'static [&'static str]> 
         "Landroid/widget/ImageButton;" => Some(IMAGEBUTTON),
         "Landroid/widget/Chronometer;" => Some(CHRONOMETER),
         "Landroid/widget/ProgressBar;" => Some(PROGRESSBAR),
+        "Landroid/widget/AbsSeekBar;" => Some(PROGRESSBAR),
+        "Landroid/widget/SeekBar;" => Some(&[
+            "Landroid/widget/AbsSeekBar;",
+            "Landroid/widget/ProgressBar;",
+            "Landroid/view/View;",
+            "Ljava/lang/Object;",
+        ]),
         "Landroid/widget/CompoundButton;" => Some(COMPOUND_BUTTON),
         "Landroid/widget/CheckBox;" => Some(COMPOUND_BUTTON),
         "Landroid/widget/RadioButton;" => Some(RADIO_BUTTON),

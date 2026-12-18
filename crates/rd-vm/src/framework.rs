@@ -56,6 +56,9 @@ pub const TEXTVIEW: &str = "Landroid/widget/TextView;";
 pub const BUTTON: &str = "Landroid/widget/Button;";
 const COMPOUND_BUTTON: &str = "Landroid/widget/CompoundButton;";
 pub(crate) const IMAGE_BUTTON: &str = "Landroid/widget/ImageButton;";
+pub(crate) const PROGRESS_BAR: &str = "Landroid/widget/ProgressBar;";
+pub(crate) const SEEK_BAR: &str = "Landroid/widget/SeekBar;";
+const SEEK_LISTENER_SIG: &str = "(Landroid/widget/SeekBar$OnSeekBarChangeListener;)V";
 const CHECKED_LISTENER_SIG: &str = "(Landroid/widget/CompoundButton$OnCheckedChangeListener;)V";
 pub const LINEARLAYOUT: &str = "Landroid/widget/LinearLayout;";
 pub(crate) const RELATIVE_LAYOUT: &str = "Landroid/widget/RelativeLayout;";
@@ -238,6 +241,56 @@ fn property_int(vm: &Engine, view: ObjRef, field: &str, default: i32) -> i32 {
         .get(&(view, field.to_string()))
         .and_then(|value| value.as_int().ok())
         .unwrap_or(default)
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub(crate) struct Progress {
+    pub min: i32,
+    pub max: i32,
+    pub value: i32,
+}
+
+impl Progress {
+    pub(crate) fn read(vm: &Engine, view: ObjRef) -> Self {
+        Self {
+            min: property_int(vm, view, "rd_progress_min", 0),
+            max: property_int(vm, view, "rd_progress_max", 100),
+            value: property_int(vm, view, "rd_progress", 0),
+        }
+    }
+
+    pub(crate) fn apply(mut self, vm: &mut Engine, v: ObjRef, user: bool) -> Result<(), VmExit> {
+        self.max = self.max.max(self.min);
+        self.value = self.value.clamp(self.min, self.max);
+        let old = Self::read(vm, v);
+        if self == old {
+            return Ok(());
+        }
+        // 监听器可以在回调中读取或再次修改进度，必须先写完状态。
+        for (key, before, after) in [
+            ("rd_progress_min", old.min, self.min),
+            ("rd_progress_max", old.max, self.max),
+            ("rd_progress", old.value, self.value),
+        ] {
+            if before != after {
+                vm.view_props.insert((v, key.into()), Value::Int(after));
+            }
+        }
+        if let Some(listener) = vm.seek_listener(v) {
+            let args = [
+                Value::Obj(v),
+                Value::Int(self.value),
+                Value::Int(i32::from(user)),
+            ];
+            vm.invoke_instance(
+                listener,
+                "onProgressChanged",
+                "(Landroid/widget/SeekBar;IZ)V",
+                &args,
+            )?;
+        }
+        Ok(())
+    }
 }
 
 fn layout_param_int(vm: &Engine, child: ObjRef, field: &str, default: i32) -> i32 {
@@ -1514,7 +1567,10 @@ impl Engine {
             if let HostObj::View { clickable, h, .. } = &mut v {
                 let image_button = self.cp.is_subtype(class, IMAGE_BUTTON);
                 *clickable = image_button || self.cp.is_subtype(class, COMPOUND_BUTTON);
-                if image_button || self.cp.is_subtype(class, TEXTVIEW) {
+                if image_button
+                    || self.cp.is_subtype(class, TEXTVIEW)
+                    || self.cp.is_subtype(class, SEEK_BAR)
+                {
                     *h = ROW_H;
                 }
             }
@@ -2266,6 +2322,9 @@ impl Engine {
                         }
                         return self.m8_click_dialog_button_view(t);
                     }
+                    if self.is_seek_bar(t) {
+                        return self.touch_sequence(root, &[(x, y)]);
+                    }
                     if self.touch_listener_of(t).is_some() {
                         let consumed = self.touch_sequence(root, &[(x, y)])?;
                         if !consumed
@@ -2331,6 +2390,9 @@ impl Engine {
             }
             return Ok(false);
         };
+        if self.is_seek_bar(target) {
+            return self.touch_sequence(content, &[(x, y)]);
+        }
         if self.touch_listener_of(target).is_some() {
             let consumed = self.touch_sequence(content, &[(x, y)])?;
             if !consumed
@@ -2492,6 +2554,29 @@ impl Engine {
         self.dispatch_click(view).map(Some)
     }
 
+    pub(crate) fn is_seek_bar(&self, view: ObjRef) -> bool {
+        self.cp
+            .is_subtype(self.heap.class_of(view).unwrap_or(VIEW), SEEK_BAR)
+    }
+
+    pub(crate) fn seek_bar_size(&self, view: ObjRef) -> (i32, i32) {
+        let size = |start, end| {
+            ROW_H
+                .saturating_add(property_int(self, view, start, 0).max(0))
+                .saturating_add(property_int(self, view, end, 0).max(0))
+        };
+        let width = size("paddingLeft", "paddingRight");
+        let height = size("paddingTop", "paddingBottom");
+        (width, height)
+    }
+
+    pub(crate) fn seek_listener(&self, view: ObjRef) -> Option<ObjRef> {
+        match self.view_props.get(&(view, "rd_seek_listener".into())) {
+            Some(Value::Obj(listener)) => Some(*listener),
+            _ => None,
+        }
+    }
+
     pub(crate) fn is_compound_button(&self, view: ObjRef) -> bool {
         let class = self.heap.class_of(view).unwrap_or(VIEW);
         self.cp.is_subtype(class, COMPOUND_BUTTON)
@@ -2584,7 +2669,8 @@ impl Engine {
             && start_t.is_some_and(|t| {
                 self.click_listener_of(t).is_some() || self.click_method_of(t).is_some()
             });
-        if !host_click && (!dex.is_empty() || root != content) {
+        let seek = start_t.is_some_and(|t| self.is_seek_bar(t));
+        if seek || (!host_click && (!dex.is_empty() || root != content)) {
             let pts: Vec<(i32, i32)> = (0..=STEPS)
                 .map(|i| {
                     let t = i as f32 / STEPS as f32;
@@ -4886,6 +4972,47 @@ fn call_host_instance_rooted(
                 .insert((recv, "view:backgroundColor".to_string()), color);
             Ok(Some(Value::Null))
         }
+        (SEEK_BAR, "setOnSeekBarChangeListener")
+            if sig == SEEK_LISTENER_SIG && vm.is_seek_bar(recv) =>
+        {
+            let [arg] = args else {
+                return Err(crate::err::vm_error("INVALID_ARG", "expected one listener").into());
+            };
+            let key = (recv, "rd_seek_listener".into());
+            if let Some(listener) = arg.as_ref()? {
+                vm.view_props.insert(key, Value::Obj(listener));
+            } else {
+                vm.view_props.remove(&key);
+            }
+            Ok(Some(Value::Null))
+        }
+        (PROGRESS_BAR, "getMin" | "getMax" | "getProgress")
+            if sig == "()I" && vm.cp.is_subtype(&recv_class, PROGRESS_BAR) =>
+        {
+            let p = Progress::read(vm, recv);
+            Ok(Some(Value::Int(match name {
+                "getMin" => p.min,
+                "getMax" => p.max,
+                _ => p.value,
+            })))
+        }
+        (PROGRESS_BAR, "setMin" | "setMax" | "setProgress")
+            if (sig == "(I)V" || (name == "setProgress" && sig == "(IZ)V"))
+                && vm.cp.is_subtype(&recv_class, PROGRESS_BAR) =>
+        {
+            let mut p = Progress::read(vm, recv);
+            let arg = args
+                .first()
+                .ok_or_else(|| crate::err::vm_error("INVALID_ARG", "expected progress"))?;
+            let value = arg.as_int()?;
+            match name {
+                "setMin" => p.min = value.min(p.max),
+                "setMax" => p.max = value.max(p.min),
+                _ => p.value = value,
+            }
+            p.apply(vm, recv, false)?;
+            Ok(Some(Value::Null))
+        }
         (COMPOUND_BUTTON, "isChecked") if sig == "()Z" && vm.is_compound_button(recv) => {
             Ok(Some(Value::Int(i32::from(vm.compound_checked(recv)))))
         }
@@ -5716,10 +5843,14 @@ fn call_host_instance_rooted(
                     resolve_measure_size(text_width, width_spec),
                     resolve_measure_size(text_height, height_spec),
                 )
+            } else if vm.is_seek_bar(recv) {
+                let (width, height) = vm.seek_bar_size(recv);
+                (
+                    resolve_measure_size(width.max(width_min), width_spec),
+                    resolve_measure_size(height.max(height_min), height_spec),
+                )
             } else if vm.cp.is_subtype(&recv_class, IMAGE_BUTTON)
-                || vm
-                    .cp
-                    .is_subtype(&recv_class, "Landroid/widget/ProgressBar;")
+                || vm.cp.is_subtype(&recv_class, PROGRESS_BAR)
             {
                 // The generic View default would expand a wrap-content icon or
                 // spinner to the entire AT_MOST viewport.

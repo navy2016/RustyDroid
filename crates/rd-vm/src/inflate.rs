@@ -867,7 +867,8 @@ fn view_desc_of(name: &str) -> Result<String, VmExit> {
         "RelativeLayout" => framework::RELATIVE_LAYOUT,
         "ViewStub" => VIEW_STUB,
         "Chronometer" => "Landroid/widget/Chronometer;",
-        "ProgressBar" => "Landroid/widget/ProgressBar;",
+        "ProgressBar" => framework::PROGRESS_BAR,
+        "SeekBar" => framework::SEEK_BAR,
         "RadioButton" => "Landroid/widget/RadioButton;",
         "RadioGroup" => "Landroid/widget/RadioGroup;",
         "ScrollView" => "Landroid/widget/ScrollView;",
@@ -895,6 +896,10 @@ fn apply_attrs(
     caps: AxisCaps,
     context: Option<ObjRef>,
 ) -> Result<(), VmExit> {
+    let class = vm.heap.class_of(r)?;
+    let progress_bar = vm.cp.is_subtype(class, framework::PROGRESS_BAR);
+    let mut progress = None;
+    let mut seek_padding = false;
     for a in &el.attrs {
         if !a.is_android() {
             continue; // app:/tools:/custom — fora do escopo M3
@@ -1009,6 +1014,33 @@ fn apply_attrs(
                     *vis = vis_state;
                 }
             }
+            "min" | "max" | "progress" if progress_bar => {
+                let integer = match &a.value {
+                    AttrValue::Reference(id) => {
+                        let resolved = crate::android_res::value_of(vm, *id as i32);
+                        match resolved {
+                            Ok(ResolvedValue::Integer(i)) => Some(i),
+                            _ => None,
+                        }
+                    }
+                    AttrValue::Int(_) | AttrValue::String(_) => a.as_i32(),
+                    _ => None,
+                };
+                let Some(value) = integer else {
+                    let name = &a.name;
+                    return Err(inflate_error(format!("android:{name} requires an integer")));
+                };
+                // 编译后的属性顺序不保证先给出上下限，收齐后再约束进度。
+                let p = progress.get_or_insert_with(|| framework::Progress::read(vm, r));
+                match a.name.as_str() {
+                    "min" => p.min = value,
+                    "max" => p.max = value,
+                    _ => p.value = value,
+                }
+            }
+            name if name.starts_with("padding") && vm.is_seek_bar(r) => {
+                seek_padding = true;
+            }
             "checked" if vm.is_compound_button(r) => {
                 let checked = match &a.value {
                     AttrValue::Reference(res) => ref_bool(vm, "checked", *res)?,
@@ -1092,6 +1124,40 @@ fn apply_attrs(
                 if std::env::var("RD_FW_DEBUG").is_ok() {
                     eprintln!("[fw] inflate: attr android:{other} ignorado no modelo headless M3");
                 }
+            }
+        }
+    }
+    if let Some(p) = progress {
+        p.apply(vm, r, false)?;
+    }
+    if seek_padding {
+        let size = |name, cap, default| layout_param_size(vm, &[el], name, cap, default);
+        let all = size("padding", caps.w.max(caps.h), 0)?;
+        let horizontal = size("paddingHorizontal", caps.w, all)?;
+        let vertical = size("paddingVertical", caps.h, all)?;
+        let left = size("paddingLeft", caps.w, horizontal)?;
+        let right = size("paddingRight", caps.w, horizontal)?;
+        let args = [
+            Value::Int(size("paddingStart", caps.w, left)?),
+            Value::Int(size("paddingTop", caps.h, vertical)?),
+            Value::Int(size("paddingEnd", caps.w, right)?),
+            Value::Int(size("paddingBottom", caps.h, vertical)?),
+        ];
+        let wrap = size("layout_height", caps.h, -2)? == -2;
+        let relative = ["paddingStart", "paddingEnd"]
+            .iter()
+            .any(|name| layout_param_attr(&[el], name).is_some());
+        let method = if relative {
+            "setPaddingRelative"
+        } else {
+            "setPadding"
+        };
+        vm.invoke_instance(r, method, "(IIII)V", &args)?;
+        // 纯宿主布局直接读取叶子高度，不经过 onMeasure。
+        if wrap {
+            let (_, height) = vm.seek_bar_size(r);
+            if let Some(framework::HostObj::View { h, .. }) = vm.fw.objects.get_mut(&r) {
+                *h = height.min(caps.h);
             }
         }
     }

@@ -715,6 +715,116 @@ fn checkbox_shorthand_inflates_with_checked_and_clickable_state() {
 }
 
 #[test]
+fn seek_bar_inflates_with_progress_hierarchy_padding_and_bounded_measurement() {
+    let bar = AxNode::new(
+        "SeekBar",
+        vec![
+            a(true, "id", AxVal::Ref(ID_TV as u32)),
+            a(true, "layout_width", AxVal::Int(-1)),
+            a(true, "layout_height", AxVal::Int(-2)),
+            a(true, "padding", AxVal::Dim { raw: 0x1801 }),
+        ],
+        vec![],
+    );
+    let root = AxNode::new("FrameLayout", vec![], vec![bar]);
+    let bytes = build_fixture(vec![("camera", root)]);
+    let mut vm = engine_of(&DexBuilder::new());
+    vm.set_resources(rd_apk::Apk::from_bytes(bytes).unwrap());
+    let activity = vm.new_instance("Landroid/app/Activity;").unwrap();
+    vm.fw.current_activity = Some(activity);
+    let layout = [Value::Int(LAYOUT_MAIN)];
+    vm.invoke_instance(activity, "setContentView", "(I)V", &layout)
+        .unwrap();
+    let find = "(I)Landroid/view/View;";
+    let id = [Value::Int(ID_TV)];
+    let view = vm.invoke_instance(activity, "findViewById", find, &id);
+    let bar = view.unwrap().as_ref().unwrap().unwrap();
+    let class = vm.heap.class_of(bar).unwrap();
+    assert_eq!(class, "Landroid/widget/SeekBar;");
+    assert!(vm.cp.is_subtype(class, "Landroid/widget/AbsSeekBar;"));
+    assert!(vm.cp.is_subtype(class, "Landroid/widget/ProgressBar;"));
+    assert!(vm.cp.is_subtype(class, "Landroid/view/View;"));
+    assert!(!vm.cp.is_subtype(class, "Landroid/view/ViewGroup;"));
+    let specs = [Value::Int(0x4000_0000 | 720), Value::Int(i32::MIN | 1440)];
+    let measure = vm.invoke_instance(bar, "measure", "(II)V", &specs);
+    measure.unwrap();
+    for (name, expected) in [
+        ("getMin", 0),
+        ("getMax", 100),
+        ("getProgress", 0),
+        ("getPaddingLeft", 48),
+        ("getPaddingRight", 48),
+        ("getMeasuredWidth", 720),
+        ("getMeasuredHeight", rd_vm::framework::ROW_H + 96),
+        ("getHeight", rd_vm::framework::ROW_H + 96),
+    ] {
+        let result = vm.invoke_instance(bar, name, "()I", &[]).unwrap();
+        assert_eq!(result, Value::Int(expected), "{name}");
+    }
+    let (w, _) = vm.viewport_px();
+    assert!(vm.touch_app(w / 2, 12).unwrap());
+    let progress = vm.invoke_instance(bar, "getProgress", "()I", &[]);
+    assert_eq!(progress.unwrap(), Value::Int(50));
+    vm.swipe_app(w / 2, 12, w - 1, 12, 160).unwrap();
+    let progress = vm.invoke_instance(bar, "getProgress", "()I", &[]);
+    assert_eq!(progress.unwrap(), Value::Int(100));
+}
+
+#[test]
+fn seek_bar_resolves_integer_ranges_before_clamping_and_rejects_wrong_types() {
+    let small = AxNode::new(
+        "SeekBar",
+        vec![
+            a(true, "max", AxVal::Int(4)),
+            a(true, "progress", AxVal::Int(2)),
+        ],
+        vec![],
+    );
+    let wide = AxNode::new(
+        "android.widget.SeekBar",
+        vec![
+            a(true, "progress", AxVal::Int(170)),
+            a(true, "min", AxVal::Int(120)),
+            a(true, "max", AxVal::Ref(0x010e_0000)),
+        ],
+        vec![],
+    );
+    let bytes = build_fixture(vec![("small", small), ("wide", wide)]);
+    let mut vm = engine_of(&DexBuilder::new());
+    vm.set_resources(rd_apk::Apk::from_bytes(bytes).unwrap());
+    for (id, min, max, initial) in [(LAYOUT_MAIN, 0, 4, 2), (LAYOUT_BAD, 120, 200, 170)] {
+        let bar = rd_vm::inflate::inflate_resource(&mut vm, id as u32).unwrap();
+        let get = |vm: &mut rd_vm::Engine, name: &str| {
+            let result = vm.invoke_instance(bar, name, "()I", &[]);
+            result.unwrap()
+        };
+        assert_eq!(get(&mut vm, "getMin"), Value::Int(min));
+        assert_eq!(get(&mut vm, "getMax"), Value::Int(max));
+        assert_eq!(get(&mut vm, "getProgress"), Value::Int(initial));
+        for (name, input, expected) in [
+            ("setProgress", i32::MIN, min),
+            ("setProgress", i32::MAX, max),
+            ("setMax", initial, initial),
+            ("setMin", i32::MAX, initial),
+            ("setMax", i32::MIN, initial),
+        ] {
+            let args = [Value::Int(input)];
+            vm.invoke_instance(bar, name, "(I)V", &args).unwrap();
+            assert_eq!(get(&mut vm, "getProgress"), Value::Int(expected));
+        }
+        assert_eq!(get(&mut vm, "getMin"), Value::Int(initial));
+        assert_eq!(get(&mut vm, "getMax"), Value::Int(initial));
+    }
+    let attrs = vec![a(true, "max", AxVal::Ref(S_HELLO as u32))];
+    let invalid = AxNode::new("SeekBar", attrs, vec![]);
+    let bytes = build_fixture(vec![("invalid", invalid)]);
+    let mut vm = engine_of(&DexBuilder::new());
+    vm.set_resources(rd_apk::Apk::from_bytes(bytes).unwrap());
+    let err = rd_vm::inflate::inflate_resource(&mut vm, LAYOUT_MAIN as u32).unwrap_err();
+    assert!(matches!(err, VmExit::Error(e) if e.code == "INFLATE" && e.cause.contains("max")));
+}
+
+#[test]
 fn scroll_progress_and_radio_shorthands_inflate_as_host_views() {
     let radio_group = AxNode::new(
         "RadioGroup",
