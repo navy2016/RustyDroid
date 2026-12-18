@@ -86,6 +86,32 @@ fn base64_output_stream_incrementally_encodes_and_finishes_on_close() {
 }
 
 #[test]
+fn nested_base64_input_streams_delegate_available_and_close() {
+    let mut vm = engine_of(&DexBuilder::new());
+    let encoded = byte_array(&mut vm, &[b'A'; 256]);
+    let mut input = instance(&mut vm, BAIS);
+    vm.invoke_instance(input, "<init>", "([B)V", &[encoded])
+        .unwrap();
+    let ctor = "(Ljava/io/InputStream;I)V";
+    let mut streams = Vec::new();
+    for expected in [192, 144, 108, 81] {
+        let next = instance(&mut vm, B64_IN);
+        let args = [Value::Obj(input), Value::Int(0)];
+        vm.invoke_instance(next, "<init>", ctor, &args).unwrap();
+        let available = vm.invoke_instance(next, "available", "()I", &[]);
+        assert_eq!(available.unwrap(), Value::Int(expected));
+        streams.push(next);
+        input = next;
+    }
+    vm.invoke_instance(input, "close", "()V", &[]).unwrap();
+    for stream in streams {
+        let result = vm.invoke_instance(stream, "available", "()I", &[]);
+        let io = "Ljava/io/IOException;";
+        assert!(matches!(result, Err(rd_vm::VmExit::Exception(e)) if e.class == io));
+    }
+}
+
+#[test]
 fn base64_input_stream_decodes_wrapped_bytes_with_offsets() {
     let mut engine = engine_of(&DexBuilder::new());
     let encoded = byte_array(&mut engine, b"aGVs\nbG8=");

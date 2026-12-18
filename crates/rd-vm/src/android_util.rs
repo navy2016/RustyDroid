@@ -1412,7 +1412,7 @@ fn base64_static(vm: &mut Engine, name: &str, args: &[Value]) -> Result<Option<V
     }))
 }
 
-const BASE64_INPUT_STREAM: &str = "Landroid/util/Base64InputStream;";
+pub(crate) const BASE64_INPUT_STREAM: &str = "Landroid/util/Base64InputStream;";
 const BASE64_OUTPUT_STREAM: &str = "Landroid/util/Base64OutputStream;";
 const B64_STREAM_FLAGS: &str = "rd_b64_flags";
 const B64_STREAM_CLOSED: &str = "rd_b64_closed";
@@ -1795,7 +1795,7 @@ fn base64_input_refill(vm: &mut Engine, recv: ObjRef) -> Result<Vec<u8>, VmExit>
     }
 }
 
-fn base64_input_stream(
+pub(crate) fn base64_input_stream(
     vm: &mut Engine,
     name: &str,
     sig: &str,

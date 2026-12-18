@@ -817,6 +817,10 @@ fn call_static_intrinsic_rooted(
         ("Ljava/lang/Runtime;", "getRuntime", "()Ljava/lang/Runtime;") => {
             Ok(Some(Value::Obj(vm.runtime_obj()?)))
         }
+        ("Ljava/lang/System;", "gc", "()V") => {
+            vm.request_guest_gc();
+            Ok(Some(Value::Null))
+        }
         (MATH, "abs", "(I)I") => Ok(Some(Value::Int(args[0].as_int()?.wrapping_abs()))),
         (MATH, "abs", "(J)J") => Ok(Some(Value::Long(args[0].as_long()?.wrapping_abs()))),
         (MATH, "abs", "(F)F") => Ok(Some(Value::Float(args[0].as_float()?.abs()))),
@@ -6101,6 +6105,12 @@ fn instance_intrinsic_dispatch(
     recv: crate::heap::ObjRef,
     args: &[Value],
 ) -> Result<Option<Value>, VmExit> {
+    // 输入流可逐层委托，避免每层都保留完整分派函数的栈帧。子类仍走原解析路径。
+    if recv_class == crate::android_util::BASE64_INPUT_STREAM && mref_class == recv_class {
+        if let Some(v) = crate::android_util::base64_input_stream(vm, name, sig, recv, args)? {
+            return Ok(Some(v));
+        }
+    }
     // android.media SoundPool / AudioAttributes (silent headless audio).
     if let Some(v) = crate::android_media::instance(vm, recv_class, name, sig, recv, args)? {
         return Ok(Some(v));
@@ -7089,7 +7099,11 @@ fn instance_intrinsic_core(
         (_, "freeMemory", "()J") if mref_class == "Ljava/lang/Runtime;" => Ok(Some(Value::Long(
             vm.heap.budget().saturating_sub(vm.heap.used()) as i64,
         ))),
-        (_, "gc", "()V") | (_, "runFinalization", "()V") if mref_class == "Ljava/lang/Runtime;" => {
+        (_, "gc", "()V") if mref_class == "Ljava/lang/Runtime;" => {
+            vm.request_guest_gc();
+            Ok(Some(Value::Null))
+        }
+        (_, "runFinalization", "()V") if mref_class == "Ljava/lang/Runtime;" => {
             Ok(Some(Value::Null))
         }
         // Métodos de Class host: só sem declaração DEX (app não define

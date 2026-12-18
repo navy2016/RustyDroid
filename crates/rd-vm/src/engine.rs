@@ -89,6 +89,8 @@ const FRAME_COST_BYTES: usize = 4 * 1024;
 /// layout/transição (4–6 níveis) em threads de 2 MiB.
 const HOST_FRAME_COST_BYTES: usize = 96 * 1024;
 const HOST_NEXT_FRAME_RESERVE: usize = 256 * 1024;
+// 映射可能包含相邻匿名内存，缺少显式栈大小时按 2 MiB 线程为纯宿主递归留出余量。
+const UNHINTED_HOST_BUDGET: usize = 2 * 1024 * 1024 - NATIVE_STACK_HEADROOM;
 /// Nº mínimo de frames que o teto derivado do orçamento pode impor. Evita que
 /// uma pilha minúscula produza um teto degenerado (0/1 frame) que rejeitaria
 /// até uma chamada trivial; com 16 frames × ~4 KiB = 64 KiB, ainda cabe numa
@@ -410,6 +412,8 @@ pub struct Engine {
     /// Mark-sweep collector statistics (`gc.rs`).
     pub(crate) gc_stats: crate::gc::GcStats,
     pub(crate) gc_slots_after: usize,
+    pub(crate) guest_gc_pending: bool,
+    pub(crate) next_guest_gc_fuel: u64,
     pub(crate) gc_frames: Vec<Vec<crate::heap::ObjRef>>,
     host_depth: usize,
     stack_size_hint: Option<usize>,
@@ -551,6 +555,8 @@ impl Engine {
             content: Default::default(),
             gc_stats: Default::default(),
             gc_slots_after: 0,
+            guest_gc_pending: false,
+            next_guest_gc_fuel: 0,
             gc_frames: Vec::new(),
             host_depth: 0,
             stack_size_hint: None,
@@ -943,8 +949,13 @@ impl Engine {
         } else {
             HOST_NEXT_FRAME_RESERVE
         };
+        let budget = if !count_vm_frame && self.depth == 0 && self.stack_size_hint.is_none() {
+            self.entry_stack_budget.min(UNHINTED_HOST_BUDGET)
+        } else {
+            self.entry_stack_budget
+        };
         let projected_bytes = used_bytes.saturating_add(next_reserve);
-        let stack_exceeded = self.entry_sp != 0 && projected_bytes >= self.entry_stack_budget;
+        let stack_exceeded = self.entry_sp != 0 && projected_bytes >= budget;
         // #313/#637: a medição do SP (com folga `next_reserve` antes do salto)
         // continua sendo a fonte real. A estimativa ponderada complementa esse
         // guard em builds com frames pequenos para que ciclos host→host parem
@@ -959,8 +970,7 @@ impl Engine {
             .saturating_mul(FRAME_COST_BYTES)
             .saturating_add(self.host_depth.saturating_mul(HOST_FRAME_COST_BYTES))
             .saturating_add(next_frame_cost);
-        let estimated_stack_exceeded =
-            self.entry_sp != 0 && estimated_stack_bytes >= self.entry_stack_budget;
+        let estimated_stack_exceeded = self.entry_sp != 0 && estimated_stack_bytes >= budget;
         if combined >= self.config.max_depth
             || combined >= self.entry_depth_cap
             || stack_exceeded
@@ -1902,6 +1912,35 @@ mod stack_budget_tests {
 #[cfg(all(test, target_os = "linux"))]
 mod native_stack_budget_tests {
     use super::*;
+
+    #[test]
+    fn host_recursion_caps_inflated_stack_estimates_and_unwinds() {
+        let mut vm = Engine::new(Vec::new(), VmConfig::default());
+        let outer = vm.enter_stack_frame(false).unwrap();
+        // 固定一个偏大的估计值，使测试与内核是否合并相邻栈无关。
+        vm.entry_stack_budget = 8 * 1024 * 1024;
+        let mut nested = Vec::new();
+        for _ in 1..10 {
+            nested.push(vm.enter_stack_frame(false).unwrap());
+        }
+        let err = vm.enter_stack_frame(false).unwrap_err();
+        let overflow = "Ljava/lang/StackOverflowError;";
+        assert!(matches!(err, VmExit::Exception(e) if e.class == overflow));
+        for token in nested.into_iter().rev() {
+            vm.leave_stack_frame(token);
+        }
+        vm.leave_stack_frame(outer);
+        assert_eq!((vm.host_depth, vm.entry_sp), (0, 0));
+
+        vm.set_native_stack_size_hint(APP_RUNTIME_STACK_BYTES);
+        let mut frames = Vec::new();
+        for _ in 0..16 {
+            frames.push(vm.enter_stack_frame(false).unwrap());
+        }
+        for token in frames.into_iter().rev() {
+            vm.leave_stack_frame(token);
+        }
+    }
 
     #[test]
     fn explicit_stack_hint_applies_guard_and_headroom_without_changing_fallback() {

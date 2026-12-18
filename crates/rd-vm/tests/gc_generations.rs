@@ -63,6 +63,75 @@ fn old_host_list_writes_do_not_need_a_heap_write_barrier() {
 }
 
 #[test]
+fn system_gc_in_on_resume_keeps_live_registers_and_the_launch_intent() {
+    const OWNER: &str = "LResumeProbe;";
+    const ACTIVITY: &str = "Landroid/app/Activity;";
+    const INTENT: &str = "Landroid/content/Intent;";
+    let mut b = DexBuilder::new();
+    let cls = b.class(OWNER, ACTIVITY);
+    b.instance_field(cls, "seenIntent", INTENT);
+    b.instance_field(cls, "length", "I");
+    let seen = b.field_idx(OWNER, INTENT, "seenIntent");
+    let length = b.field_idx(OWNER, "I", "length");
+    let bytes = b.type_idx("[B");
+    let void = b.proto_idx("V", vec![]);
+    let gc = b.method_idx("Ljava/lang/System;", void, "gc");
+    let getter = b.proto_idx(INTENT, vec![]);
+    let get_intent = b.method_idx(ACTIVITY, getter, "getIntent");
+
+    // 在进入 DEX 后才分配，避免外层宿主对既有对象的保护掩盖寄存器丢失。
+    let mut body = op21s(0x13, 0, 137);
+    for _ in 0..32 {
+        body.extend(op22c(0x23, 1, 0, bytes));
+    }
+    body.extend(op35c(0x71, 0, gc, [0; 5]));
+    body.extend(op35c(0x6e, 1, get_intent, [3, 0, 0, 0, 0]));
+    body.extend(op11x(0x0c, 2));
+    body.extend(op22c(0x5b, 2, 3, seen));
+    body.extend(op12x(0x21, 0, 1));
+    body.extend(op22c(0x59, 0, 3, length));
+    body.extend(op10x(0x0e));
+    let code = b.code(4, 1, 1, body);
+    b.r#virtual(cls, "onResume", "V", vec![], ACC_PUBLIC, Some(code));
+
+    let mut vm = engine_of(&b);
+    let activity = vm.launch_app(OWNER, "test.resume", vec![]).unwrap();
+    let sig = "()Landroid/content/Intent;";
+    let intent = vm.invoke_instance(activity, "getIntent", sig, &[]).unwrap();
+    assert!(matches!(intent, Value::Obj(_)));
+    assert_eq!(vm.heap.get_field(activity, "seenIntent").unwrap(), intent);
+    let size = vm.heap.get_field(activity, "length").unwrap();
+    assert_eq!(size, Value::Int(137));
+    let stats = vm.gc_stats();
+    assert_eq!(stats.major_collections, 1);
+    assert!(stats.last_freed_objects > 0, "{stats:?}");
+    assert!(stats.last_used_after < stats.last_used_before);
+}
+
+#[test]
+fn runtime_gc_and_system_gc_share_a_deferred_request() {
+    let mut vm = Engine::new(vec![], VmConfig::default());
+    let system = "Ljava/lang/System;";
+    let runtime = "Ljava/lang/Runtime;";
+    let wrong = vm.invoke_static(system, "gc", "(I)V", &[Value::Int(0)]);
+    assert!(matches!(wrong, Err(rd_vm::VmExit::Error(e)) if e.code == "NOT_IMPLEMENTED"));
+    assert!(vm.maybe_gc().is_none());
+
+    let sig = "()Ljava/lang/Runtime;";
+    let result = vm.invoke_static(runtime, "getRuntime", sig, &[]).unwrap();
+    let receiver = result.as_ref().unwrap().unwrap();
+    let call = vm.invoke_instance(receiver, "gc", "()V", &[]);
+    assert_eq!(call.unwrap(), Value::Null);
+    assert_eq!(vm.gc_stats().collections, 0);
+    assert_eq!(vm.maybe_gc().unwrap().major_collections, 1);
+    let request = vm.invoke_static(system, "gc", "()V", &[]);
+    assert_eq!(request.unwrap(), Value::Null);
+    assert!(vm.maybe_gc().is_none());
+    assert_eq!(vm.gc().major_collections, 2);
+    assert_eq!(vm.heap.class_of(receiver).unwrap(), runtime);
+}
+
+#[test]
 fn one_java_call_allocates_many_times_its_heap_budget() {
     let mut b = DexBuilder::new();
     let cls = b.class("LCaso;", "Ljava/lang/Object;");

@@ -254,7 +254,20 @@ impl Engine {
     /// Full collection. Interpreter frames must have published roots; external
     /// Rust callers must store local references in engine state before calling.
     pub fn gc(&mut self) -> GcStats {
+        if self.guest_gc_pending {
+            // 只限制应用主动请求的频率，内存压力和宿主显式回收仍按原规则处理。
+            const MIN_GUEST_GC_INTERVAL: u64 = 65_536;
+            self.next_guest_gc_fuel = self.fuel_used.saturating_add(MIN_GUEST_GC_INTERVAL);
+            self.guest_gc_pending = false;
+        }
         self.collect_generation(false)
+    }
+
+    pub(crate) fn request_guest_gc(&mut self) {
+        // 宿主分派期间可能还有未发布的引用，等解释器或工具边界的安全点再回收。
+        if self.fuel_used >= self.next_guest_gc_fuel {
+            self.guest_gc_pending = true;
+        }
     }
 
     /// Young-only collection. Old heap writes are remembered; old host
@@ -685,16 +698,17 @@ impl Engine {
         stats
     }
 
-    /// Collects if the heap grew past the adaptive threshold since the last
-    /// cycle (live × 2, at least +16 MB, capped at half the budget so the
-    /// next tool call always has >= 50 % headroom before its safe point).
-    /// `RD_GC=off` disables automatic collection. Safe point required.
+    /// 仅在安全点处理应用的回收请求或堆压力，`RD_GC=off` 同时禁用这两种触发方式。
     pub fn maybe_gc(&mut self) -> Option<GcStats> {
         if std::env::var("RD_GC")
             .map(|v| v == "off" || v == "0")
             .unwrap_or(false)
         {
+            self.guest_gc_pending = false;
             return None;
+        }
+        if self.guest_gc_pending {
+            return Some(self.gc());
         }
         if !self.gc_due() {
             return None;
@@ -713,6 +727,9 @@ impl Engine {
 
     #[inline]
     pub(crate) fn gc_due(&self) -> bool {
+        if self.guest_gc_pending {
+            return true;
+        }
         // ADR 034 C: caminho rápido, mesmo teste de `gc_due_slow` (lido antes).
         if !self.gc_frames.is_empty()
             && self.heap.used() <= self.gc_stats.last_used_after
@@ -1198,6 +1215,27 @@ mod tests {
             FREED_CLASS,
             "pins must not leak after the enclosing callback ends"
         );
+    }
+
+    #[test]
+    fn guest_gc_hints_resume_after_the_interval_even_without_heap_growth() {
+        let mut vm = Engine::new(vec![], Default::default());
+        vm.gc_frames.push(vec![]);
+        assert!(!vm.gc_due());
+        vm.request_guest_gc();
+        vm.request_guest_gc();
+        assert!(vm.gc_due());
+        assert_eq!(vm.maybe_gc().unwrap().major_collections, 1);
+        assert!(!vm.gc_due());
+        vm.fuel_used = vm.next_guest_gc_fuel - 1;
+        vm.reset_fuel_window();
+        vm.request_guest_gc();
+        assert!(!vm.gc_due());
+        vm.fuel_used += 1;
+        vm.request_guest_gc();
+        assert!(vm.gc_due());
+        assert_eq!(vm.gc().major_collections, 2);
+        assert!(!vm.gc_due());
     }
 
     #[test]
