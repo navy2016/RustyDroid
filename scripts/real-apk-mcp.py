@@ -10,6 +10,7 @@ from pathlib import Path
 import re
 import struct
 import xml.etree.ElementTree as ET
+import zipfile
 import zlib
 
 from mcp_stdio import StdioSession
@@ -108,7 +109,41 @@ def native(session):
     if (state['enabled'] is not True or abi not in (None, 'Arm64') or count < 0
             or (count and abi != 'Arm64') or state.get('missing_imports')):
         raise ValueError(f'unexpected native state: {state}')
-    return {'abi': abi, 'instructions': count, 'libraries': state['libraries']}
+    sample = {'abi': abi, 'instructions': count, 'libraries': state['libraries']}
+    for key in ('registered_methods', 'missing_imports', 'arena_bytes'):
+        if key in state:
+            sample[key] = state[key]
+    return sample
+
+
+def apk_libraries(apk):
+    abis, arm64 = set(), set()
+    with zipfile.ZipFile(apk) as archive:
+        for entry in archive.infolist():
+            match = re.fullmatch(r'lib/([^/]+)/([^/]+\.so)', entry.filename)
+            if match:
+                abis.add(match[1])
+                if match[1] == 'arm64-v8a':
+                    arm64.add(match[2])
+    return sorted(abis), sorted(arm64)
+
+
+def arm64_evidence(row):
+    # 只用本次冷启动已有的累计读数，不能把独立 JNI 探针或 APK 内的库当成执行记录。
+    required = ('launch_native', 'before_back', 'after_back')
+    stages = ('launch_native', 'after_first_frame', 'before_back', 'after_back', 'after_back_frame')
+    samples = [(key, row[key]) for key in stages if key in row]
+    counts = [s['instructions'] for _, s in samples]
+    first = next((key for key, s in samples if s['abi'] == 'Arm64' and s['instructions'] > 0), None)
+    monotonic = all(a <= b for a, b in zip(counts, counts[1:]))
+    packaged = set(row['apk_arm64_libraries'])
+    complete = (row['passed'] and row['cold_launch'] and bool(row['first_frame'])
+                and all(key in row for key in required) and first is not None and monotonic
+                and all(s['abi'] == 'Arm64' and s.get('missing_imports') == []
+                        and not packaged.isdisjoint(s['libraries'])
+                        for _, s in samples if s['instructions'] > 0))
+    return dict(first_positive_sample=first, last_instructions=counts[-1] if counts else None,
+                monotonic=monotonic if len(samples) > 1 else None, complete=complete)
 
 
 def exercise(session, apk, folder, row):
@@ -177,14 +212,16 @@ def main():
         with apk.open('rb') as f:
             if hashlib.file_digest(f, 'sha256').hexdigest() != digest:
                 raise ValueError(f'APK SHA-256 mismatch: {name}')
-        row = dict(package=package, sha256=digest, stage='initialize', cold_launch=False,
-                   first_frame=None, interaction=None, passed=False)
+        abis, arm64 = apk_libraries(apk)
+        row = dict(package=package, sha256=digest, apk_abis=abis, apk_arm64_libraries=arm64,
+                   stage='initialize', cold_launch=False, first_frame=None, interaction=None, passed=False)
         try:
             with closing(StdioSession(args.rd.resolve(), folder, apks, args.sdk,
                                       client='real-apk-gate', abi='arm64-v8a')) as session:
                 exercise(session, apk, folder, row)
         except (RuntimeError, ValueError, ET.ParseError, struct.error, zlib.error, BrokenPipeError) as exc:
             row['error'] = str(exc)[:1600]
+        row['arm64_guest'] = arm64_evidence(row)
         rows.append(row)
         (folder / 'summary.json').write_text(json.dumps(row, indent=2) + '\n')
         print('MCP real APK:', json.dumps(row), flush=True)
@@ -192,6 +229,7 @@ def main():
     control = next(r for r in rows if r['package'] == CONTROL)
     summary = dict(host=os.uname().machine, requested_sdk=args.sdk, requested_abi='arm64-v8a',
                    control_passed=control['passed'], all_passed=all(r['passed'] for r in rows),
+                   arm64_complete=[r['package'] for r in rows if r['arm64_guest']['complete']],
                    runs=rows)
     (out / 'summary.json').write_text(json.dumps(summary, indent=2) + '\n')
     if not control['passed']:

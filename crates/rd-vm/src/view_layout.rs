@@ -1892,7 +1892,7 @@ impl Engine {
             }
             self.gfx.frame.clear();
             self.gfx.frame_valid = false;
-            return Ok(0);
+            return Ok(self.toast_ops().len());
         }
         // Fases do frame sob RD_LAUNCH_TRACE: fuel e tempo de cada uma.
         let phases = self.launch_trace.is_some();

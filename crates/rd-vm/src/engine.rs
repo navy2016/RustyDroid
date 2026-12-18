@@ -368,6 +368,7 @@ pub struct Engine {
     pub(crate) pending_permission_results: Vec<crate::perms::PendingPermissionResult>,
     /// `SoundPool.load` completions waiting for the Looper (android_media.rs).
     pub(crate) pending_sound_loads: Vec<crate::android_media::PendingSoundLoad>,
+    pub(crate) toast: Option<crate::android_toast::Showing>,
     /// window → (decor, content frame) (window.rs)
     pub(crate) window_decor:
         HashMap<crate::heap::ObjRef, (crate::heap::ObjRef, crate::heap::ObjRef)>,
@@ -531,6 +532,7 @@ impl Engine {
             permission_rationale: HashSet::new(),
             pending_permission_results: Vec::new(),
             pending_sound_loads: Vec::new(),
+            toast: None,
             window_decor: HashMap::new(),
             system_ui_visibility: HashMap::new(),
             view_props: HashMap::new(),
@@ -1496,6 +1498,13 @@ impl Engine {
         }
         if let Some(v) = crate::android_sysservices::host_static(self, owner, field)? {
             return Ok(Some(v));
+        }
+        if owner == crate::android_toast::TOAST {
+            return Ok(match field {
+                "LENGTH_SHORT" => Some(Value::Int(0)),
+                "LENGTH_LONG" => Some(Value::Int(1)),
+                _ => None,
+            });
         }
         if let Some(v) = crate::android_media::host_static(self, owner, field)? {
             return Ok(Some(v));

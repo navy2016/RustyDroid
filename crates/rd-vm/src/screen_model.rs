@@ -45,6 +45,8 @@ pub struct ScreenItem {
     /// Filled shape (boxes): only filled opaque shapes hide what is under
     /// them — a stroked outline (outlined button) does not.
     pub filled: bool,
+    /// 独立提示层允许触摸穿透，不能据其文字或背景推断点击目标。
+    pub pass_through: bool,
 }
 
 impl ScreenItem {
@@ -141,6 +143,8 @@ impl ScreenModel {
     }
 }
 
+const MAX_SCREEN_ITEMS: usize = 2_048;
+
 struct ScreenWalk {
     items: Vec<ScreenItem>,
     ops: usize,
@@ -158,20 +162,30 @@ fn clip_rect(clip: [f32; 4], p0: (f32, f32), p1: (f32, f32)) -> [f32; 4] {
 }
 
 impl Engine {
-    /// Walks the last recorded window display list (see `draw_frame`) and
-    /// returns a semantic [`ScreenModel`]. Empty when no frame was recorded.
+    /// 将应用绘制记录与当前可见的独立提示层合成为 [`ScreenModel`]。
     pub fn screen_model(&self) -> ScreenModel {
         let (vw, vh) = self.viewport_px();
         let (w, h) = (vw as f32, vh as f32);
+        let toast = self.toast_ops();
+        // 先预留提示层的预算，避免复杂应用耗尽遍历上限后截图缓存看不到提示变化。
         let mut walk = ScreenWalk {
             items: Vec::new(),
-            ops: 0,
+            ops: toast.len(),
             w,
             h,
         };
-        if self.has_frame() {
-            let ops = self.gfx.frame.clone();
-            self.screen_ops(&mut walk, &ops, &ID, [0.0, 0.0, w, h], 1.0, false, 0);
+        let clip = [0.0, 0.0, w, h];
+        if self.gfx.frame_valid {
+            self.screen_ops(&mut walk, &self.gfx.frame, &ID, clip, 1.0, false, 0);
+        }
+        if !toast.is_empty() {
+            walk.ops -= toast.len();
+            walk.items.truncate(MAX_SCREEN_ITEMS - toast.len());
+            let start = walk.items.len();
+            self.screen_ops(&mut walk, &toast, &ID, clip, 1.0, false, 0);
+            for item in &mut walk.items[start..] {
+                item.pass_through = true;
+            }
         }
         build_model(walk)
     }
@@ -215,7 +229,7 @@ impl Engine {
                     r[2].min(sw.w).ceil() as i32,
                     r[3].min(sw.h).ceil() as i32,
                 ];
-                if b[2] - b[0] >= 2 && b[3] - b[1] >= 2 && sw.items.len() < 2_048 {
+                if b[2] - b[0] >= 2 && b[3] - b[1] >= 2 && sw.items.len() < MAX_SCREEN_ITEMS {
                     sw.items.push(ScreenItem {
                         kind,
                         text,
@@ -223,6 +237,7 @@ impl Engine {
                         argb,
                         size,
                         filled,
+                        pass_through: false,
                     });
                 }
             };
@@ -396,7 +411,8 @@ fn build_model(walk: ScreenWalk) -> ScreenModel {
         if let Some(last) = merged.last_mut() {
             let same_line = (last.bounds[3] - t.bounds[3]).abs() <= 2
                 && (last.size - t.size).abs() < 0.5
-                && last.argb == t.argb;
+                && last.argb == t.argb
+                && last.pass_through == t.pass_through;
             let gap = t.bounds[0] - last.bounds[2];
             if same_line && gap >= -2 && (gap as f32) < t.size * 0.6 {
                 if gap as f32 > t.size * 0.15 && !last.text.ends_with(' ') {
@@ -419,10 +435,10 @@ fn build_model(walk: ScreenWalk) -> ScreenModel {
     // targets: smallest enclosing box (< 40% of the screen) per label;
     // labels sharing a box are joined in reading order
     let mut targets: Vec<ScreenTarget> = Vec::new();
-    for t in &texts {
+    for t in texts.iter().filter(|t| !t.pass_through) {
         let enclosing = boxes
             .iter()
-            .filter(|b| b.contains(&t.bounds) && b.area() * 5 < screen_area * 2)
+            .filter(|b| !b.pass_through && b.contains(&t.bounds) && b.area() * 5 < screen_area * 2)
             .filter(|b| b.area() > t.area())
             .min_by_key(|b| b.area());
         if let Some(b) = enclosing {
@@ -442,7 +458,10 @@ fn build_model(walk: ScreenWalk) -> ScreenModel {
     // segmented row) is a container, not a button: drop it so each label is
     // tapped on its own position instead of the container's centre
     targets.retain(|tg| {
-        let inside: Vec<&ScreenItem> = texts.iter().filter(|t| contains_b(&tg.bounds, &t.bounds)).collect();
+        let inside: Vec<&ScreenItem> = texts
+            .iter()
+            .filter(|t| !t.pass_through && contains_b(&tg.bounds, &t.bounds))
+            .collect();
         !inside.iter().enumerate().any(|(i, a)| {
             inside[i + 1..].iter().any(|b| {
                 let v_overlap = a.bounds[3].min(b.bounds[3]) - a.bounds[1].max(b.bounds[1]);
@@ -489,6 +508,7 @@ mod screen_model_tests {
             argb: 0xff00_0000,
             size,
             filled: true,
+            pass_through: false,
         }
     }
 

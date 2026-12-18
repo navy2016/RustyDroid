@@ -210,7 +210,7 @@ jobs:
           cargo check -p rd-agent --features wasm-engine --locked
           cargo check -p rd-agent --features jit --locked
           cargo check -p rd-agent --all-features --locked
-          cargo test -p rd-vm --no-default-features --test android_touch --locked
+          cargo test -p rd-vm --no-default-features --test android_touch --test android_toast --locked
       - name: Optional contracts are clippy clean
         run: cargo clippy --workspace --all-targets --all-features --locked -- -D warnings
       - name: Catalog, spec and generated documentation agree
@@ -439,7 +439,7 @@ jobs:
           test "$(apk --print-arch)" = aarch64
           rustc -vV
           cargo test -p rd-framework --locked
-          cargo test -p rd-vm --test jhttp_url --test android_touch --test android_thread_pool_executor --locked
+          cargo test -p rd-vm --test jhttp_url --test android_touch --test android_toast --test android_thread_pool_executor --locked
           cargo test -p rd-vm --locked --lib gc::tests::active_executor_roots_pending_tasks_only_until_drain_ends -- --exact
           RD_NETWORK_SECURITY_APK=/workspace/target/network-artifact/apks/network-configured.apk \
             cargo test -p rd-vm --lib jnet::security::tests --locked
@@ -477,6 +477,12 @@ jobs:
             > /tmp/binaryeye-png.log 2>&1 || { cat /tmp/binaryeye-png.log; exit 1; }
           cat /tmp/binaryeye-png.log
           grep -Fq "test $png_test ... ok" /tmp/binaryeye-png.log
+          toast_test=binaryeye_toast_dex_and_resources
+          RD_BINARYEYE_APK=/workspace/golden-apks/cache/de.markusfisch.android.binaryeye_180.apk \
+            cargo test -p rd-vm --locked --test android_toast "$toast_test" -- --exact --ignored --format pretty \
+            > /tmp/binaryeye-toast.log 2>&1 || { cat /tmp/binaryeye-toast.log; exit 1; }
+          cat /tmp/binaryeye-toast.log
+          grep -Fq "test $toast_test ... ok" /tmp/binaryeye-toast.log
           cp -a /tmp/native-worker/. target/native-worker/
           chmod -R a+rX target/native-worker
           ALPINE

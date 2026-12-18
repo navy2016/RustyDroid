@@ -123,7 +123,9 @@ def main():
         digest = hashlib.file_digest(source, 'sha256').hexdigest()
     if digest != DIGEST:
         raise ValueError('NewPipe SHA-256 mismatch')
-    row = dict(package=PACKAGE, sha256=digest, host=os.uname().machine, requested_sdk=34,
+    abis, arm64 = GATE['apk_libraries'](apk)
+    row = dict(package=PACKAGE, sha256=digest, apk_abis=abis, apk_arm64_libraries=arm64,
+               host=os.uname().machine, requested_sdk=34,
                requested_abi='arm64-v8a', stage='install', cold_launch=False,
                interaction=None, passed=False)
     try:
@@ -134,6 +136,7 @@ def main():
         row['error'] = str(exc)[:800]
         raise
     finally:
+        row['arm64_guest'] = GATE['arm64_evidence'](row)
         (folder / 'summary.json').write_text(json.dumps(row, indent=2) + '\n')
         print('MCP NewPipe dialog:', json.dumps(row), flush=True)
 

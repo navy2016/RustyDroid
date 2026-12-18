@@ -769,7 +769,7 @@ fn dimension_px(vm: &Engine, v: &ResolvedValue, id: i32) -> Result<f32, VmExit> 
     })
 }
 
-fn string_res(vm: &Engine, id: i32) -> Result<String, VmExit> {
+pub(crate) fn string_res(vm: &Engine, id: i32) -> Result<String, VmExit> {
     let dev = vm.resource_device_config();
     match vm
         .fw

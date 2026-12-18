@@ -3703,6 +3703,9 @@ fn call_host_static_rooted(
     args: &[Value],
 ) -> Result<Option<Value>, VmExit> {
     match (class, name) {
+        (crate::android_toast::TOAST, "makeText") => {
+            crate::android_toast::make_text(vm, _sig, args)
+        }
         (crate::android_pm::PACKAGE_INFO_FLAGS, "of")
             if vm.runtime_sdk >= 33 && _sig.strip_prefix("(J)") == Some(class) =>
         {
@@ -4227,6 +4230,9 @@ fn call_host_instance_rooted(
     }
     if mref_class == VIEW_PROPERTY_ANIMATOR {
         return view_property_animator_instance(vm, name, sig, recv, args);
+    }
+    if mref_class == crate::android_toast::TOAST && vm.cp.is_subtype(&recv_class, mref_class) {
+        return crate::android_toast::instance(vm, recv, name, sig, args);
     }
 
     match (mref_class, name) {

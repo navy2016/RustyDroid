@@ -302,6 +302,12 @@ impl Engine {
         {
             m.push(r);
         }
+        // setText 可在展示期间更换字段，屏幕上的旧文本仍需独立存活到超时。
+        self.toast = self.visible_toast();
+        if let Some(toast) = self.toast {
+            m.push(toast.owner);
+            m.push(toast.text);
+        }
         let mut cand = Vec::new();
         let root_len = {
             let mut scanner = RefScanner::new(n, |r| m.push(r));

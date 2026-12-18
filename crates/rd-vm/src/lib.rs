@@ -28,6 +28,7 @@ pub(crate) mod android_stub_surfaces;
 pub(crate) mod android_stub_tables;
 pub(crate) mod android_sysservices;
 pub(crate) mod android_text;
+pub(crate) mod android_toast;
 pub(crate) mod android_uri;
 pub(crate) mod android_util;
 pub(crate) mod android_velocity;

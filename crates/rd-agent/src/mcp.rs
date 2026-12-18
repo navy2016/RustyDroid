@@ -4047,6 +4047,38 @@ mod tests {
         (content, r.is_error)
     }
 
+    #[test]
+    fn toast_updates_cached_png_and_is_not_a_tap_text_target() {
+        let _guard = SESSION_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+        let mut s = AgentSession::new();
+        let install = serde_json::json!({"apk": fixture_apk_path()});
+        assert!(!call(&mut s, "install", install).1);
+        assert!(!call(&mut s, "launch", serde_json::json!({})).1);
+        let before = s.screen_png().unwrap();
+        let vm = s.require_engine().unwrap();
+        let ctx = Value::Obj(vm.fw.current_activity.unwrap());
+        let text = Value::Obj(vm.heap.alloc_string("Notice".into()).unwrap());
+        let args = [ctx, text, Value::Int(0)];
+        let class = "Landroid/widget/Toast;";
+        let sig = "(Landroid/content/Context;Ljava/lang/CharSequence;I)Landroid/widget/Toast;";
+        let result = vm.invoke_static(class, "makeText", sig, &args).unwrap();
+        let toast = result.as_ref().unwrap().unwrap();
+        vm.invoke_instance(toast, "show", "()V", &[]).unwrap();
+
+        // 通过工具边界刷新，验证实际的帧版本缓存，不直接改动 dirty 或版本号。
+        assert!(!call(&mut s, "wait", serde_json::json!({"ms": 1})).1);
+        let (screen, err) = call(&mut s, "observe", serde_json::json!({"format": "json"}));
+        assert!(!err);
+        let texts = screen["texts"].as_array().unwrap();
+        assert!(texts.iter().any(|t| t["text"] == "Notice"));
+        let shown = s.screen_png().unwrap();
+        assert!(before != shown);
+        let (reply, err) = call(&mut s, "tap_text", serde_json::json!({"text": "Notice"}));
+        assert!(err && reply["code"] == "VIEW_NOT_FOUND", "{reply}");
+        assert!(!call(&mut s, "wait", serde_json::json!({"ms": 2000})).1);
+        assert!(s.screen_png().unwrap() == before);
+    }
+
     /// Round 6: the agent sees the screen without screenshots — `observe`
     /// (text/json + diff), `tap_text`, cached screenshots, MCP resources with
     /// subscriptions and `notifications/resources/updated`.

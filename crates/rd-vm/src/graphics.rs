@@ -796,22 +796,7 @@ pub(crate) fn host_static(
     Ok(None)
 }
 
-#[allow(clippy::too_many_arguments)] // mirrors the StaticLayout constructor
-fn new_layout(
-    vm: &mut Engine,
-    cs: Value,
-    text: String,
-    paint: Value,
-    width: i32,
-    align: i32,
-    max_lines: i32,
-    ellipsize: bool,
-    mult: f32,
-    add: f32,
-) -> LayoutS {
-    let p = paint_of(vm, Some(&paint));
-    let (size, ls) = (p.text_size, p.letter_spacing);
-    let chars: Vec<char> = text.chars().collect();
+fn wrap_lines(chars: &[char], width: i32, size: f32, ls: f32) -> Vec<(usize, usize, f32)> {
     let mut lines: Vec<(usize, usize, f32)> = Vec::new();
     let maxw = if width <= 0 { f32::MAX } else { width as f32 };
     let mut start = 0;
@@ -868,6 +853,26 @@ fn new_layout(
     if lines.is_empty() {
         lines.push((0, 0, 0.0));
     }
+    lines
+}
+
+#[allow(clippy::too_many_arguments)] // 与 StaticLayout 构造函数的参数一致。
+fn new_layout(
+    vm: &mut Engine,
+    cs: Value,
+    text: String,
+    paint: Value,
+    width: i32,
+    align: i32,
+    max_lines: i32,
+    ellipsize: bool,
+    mult: f32,
+    add: f32,
+) -> LayoutS {
+    let p = paint_of(vm, Some(&paint));
+    let (size, ls) = (p.text_size, p.letter_spacing);
+    let chars: Vec<char> = text.chars().collect();
+    let mut lines = wrap_lines(&chars, width, size, ls);
     let mut ell = Vec::new();
     if max_lines > 0 && lines.len() > max_lines as usize {
         lines.truncate(max_lines as usize);
@@ -4519,12 +4524,81 @@ impl Engine {
         }
     }
 
+    // 提示层不进入应用的显示列表。取消、超时或更换文本后，即使复用底图也要重新合成。
+    pub(crate) fn toast_ops(&self) -> Vec<Op> {
+        let Some(toast) = self.visible_toast() else {
+            return Vec::new();
+        };
+        let Ok(text) = self.heap.as_str(toast.text) else {
+            return Vec::new();
+        };
+        let (vw, vh) = self.viewport_px();
+        let (w, h) = (vw as f32, vh as f32);
+        let dp = crate::view_layout::density().clamp(0.5, 4.0);
+        let size = 14.0 * dp * self.fw.vdev.sysconfig.font_scale;
+        let pad = (16.0 * dp).min(w / 8.0);
+        let width = (w - 4.0 * pad).max(1.0) as i32;
+        // 超长输入只取可见前缀，避免每次观察都为整段应用文本分配排版缓冲区。
+        const MAX_CHARS: usize = 512;
+        let mut input = text.chars();
+        let chars: Vec<_> = input.by_ref().take(MAX_CHARS).collect();
+        let truncated = input.next().is_some();
+        let lines = wrap_lines(&chars, width, size, 0.0);
+        let limit = if self.runtime_sdk >= 31 && self.target_sdk >= 31 {
+            2
+        } else {
+            4
+        };
+        let count = lines.len().min(limit);
+        let mut runs = Vec::with_capacity(count);
+        let mut widest = 0.0_f32;
+        for (i, &(start, end, _)) in lines.iter().take(count).enumerate() {
+            let mut line: String = chars[start..end].iter().collect();
+            line.truncate(line.trim_end().len());
+            let mut len = measure(&line, size, 0.0);
+            if i + 1 == count && (lines.len() > count || truncated) {
+                len += char_adv('…', size, 0.0);
+                while len > width as f32 {
+                    let Some(c) = line.pop() else { break };
+                    len -= char_adv(c, size, 0.0);
+                }
+                line.push('…');
+            }
+            widest = widest.max(len);
+            runs.push((line, len));
+        }
+        let line_h = (descent(size) - ascent(size)).ceil();
+        let height = line_h * count as f32 + 20.0 * dp;
+        let left = ((w - widest) * 0.5 - pad).max(0.0);
+        let top = (h - 64.0 * dp - height).max(0.0);
+        let radius = 22.0 * dp;
+        let paint = snap(self, &PaintS::default());
+        let op = |argb, k| Op {
+            m: ID,
+            clip: [0.0, 0.0, w, h],
+            alpha: 1.0,
+            p: PaintSnap { argb, ..paint },
+            k,
+        };
+        let bg = OpK::RRect(left, top, w - left, top + height, radius, radius);
+        let mut ops = vec![op(0xf232_3232, bg)];
+        let mut y = top + 10.0 * dp - ascent(size);
+        for (line, len) in runs {
+            let x = (w - len) * 0.5;
+            let run = OpK::Text(line, x, y, size, TextDir::Auto);
+            ops.push(op(0xffff_ffff, run));
+            y += line_h;
+        }
+        ops
+    }
+
     /// Debug dump of the recorded window display list (one line per op,
     /// recursing into render nodes and bitmaps); used by `RD_TRACE_DRAW`.
     pub fn frame_summary(&self) -> String {
         let mut out = String::new();
         let mut budget = MAX_SUMMARY_OPS_VISITED;
         self.summ_ops(&self.gfx.frame, 0, &mut out, &mut budget);
+        self.summ_ops(&self.toast_ops(), 0, &mut out, &mut budget);
         out
     }
 
@@ -4572,9 +4646,9 @@ impl Engine {
         }
     }
 
-    /// True when the host draw pass recorded a window display list.
+    /// 纯宿主页面也可能需要在快照上合成提示层。
     pub fn has_frame(&self) -> bool {
-        self.gfx.frame_valid && !self.gfx.frame.is_empty()
+        (self.gfx.frame_valid && !self.gfx.frame.is_empty()) || self.visible_toast().is_some()
     }
 
     /// Paints the last recorded window display list onto `px` (RGB, w×h).
@@ -4585,8 +4659,26 @@ impl Engine {
     /// antes dos overlays que vêm depois na lista (texto, moldura). Sem fundo
     /// opaco que cubra a view, o quadro vai por cima de toda a lista.
     pub fn rasterize_frame(&self, px: &mut [u8], w: usize, h: usize) {
-        let ops = self.gfx.frame.clone();
         let full = [0.0, 0.0, w as f32, h as f32];
+        let mut r = Raster {
+            px,
+            w,
+            h,
+            tint: None,
+        };
+        let toast = self.toast_ops();
+        // 仅由提示层触发合成时，不把宿主底图的预览再画一次，也不重放失败的半帧。
+        if toast.is_empty() || (self.gfx.frame_valid && !self.gfx.frame.is_empty()) {
+            self.rasterize_window(&mut r, full);
+        }
+        if !toast.is_empty() {
+            self.raster_ops(&mut r, &toast, &ID, full, 1.0, 0);
+        }
+    }
+
+    fn rasterize_window(&self, r: &mut Raster<'_>, full: [f32; 4]) {
+        let (w, h) = (r.w, r.h);
+        let ops = &self.gfx.frame;
         // (índice do fundo que cobre — `None` = por cima de tudo —, retângulo, quadro)
         let mut draws: Vec<PreviewDraw> = Vec::new();
         for (&view, st) in &self.fw.vdev.preview.views {
@@ -4631,19 +4723,13 @@ impl Engine {
             draws.push((cover, rect, pix));
         }
         draws.sort_by_key(|d| d.0.unwrap_or(usize::MAX));
-        let mut r = Raster {
-            px,
-            w,
-            h,
-            tint: None,
-        };
         let mut start = 0usize;
         let mut top: Vec<PreviewRect> = Vec::new();
         for (cover, rect, pix) in draws {
             match cover {
                 Some(cut) => {
                     if cut >= start {
-                        self.raster_ops(&mut r, &ops[start..=cut], &ID, full, 1.0, 0);
+                        self.raster_ops(r, &ops[start..=cut], &ID, full, 1.0, 0);
                         start = cut + 1;
                     }
                     blit_preview(r.px, w, h, rect, pix);
@@ -4652,7 +4738,7 @@ impl Engine {
             }
         }
         if start < ops.len() {
-            self.raster_ops(&mut r, &ops[start..], &ID, full, 1.0, 0);
+            self.raster_ops(r, &ops[start..], &ID, full, 1.0, 0);
         }
         for (rect, pix) in top {
             blit_preview(r.px, w, h, rect, pix);
@@ -4680,8 +4766,9 @@ impl Engine {
             }
             total
         }
-        let mut budget = MAX_RASTER_OPS_VISITED;
-        count(self, &self.gfx.frame, 0, &mut budget)
+        let overlay = self.toast_ops().len();
+        let mut budget = MAX_RASTER_OPS_VISITED - overlay;
+        count(self, &self.gfx.frame, 0, &mut budget) + overlay
     }
 
     /// Starts recording the window frame; returns a host Canvas that targets it.

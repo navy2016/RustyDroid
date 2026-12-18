@@ -290,6 +290,7 @@ fn host_collect(
                 argb: 0xff00_0000,
                 size: 0.0,
                 filled: false,
+                pass_through: false,
             });
         }
         if n.clickable && n.enabled {
@@ -745,6 +746,9 @@ impl AgentSession {
             }
         }
         for t in snap.texts() {
+            if t.pass_through {
+                continue;
+            }
             if hit(&t.text) && !cands.iter().any(|c| c.1[0] <= t.bounds[0] && c.1[1] <= t.bounds[1] && c.1[2] >= t.bounds[2] && c.1[3] >= t.bounds[3]) {
                 cands.push((t.text.clone(), t.bounds, "text"));
             }
