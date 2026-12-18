@@ -855,7 +855,10 @@ impl ArscFix {
 
     /// `res/<kind>/<name>.xml` como valor string da entrada ARSC.
     pub fn add_file(&mut self, kind: &'static str, name: &str) -> u32 {
-        let path = format!("res/{kind}/{name}.xml");
+        self.add_file_path(kind, name, format!("res/{kind}/{name}.xml"))
+    }
+
+    pub fn add_file_path(&mut self, kind: &'static str, name: &str, path: String) -> u32 {
         if !self.values.contains(&path) {
             self.values.push(path.clone());
         }

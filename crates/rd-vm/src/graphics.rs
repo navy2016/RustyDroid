@@ -33,8 +33,10 @@
 //! **Deviations.** Shaders, color filters, blend modes, path effects, shadows
 //! and 3D rotation are accepted and ignored. A shader-only paint draws with
 //! its color. Clips are rectangular: a path clip uses its bounds and
-//! `DIFFERENCE` clips are ignored. Bitmaps hold a display list, not pixels, so
-//! `getPixels` returns transparent pixels and `compress` returns false.
+//! `DIFFERENCE` clips are ignored.
+//!
+//! PNG 资源保留原始像素，仅有绘制命令的位图在 `getPixels` 时仍返回透明色。
+//! `compress` 返回 false。
 
 use crate::bidi::{self, TextDir};
 use crate::engine::Engine;
@@ -303,6 +305,7 @@ pub(crate) enum G {
 #[derive(Default)]
 pub(crate) struct Gfx {
     pub(crate) objs: HashMap<ObjRef, G>,
+    pub(crate) images: HashMap<ObjRef, std::sync::Arc<rd_apk::png::Image>>,
     pub(crate) frame: Vec<Op>,
     pub(crate) frame_valid: bool,
 }
@@ -931,6 +934,52 @@ impl LayoutS {
     }
 }
 
+fn image_pixel(img: &rd_apk::png::Image, w: i32, h: i32, x: usize, y: usize) -> i32 {
+    // 最近邻采样使用目标像素中心，与画布反向映射保持一致。
+    let sx = (2 * x + 1) * img.width / (2 * w as usize);
+    let sy = (2 * y + 1) * img.height / (2 * h as usize);
+    img.argb[sy * img.width + sx] as i32
+}
+
+impl Gfx {
+    // 每份位图引用都按原图计费，避免复制和缩放让存活的像素数据逃过预算。
+    fn check_image_budget(&self, count: usize) -> Result<(), VmExit> {
+        let used: usize = self.images.values().map(|img| img.argb.len()).sum();
+        if self.images.len() >= 1024 || used.saturating_add(count) > 4 * 1024 * 1024 {
+            return Err(exc("Ljava/lang/OutOfMemoryError;", "PNG bitmap budget"));
+        }
+        Ok(())
+    }
+}
+
+pub(crate) fn png_bitmap(vm: &mut Engine, image: rd_apk::png::Image) -> Result<ObjRef, VmExit> {
+    vm.gfx.check_image_budget(image.argb.len())?;
+    let class = "Landroid/graphics/Bitmap;";
+    let bitmap = vm.heap.alloc_instance(class.into(), vec![])?;
+    let state = G::Bitmap(image.width as i32, image.height as i32, Vec::new());
+    vm.gfx.objs.insert(bitmap, state);
+    vm.gfx.images.insert(bitmap, std::sync::Arc::new(image));
+    Ok(bitmap)
+}
+
+pub(crate) fn draw_png(
+    vm: &mut Engine,
+    canvas: ObjRef,
+    bitmap: ObjRef,
+    bounds: [i32; 4],
+    alpha: u8,
+    tint: Option<u32>,
+) {
+    if bounds[2] <= bounds[0] || bounds[3] <= bounds[1] || alpha == 0 {
+        return;
+    }
+    let mut paint = snap(vm, &PaintS::default());
+    paint.argb = u32::from(alpha) << 24;
+    paint.tint = tint;
+    let dst = bounds.map(|x| x as f32);
+    record(vm, canvas, paint, OpK::Bitmap(bitmap, dst));
+}
+
 const MAX_BITMAP_DIM: i32 = 16_384;
 const MAX_BITMAP_BYTES: i64 = i32::MAX as i64;
 const MAX_PATH_POINTS: usize = 65_536;
@@ -1403,6 +1452,13 @@ pub(crate) fn static_intrinsic(
                     "Bitmap dimensions exceed maximum supported bounds",
                 ));
             }
+            let image = src.and_then(|s| vm.gfx.images.get(&s)).cloned();
+            if let Some(img) = &image {
+                if name == "createBitmap" && ints.len() >= 4 {
+                    return Err(crate::err::not_implemented("PNG bitmap crop").into());
+                }
+                vm.gfx.check_image_budget(img.argb.len())?;
+            }
             let ops = match src.and_then(|s| vm.gfx.objs.get(&s)) {
                 Some(G::Bitmap(_, _, o)) if o.len() <= MAX_DISPLAY_LIST_OPS => o.clone(),
                 Some(G::Bitmap(_, _, o)) => o[..MAX_DISPLAY_LIST_OPS].to_vec(),
@@ -1412,6 +1468,9 @@ pub(crate) fn static_intrinsic(
                 .heap
                 .alloc_instance("Landroid/graphics/Bitmap;".into(), Vec::new())?;
             vm.gfx.objs.insert(r, G::Bitmap(w, h, ops));
+            if let Some(image) = image {
+                vm.gfx.images.insert(r, image);
+            }
             Value::Obj(r)
         }
         ("Landroid/text/StaticLayout$Builder;", "obtain") => {
@@ -1689,6 +1748,9 @@ pub(crate) fn instance_intrinsic(
             "Landroid/graphics/Path;" => G::Path(path_of(vm, obj(a(0))), false),
             "Landroid/graphics/Matrix;" => G::Matrix(matrix_of(vm, obj(a(0)))),
             "Landroid/graphics/Canvas;" => match obj(a(0)) {
+                Some(bm) if vm.gfx.images.contains_key(&bm) => {
+                    return Err(exc("Ljava/lang/IllegalStateException;", "immutable bitmap"));
+                }
                 Some(bm) => {
                     let (w, h) = match vm.gfx.objs.get(&bm) {
                         Some(G::Bitmap(w, h, _)) => (*w, *h),
@@ -1758,7 +1820,8 @@ pub(crate) fn instance_intrinsic(
                     .saturating_mul(4)
                     .clamp(0, i64::from(i32::MAX)) as i32,
             ),
-            "isMutable" | "hasAlpha" => b(true),
+            "isMutable" => b(!vm.gfx.images.contains_key(&recv)),
+            "hasAlpha" => b(true),
             "isRecycled" | "compress" | "isPremultiplied" => b(name == "isPremultiplied"),
             "getConfig" => {
                 enum_const(vm, "Landroid/graphics/Bitmap$Config;", 3)?.unwrap_or(Value::Null)
@@ -1766,6 +1829,9 @@ pub(crate) fn instance_intrinsic(
             "getDensity" => Value::Int(280),
             "getGenerationId" => Value::Int(recv as i32),
             "getColorSpace" => Value::Null,
+            "eraseColor" | "setPixels" | "setPixel" if vm.gfx.images.contains_key(&recv) => {
+                return Err(exc("Ljava/lang/IllegalStateException;", "immutable bitmap"));
+            }
             "eraseColor" => {
                 if let Some(G::Bitmap(_, _, ops)) = vm.gfx.objs.get_mut(&recv) {
                     ops.clear();
@@ -1787,9 +1853,19 @@ pub(crate) fn instance_intrinsic(
                 Value::Null
             }
             "copy" => {
+                let image = vm.gfx.images.get(&recv).cloned();
+                if let Some(img) = &image {
+                    if it(a(1)) != 0 {
+                        return Err(crate::err::not_implemented("mutable PNG copy").into());
+                    }
+                    vm.gfx.check_image_budget(img.argb.len())?;
+                }
                 let r = vm
                     .heap
                     .alloc_instance("Landroid/graphics/Bitmap;".into(), Vec::new())?;
+                if let Some(image) = image {
+                    vm.gfx.images.insert(r, image);
+                }
                 vm.gfx.objs.insert(r, g.clone());
                 Value::Obj(r)
             }
@@ -1835,19 +1911,32 @@ pub(crate) fn instance_intrinsic(
                             "Bitmap.getPixels array bounds",
                         ));
                     }
+                    let image = vm.gfx.images.get(&recv);
                     if let Ok(e) = vm.heap.array_elems_mut(arr) {
                         for row in 0..height {
                             let start = (offset + row * stride) as usize;
                             let end = start + width as usize;
-                            for slot in &mut e[start..end] {
-                                *slot = Value::Int(0);
+                            for (col, slot) in e[start..end].iter_mut().enumerate() {
+                                let px = x as usize + col;
+                                let py = (y + row) as usize;
+                                let pixel = image.map_or(0, |img| image_pixel(img, w, h, px, py));
+                                *slot = Value::Int(pixel);
                             }
                         }
                     }
                 }
                 Value::Null
             }
-            "getPixel" => Value::Int(0),
+            "getPixel" => {
+                let (x, y) = (it(a(0)), it(a(1)));
+                if !(0..w).contains(&x) || !(0..h).contains(&y) {
+                    let class = "Ljava/lang/IllegalArgumentException;";
+                    return Err(exc(class, "Bitmap.getPixel out of bounds"));
+                }
+                let image = vm.gfx.images.get(&recv);
+                let (x, y) = (x as usize, y as usize);
+                Value::Int(image.map_or(0, |img| image_pixel(img, w, h, x, y)))
+            }
             _ if sig.ends_with(")V") => Value::Null, // recycle, prepareToDraw, setDensity, setHasAlpha, …
             _ => return Ok(None),
         })),
@@ -3283,6 +3372,9 @@ fn canvas_method(
         "isOpaque" => b(false),
         "getMaximumBitmapWidth" | "getMaximumBitmapHeight" => Value::Int(16384),
         "setBitmap" => {
+            if obj(a(0)).is_some_and(|bm| vm.gfx.images.contains_key(&bm)) {
+                return Err(exc("Ljava/lang/IllegalStateException;", "immutable bitmap"));
+            }
             let (w, h) = match obj(a(0)).and_then(|o| vm.gfx.objs.get(&o)) {
                 Some(G::Bitmap(w, h, _)) => (*w, *h),
                 _ => (0, 0),
@@ -3932,6 +4024,58 @@ pub(crate) struct Raster<'a> {
 }
 
 impl Raster<'_> {
+    fn blit_png(
+        &mut self,
+        image: &rd_apk::png::Image,
+        matrix: &M,
+        clip: [f32; 4],
+        alpha: f32,
+        budget: &mut usize,
+    ) {
+        let Some(inverse) = inv(matrix) else {
+            return;
+        };
+        let (w, h) = (image.width as f32, image.height as f32);
+        let corners = [(0.0, 0.0), (w, 0.0), (0.0, h), (w, h)];
+        let points = corners.map(|(x, y)| ap(matrix, x, y));
+        let xs = points.map(|p| p.0);
+        let ys = points.map(|p| p.1);
+        let min_x = xs.into_iter().fold(f32::INFINITY, f32::min);
+        let min_y = ys.into_iter().fold(f32::INFINITY, f32::min);
+        let max_x = xs.into_iter().fold(f32::NEG_INFINITY, f32::max);
+        let max_y = ys.into_iter().fold(f32::NEG_INFINITY, f32::max);
+        let left = (min_x.max(clip[0]) - 0.5).ceil() as usize;
+        let top = (min_y.max(clip[1]) - 0.5).ceil() as usize;
+        let right = ((max_x.min(clip[2]) - 0.5).ceil() as usize).min(self.w);
+        let bottom = ((max_y.min(clip[3]) - 0.5).ceil() as usize).min(self.h);
+        if left >= right || top >= bottom {
+            return;
+        }
+        // 一个绘制命令能覆盖整个屏幕，按采样面积分摊帧预算。
+        let cost = (right - left).saturating_mul(bottom - top).div_ceil(1024);
+        if cost > *budget {
+            *budget = 0;
+            return;
+        }
+        *budget -= cost;
+        let xs = 0.0..image.width as f32;
+        let ys = 0.0..image.height as f32;
+        for y in top..bottom {
+            for x in left..right {
+                let (u, v) = ap(&inverse, x as f32 + 0.5, y as f32 + 0.5);
+                if !xs.contains(&u) || !ys.contains(&v) {
+                    continue;
+                }
+                let pixel = image.argb[v as usize * image.width + u as usize];
+                let color = match self.tint {
+                    Some(t) => mod_alpha(t, (pixel >> 24) as f32 / 255.0),
+                    None => pixel,
+                };
+                self.blend(x as i32, y as i32, color, alpha);
+            }
+        }
+    }
+
     fn blend(&mut self, x: i32, y: i32, argb: u32, cov: f32) {
         if x < 0 || y < 0 || x as usize >= self.w || y as usize >= self.h {
             return;
@@ -4359,6 +4503,13 @@ impl Engine {
                         let saved = r.tint;
                         if op.p.tint.is_some() {
                             r.tint = op.p.tint;
+                        }
+                        if let Some(img) = self.gfx.images.get(bm) {
+                            let sx = *w as f32 / img.width as f32;
+                            let sy = *h as f32 / img.height as f32;
+                            let transform = mul(&s, &sc(sx, sy));
+                            let opacity = alpha * (op.p.argb >> 24) as f32 / 255.0;
+                            r.blit_png(img, &transform, clip, opacity, budget);
                         }
                         self.raster_ops_budgeted(r, bops, &s, bclip, alpha, depth + 1, budget);
                         r.tint = saved;

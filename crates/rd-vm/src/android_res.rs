@@ -1721,7 +1721,134 @@ pub(crate) fn instance_intrinsic(
 
 #[cfg(test)]
 mod tests {
-    use super::parse_tag;
+    use super::{parse_tag, Engine, Value};
+    use rd_testsupport::apkfix::{build_apk, ArscFix};
+
+    fn indexed_png() -> Vec<u8> {
+        let mut png = b"\x89PNG\r\n\x1a\n".to_vec();
+        let mut chunk = |kind: &[u8; 4], data: &[u8]| {
+            png.extend((data.len() as u32).to_be_bytes());
+            let start = png.len();
+            png.extend(kind);
+            png.extend(data);
+            png.extend(rd_apk::zip::crc32(&png[start..]).to_be_bytes());
+        };
+        chunk(b"IHDR", &[0, 0, 0, 2, 0, 0, 0, 1, 8, 3, 0, 0, 0]);
+        chunk(b"PLTE", &[255, 0, 0, 0, 0, 255]);
+        chunk(b"tRNS", &[128]);
+        chunk(b"IDAT", &[120, 156, 99, 96, 96, 4, 0, 0, 4, 0, 2]);
+        chunk(b"IEND", &[]);
+        png
+    }
+
+    #[test]
+    fn indexed_png_drawable_reads_and_rasterizes_alpha_in_bounds() {
+        let path = "res/icon.png";
+        let mut arsc = ArscFix::new();
+        let id = arsc.add_file_path("drawable", "icon", path.into());
+        let extras = vec![(path, indexed_png())];
+        let apk = build_apk("com.test", "LMain;", arsc.build(), extras);
+        let mut vm = Engine::new(vec![], Default::default());
+        vm.set_resources(rd_apk::Apk::from_bytes(apk).unwrap());
+        let ctx = "Landroid/content/Context;";
+        let context = vm.heap.alloc_instance(ctx.into(), vec![]).unwrap();
+        let args = [Value::Int(id as i32)];
+        let sig = "(I)Landroid/graphics/drawable/Drawable;";
+        let result = vm.invoke_instance(context, "getDrawable", sig, &args);
+        let Value::Obj(drawable) = result.unwrap() else {
+            panic!("missing drawable");
+        };
+        let class = vm.heap.class_of(drawable).unwrap();
+        assert_eq!(class, crate::android_drawable::BITMAP_DRAWABLE);
+        let width = vm.invoke_instance(drawable, "getIntrinsicWidth", "()I", &[]);
+        assert_eq!(width.unwrap(), Value::Int(2));
+        let height = vm.invoke_instance(drawable, "getIntrinsicHeight", "()I", &[]);
+        assert_eq!(height.unwrap(), Value::Int(1));
+        let sig = "()Landroid/graphics/Bitmap;";
+        let result = vm.invoke_instance(drawable, "getBitmap", sig, &[]);
+        let Value::Obj(bitmap) = result.unwrap() else {
+            panic!("missing bitmap");
+        };
+        let read = |vm: &mut Engine, x| {
+            let point = [Value::Int(x), Value::Int(0)];
+            vm.invoke_instance(bitmap, "getPixel", "(II)I", &point)
+        };
+        let red = Value::Int(0x80ff_0000u32 as i32);
+        let blue = Value::Int(0xff00_00ffu32 as i32);
+        assert_eq!(read(&mut vm, 0).unwrap(), red);
+        assert_eq!(read(&mut vm, 1).unwrap(), blue);
+        assert!(read(&mut vm, 2).is_err());
+        let set = [Value::Int(0), Value::Int(0), Value::Int(0)];
+        let write = vm.invoke_instance(bitmap, "setPixel", "(III)V", &set);
+        assert!(matches!(write, Err(crate::VmExit::Exception(_))));
+        assert_eq!(read(&mut vm, 0).unwrap(), red);
+        let kind = crate::heap::ElemKind::Int;
+        let buffer = vm.heap.alloc_array_zeroed(kind, 4, "I").unwrap();
+        let mut args = vec![Value::Obj(buffer)];
+        args.extend([1, 2, 0, 0, 2, 1].map(Value::Int));
+        vm.invoke_instance(bitmap, "getPixels", "([IIIIIII)V", &args)
+            .unwrap();
+        let actual = vm.heap.as_array_elems(buffer).unwrap().0;
+        assert_eq!(actual, &[Value::Int(0), red, blue, Value::Int(0)]);
+
+        let canvas = vm.begin_frame_canvas(6, 1).unwrap();
+        let rect = [1, 0, 5, 1].map(Value::Int);
+        vm.invoke_instance(drawable, "setBounds", "(IIII)V", &rect)
+            .unwrap();
+        let clip = [0, 0, 4, 1].map(Value::Int);
+        vm.invoke_instance(canvas, "clipRect", "(IIII)Z", &clip)
+            .unwrap();
+        let args = [Value::Obj(canvas)];
+        let sig = "(Landroid/graphics/Canvas;)V";
+        vm.invoke_instance(drawable, "draw", sig, &args).unwrap();
+        vm.end_frame();
+        let mut rgb = [255; 18];
+        vm.rasterize_frame(&mut rgb, 6, 1);
+        assert_eq!(&rgb[..3], &[255; 3]);
+        assert_eq!(&rgb[3..9], &[255, 127, 127, 255, 127, 127]);
+        assert_eq!(&rgb[9..12], &[0, 0, 255]);
+        assert_eq!(&rgb[12..], &[255; 6]);
+    }
+
+    #[test]
+    #[ignore = "需要经 SHA-256 校验的 Binary Eye APK"]
+    fn binaryeye_png_argb() {
+        let path = std::env::var_os("RD_BINARYEYE_APK").unwrap();
+        let apk = rd_apk::Apk::open(std::path::Path::new(&path)).unwrap();
+        let mut vm = Engine::new(vec![], Default::default());
+        vm.set_resources(apk);
+        let id = 0x7f08_0082;
+        assert_eq!(vm.resolve_string(id).unwrap(), "res/IP.png");
+        let result = super::drawable_of_resid(&mut vm, id as i32).unwrap();
+        let Value::Obj(drawable) = result else {
+            panic!("missing Binary Eye drawable");
+        };
+        let sig = "()Landroid/graphics/Bitmap;";
+        let result = vm.invoke_instance(drawable, "getBitmap", sig, &[]);
+        let Value::Obj(bitmap) = result.unwrap() else {
+            panic!("missing Binary Eye bitmap");
+        };
+        for dimension in ["getWidth", "getHeight"] {
+            let size = vm.invoke_instance(bitmap, dimension, "()I", &[]);
+            assert_eq!(size.unwrap(), Value::Int(112));
+        }
+        let kind = crate::heap::ElemKind::Int;
+        let buffer = vm.heap.alloc_array_zeroed(kind, 112 * 112, "I").unwrap();
+        let mut args = vec![Value::Obj(buffer)];
+        args.extend([0, 112, 0, 0, 112, 112].map(Value::Int));
+        let sig = "([IIIIIII)V";
+        vm.invoke_instance(bitmap, "getPixels", sig, &args).unwrap();
+        let mut bytes = Vec::with_capacity(112 * 112 * 4);
+        for value in vm.heap.as_array_elems(buffer).unwrap().0 {
+            bytes.extend(value.as_int().unwrap().to_be_bytes());
+        }
+        let hash = crate::jcrypto::sha256(&bytes);
+        let digest = crate::jkeystore::hex_encode(&hash);
+        assert_eq!(
+            digest,
+            "4efefa3939256e843b1647ecdf0727a1928ffe1c20454697048801a32172a410"
+        );
+    }
 
     #[test]
     fn tags() {
@@ -1810,13 +1937,37 @@ pub(crate) fn theme_attribute_drawable(
     }
 }
 
-/// `Resources.getDrawable(id)` / `Context.getDrawable(id)`: colors become a
-/// ColorDrawable, `<vector>` files a VectorDrawable, anything else is a
-/// structured gap (see the Context arm's comment).
+fn png_drawable(vm: &mut Engine, id: i32, path: &str) -> Result<Value, VmExit> {
+    if path.split('/').any(|s| matches!(s, ".." | "." | "")) {
+        return Err(not_found(id));
+    }
+    let zip = &vm.resources()?.zip;
+    let entry = zip.find(path).ok_or_else(|| not_found(id))?;
+    let limit = rd_apk::png::MAX_FILE_BYTES as u64;
+    if entry.compressed_size > limit || entry.uncompressed_size > limit {
+        return Err(crate::err::vm_error("LIMIT_EXCEEDED", "PNG entry too large").into());
+    }
+    let image = zip
+        .read_entry(entry)
+        .and_then(|bytes| rd_apk::png::decode(&bytes))
+        .map_err(|e| crate::err::vm_error(&e.code, format!("{path}: {}", e.cause)))?;
+    let (width, height) = (image.width as i32, image.height as i32);
+    let bitmap = crate::graphics::png_bitmap(vm, image)?;
+    let class = crate::android_drawable::BITMAP_DRAWABLE;
+    let d = vm.heap.alloc_instance(class.into(), vec![])?;
+    put(vm, d, "rd_bitmap", Value::Obj(bitmap))?;
+    put(vm, d, "rd_iw", Value::Int(width))?;
+    put(vm, d, "rd_ih", Value::Int(height))?;
+    Ok(Value::Obj(d))
+}
+
 pub(crate) fn drawable_of_resid(vm: &mut Engine, id: i32) -> Result<Value, VmExit> {
     let value: Value = {
         let value = value_of(vm, id)?;
         match value {
+            ResolvedValue::Str(path) if path.starts_with("res/") && path.ends_with(".png") => {
+                png_drawable(vm, id, &path)?
+            }
             ResolvedValue::Str(path) if path.starts_with("res/") => {
                 // #: `<vector>` é o formato de ícone de praticamente todo
                 // app Android atual — e o AppCompat **exige** que
@@ -1838,7 +1989,7 @@ pub(crate) fn drawable_of_resid(vm: &mut Engine, id: i32) -> Result<Value, VmExi
                                     "drawable 0x{id:08x} ({path}) não é rasterizado: nem <vector>, nem <shape>, nem PNG/bitmap modelados para este arquivo"
                                 ),
                             ),
-                            "<vector> e <shape> são modelados; bitmaps, <selector> e <layer-list> ainda não",
+                            "supported drawable resources include static PNG, <vector> and <shape>",
                         )
                         .into())
                     }

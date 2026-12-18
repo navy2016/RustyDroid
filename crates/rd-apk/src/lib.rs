@@ -8,6 +8,7 @@ pub mod axml;
 pub mod error;
 pub mod manifest;
 pub mod paged;
+pub mod png;
 pub mod pool;
 pub mod signing;
 pub mod xapk;

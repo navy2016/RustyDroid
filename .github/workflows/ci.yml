@@ -471,6 +471,12 @@ jobs:
           # Exercise pinned third-party DEX/JNI entry points, separately from the MCP demos.
           apk add --no-cache bash curl coreutils
           RD_NATIVE_ABI=arm64-v8a bash golden-apks/native-gate.sh
+          png_test=android_res::tests::binaryeye_png_argb
+          RD_BINARYEYE_APK=/workspace/golden-apks/cache/de.markusfisch.android.binaryeye_180.apk \
+            cargo test -p rd-vm --locked --lib "$png_test" -- --exact --ignored --format pretty \
+            > /tmp/binaryeye-png.log 2>&1 || { cat /tmp/binaryeye-png.log; exit 1; }
+          cat /tmp/binaryeye-png.log
+          grep -Fq "test $png_test ... ok" /tmp/binaryeye-png.log
           cp -a /tmp/native-worker/. target/native-worker/
           chmod -R a+rX target/native-worker
           ALPINE

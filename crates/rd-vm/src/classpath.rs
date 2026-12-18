@@ -1526,6 +1526,7 @@ pub(crate) fn builtin_hierarchy(class: &str) -> Option<&'static [&'static str]> 
             Some(OBJECT)
         }
         "Landroid/graphics/drawable/ColorDrawable;"
+        | "Landroid/graphics/drawable/BitmapDrawable;"
         | "Landroid/graphics/drawable/VectorDrawable;"
         | "Landroid/graphics/drawable/GradientDrawable;"
         | "Landroid/graphics/drawable/LayerDrawable;"

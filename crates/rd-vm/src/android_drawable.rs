@@ -25,6 +25,7 @@ use crate::heap::{ElemKind, ObjRef};
 use crate::value::Value;
 
 pub(crate) const CSL: &str = "Landroid/content/res/ColorStateList;";
+pub(crate) const BITMAP_DRAWABLE: &str = "Landroid/graphics/drawable/BitmapDrawable;";
 const PKG: &str = "Landroid/graphics/drawable/";
 const STATE_LIST: &str = "Landroid/graphics/drawable/StateListDrawable;";
 
@@ -757,6 +758,15 @@ pub fn instance_intrinsic(
         }
         ("isAutoMirrored", _) => Value::Int(0),
         ("getLayoutDirection", _) => Value::Int(0),
+        ("getBitmap", "()Landroid/graphics/Bitmap;") if kind == BITMAP_DRAWABLE => {
+            vm.heap.get_field(recv, "rd_bitmap").unwrap_or(Value::Null)
+        }
+        ("getIntrinsicWidth" | "getMinimumWidth", "()I") if kind == BITMAP_DRAWABLE => {
+            Value::Int(geti(vm, recv, "rd_iw", 0))
+        }
+        ("getIntrinsicHeight" | "getMinimumHeight", "()I") if kind == BITMAP_DRAWABLE => {
+            Value::Int(geti(vm, recv, "rd_ih", 0))
+        }
         ("getIntrinsicWidth", _) if kind.ends_with("VectorDrawable;") => {
             Value::Int(geti(vm, recv, "rd_vw", -1))
         }
@@ -824,6 +834,21 @@ pub fn instance_intrinsic(
             if geti(vm, recv, "rd_visible", 1) != 0 {
                 if let Some(canvas) = obj(0) {
                     crate::android_drawable::draw_vector(vm, recv, canvas)?;
+                }
+            }
+            Value::Null
+        }
+        ("draw", "(Landroid/graphics/Canvas;)V") if kind == BITMAP_DRAWABLE => {
+            if geti(vm, recv, "rd_visible", 1) != 0 {
+                let bitmap = vm.heap.get_field(recv, "rd_bitmap");
+                if let (Some(canvas), Ok(Value::Obj(bm))) = (obj(0), bitmap) {
+                    let rect = bounds(vm, recv);
+                    let alpha = geti(vm, recv, "rd_alpha", 255) as u8;
+                    let tint = match vm.heap.get_field(recv, "rd_setTint") {
+                        Ok(Value::Int(color)) => Some(color as u32),
+                        _ => None,
+                    };
+                    crate::graphics::draw_png(vm, canvas, bm, rect, alpha, tint);
                 }
             }
             Value::Null

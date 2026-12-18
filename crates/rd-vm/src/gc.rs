@@ -618,6 +618,7 @@ impl Engine {
         let alive = |r: &ObjRef| marked.get(*r as usize).copied().unwrap_or(true);
         self.fw.objects.retain(|r, _| alive(r));
         self.gfx.objs.retain(|r, _| alive(r));
+        self.gfx.images.retain(|r, _| alive(r));
         self.bignums.retain(|r, _| alive(r));
         self.break_iters.retain(|r, _| alive(r));
         self.system_ui_visibility.retain(|r, _| alive(r));
@@ -1349,6 +1350,28 @@ mod tests {
         assert!(!vm.fw.regex.matchers.contains_key(&r_regex));
         assert!(!vm.fw.spannable.states.contains_key(&r_span));
         assert!(!vm.fw.xml.arrays.contains_key(&r_xml));
+    }
+
+    #[test]
+    fn png_pixels_are_released_with_the_bitmap() {
+        let mut vm = Engine::new(vec![], Default::default());
+        for _ in 0..64 {
+            vm.heap.alloc_instance("LPad;".into(), vec![]).unwrap();
+        }
+        let image = rd_apk::png::Image {
+            width: 1,
+            height: 1,
+            argb: vec![0xff00_ff00],
+        };
+        let bitmap = crate::graphics::png_bitmap(&mut vm, image).unwrap();
+        let key = ("LHolder;".to_string(), "bitmap".to_string());
+        vm.statics.insert(key.clone(), Value::Obj(bitmap));
+        vm.gc();
+        assert!(vm.gfx.images.contains_key(&bitmap));
+        vm.statics.remove(&key);
+        vm.gc();
+        assert!(!vm.gfx.images.contains_key(&bitmap));
+        assert!(!vm.gfx.objs.contains_key(&bitmap));
     }
 
     #[test]
