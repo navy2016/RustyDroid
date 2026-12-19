@@ -1000,6 +1000,96 @@ fn editable_factory_subclass_calls_platform_super_constructor() {
 }
 
 #[test]
+fn direct_object_constructor_reference_in_singleton_initializer() {
+    const SINGLETON: &str = "LListSingleton;";
+    let mut b = DexBuilder::new();
+    let cls = b.class(SINGLETON, "Ljava/lang/Object;");
+    let proto = b.proto_idx("V", vec![]);
+    let init = b.method_idx(SINGLETON, proto, "<init>");
+    b.static_field(cls, "ready", "I", SVal::Int(0));
+    let ready = b.field_idx(SINGLETON, "I", "ready");
+    let mut code = op21c(0x22, 0, b.type_idx(SINGLETON));
+    code.extend(op35c(0x70, 1, init, [0, 0, 0, 0, 0]));
+    code.extend(op11n(0x12, 0, 1));
+    code.extend(op21c(0x67, 0, ready));
+    code.extend(op10x(0x0e));
+    b.direct(
+        cls,
+        "<clinit>",
+        "V",
+        vec![],
+        ACC_STATIC | ACC_CONSTRUCTOR,
+        Some(b.code(1, 0, 1, code)),
+    );
+    let mut read = op21c(0x60, 0, ready);
+    read.extend(op11x(0x0f, 0));
+    b.direct(
+        cls,
+        "ready",
+        "I",
+        vec![],
+        ACC_PUBLIC | ACC_STATIC,
+        Some(b.code(1, 0, 0, read)),
+    );
+    let mut vm = engine_of(&b);
+    let result = vm.invoke_static(SINGLETON, "ready", "()I", &[]).unwrap();
+    assert_eq!(result, Value::Int(1));
+    assert!(vm.cp.find_own_method(SINGLETON, "<init>", "()V").is_none());
+}
+
+#[test]
+fn object_constructor_resolution_keeps_missing_direct_methods_unresolved() {
+    const OBJECT: &str = "Ljava/lang/Object;";
+    for (base, name, with_arg, declares_int_ctor) in [
+        (OBJECT, "<init>", true, false),
+        (OBJECT, "missing", false, false),
+        ("LUnknownBase;", "<init>", false, false),
+        (OBJECT, "<init>", false, true),
+    ] {
+        let mut b = DexBuilder::new();
+        let child = b.class("LChild;", base);
+        if declares_int_ctor {
+            let void = b.proto_idx("V", vec![]);
+            let init = b.method_idx(OBJECT, void, "<init>");
+            let mut body = op35c(0x70, 1, init, [0, 0, 0, 0, 0]);
+            body.extend(op10x(0x0e));
+            b.direct(
+                child,
+                "<init>",
+                "V",
+                vec!["I"],
+                ACC_PUBLIC | ACC_CONSTRUCTOR,
+                Some(b.code(2, 2, 1, body)),
+            );
+        }
+        let caller = b.class("LCaso;", OBJECT);
+        let params = if with_arg { vec!["I".into()] } else { vec![] };
+        let proto = b.proto_idx("V", params);
+        let method = b.method_idx("LChild;", proto, name);
+        let mut code = op21c(0x22, 0, b.type_idx("LChild;"));
+        code.extend(op11n(0x12, 1, 3));
+        let count = if with_arg { 2 } else { 1 };
+        code.extend(op35c(0x70, count, method, [0, 1, 0, 0, 0]));
+        code.extend(op10x(0x0e));
+        b.direct(
+            caller,
+            "run",
+            "V",
+            vec![],
+            ACC_PUBLIC | ACC_STATIC,
+            Some(b.code(2, 0, 2, code)),
+        );
+        let mut vm = engine_of(&b);
+        let err = invoke(&mut vm, "run", "()V", &[]).unwrap_err();
+        let VmExit::Error(error) = err else {
+            panic!("expected unresolved method on LChild;");
+        };
+        assert_eq!(error.code, "NOT_FOUND");
+        assert!(error.cause.contains(&format!("LChild;->{name}(")));
+    }
+}
+
+#[test]
 fn androidx_fragment_super_constructor_executes_dex_initialization() {
     let mut b = DexBuilder::new();
     let fragment = b.class("Landroidx/fragment/app/Fragment;", "Ljava/lang/Object;");

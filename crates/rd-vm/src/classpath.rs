@@ -695,6 +695,29 @@ impl Classpath {
         proto_descriptor(d, m.proto_idx).ok()
     }
 
+    /// Optimized DEX can keep a subclass method_id after removing a trivial
+    /// constructor. Restrict Object() resolution to the direct invoke path;
+    /// reflection still sees the constructors actually declared by the class.
+    pub(crate) fn uses_object_constructor(&mut self, class: &str) -> RdResult<bool> {
+        use rd_dex::fields::{ACC_ABSTRACT, ACC_INTERFACE};
+        let Some((dex, def)) = self.find_class(class) else {
+            return Ok(false);
+        };
+        let def = *def;
+        if def.access_flags & (ACC_INTERFACE | ACC_ABSTRACT) != 0
+            || self.dexes[dex].type_str(def.superclass_idx) != "Ljava/lang/Object;"
+        {
+            return Ok(false);
+        }
+        let Some(data) = self.class_data(dex, &def)? else {
+            return Ok(true);
+        };
+        Ok(data.direct_methods.iter().all(|m| {
+            self.method_name(dex, m.method_idx)
+                .is_some_and(|name| name != "<init>")
+        }))
+    }
+
     /// Superclasse de um descritor de classe ("" se nenhuma/raiz).
     pub fn superclass_of(&self, class_desc: &str) -> Option<String> {
         self.superclass_ref(class_desc).map(str::to_string)
