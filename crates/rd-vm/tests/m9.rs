@@ -50,6 +50,7 @@ fn channel(e: &mut Engine) {
             deleted: false,
             show_badge: true,
             light_color: 0,
+            bypass_dnd: false,
         },
     );
 }
@@ -186,6 +187,56 @@ fn channel_constructor_is_not_registration_and_importance_is_immutable() {
         &[Value::Obj(c)],
     );
     assert_eq!(e.fw.m9.channels["news"].importance, 3);
+}
+#[test]
+fn channel_bypass_dnd_checks_policy_access_at_registration() {
+    let channel = "Landroid/app/NotificationChannel;";
+    let manager = "Landroid/app/NotificationManager;";
+    let policy = "android.permission.ACCESS_NOTIFICATION_POLICY";
+    let init = "(Ljava/lang/String;Ljava/lang/CharSequence;I)V";
+    let create = "(Landroid/app/NotificationChannel;)V";
+    let lookup = "(Ljava/lang/String;)Landroid/app/NotificationChannel;";
+    for granted in [false, true] {
+        let mut e = Engine::new(vec![], VmConfig::default());
+        let permissions = granted.then(|| policy.to_string());
+        e.set_granted_permissions(permissions);
+        e.m9_set_notification_permission(false);
+        let c = obj(&mut e, channel);
+        let m = obj(&mut e, manager);
+        let id = string(&mut e, "alerts");
+        let args = [id.clone(), string(&mut e, "Alerts"), Value::Int(3)];
+        e.invoke_instance(c, "<init>", init, &args).unwrap();
+        let getter = "canBypassDnd";
+        let can = |vm: &mut Engine, r| vm.invoke_instance(r, getter, "()Z", &[]).unwrap();
+        assert_eq!(can(&mut e, c), Value::Int(0));
+        let setter = "setBypassDnd";
+        let on = [Value::Int(1)];
+        let result = e.invoke_instance(c, setter, "(Z)V", &on).unwrap();
+        assert_eq!(result, Value::Null);
+        assert_eq!(can(&mut e, c), Value::Int(1));
+        let register = "createNotificationChannel";
+        let read = "getNotificationChannel";
+        let args = [Value::Obj(c)];
+        let key = [id];
+        e.invoke_instance(m, register, create, &args).unwrap();
+        let registered = e.invoke_instance(m, read, lookup, &key).unwrap();
+        let registered = registered.as_ref().unwrap().unwrap();
+        let expected = Value::Int(i32::from(granted));
+        assert_eq!(can(&mut e, registered), expected);
+        assert_eq!(can(&mut e, c), Value::Int(1));
+        let off = [Value::Int(0)];
+        e.invoke_instance(c, setter, "(Z)V", &off).unwrap();
+        assert_eq!(can(&mut e, c), Value::Int(0));
+        e.invoke_instance(m, register, create, &args).unwrap();
+        let saved = e.invoke_instance(m, read, lookup, &key).unwrap();
+        let saved = saved.as_ref().unwrap().unwrap();
+        assert_eq!(can(&mut e, saved), expected);
+        let notification = Notification {
+            channel: "alerts".into(),
+            ..Default::default()
+        };
+        assert!(!e.m9_notify("", 1, notification).unwrap());
+    }
 }
 #[test]
 fn channel_name_and_description_accept_the_null_literal() {

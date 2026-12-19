@@ -3719,6 +3719,12 @@ fn call_host_static_rooted(
     args: &[Value],
 ) -> Result<Option<Value>, VmExit> {
     match (class, name) {
+        (VIEW, "mergeDrawableStates") if _sig == "([I[I)[I" => {
+            let [base, additional] = args else {
+                return Ok(None);
+            };
+            crate::android_util::merge_drawable_states(vm, base, additional).map(Some)
+        }
         (ARRAY_ADAPTER, "createFromResource") => android_spinner::create(vm, _sig, args),
         (crate::android_toast::TOAST, "makeText") => {
             crate::android_toast::make_text(vm, _sig, args)
@@ -4972,6 +4978,33 @@ fn call_host_instance_rooted(
             if is_view(vm) =>
         {
             Ok(Some(Value::Null))
+        }
+        (VIEW, "getDrawableState") if sig == "()[I" && is_view(vm) => {
+            // 这里只做虚分派，子类的 invoke-super 必须直接落到下方的宿主实现。
+            crate::arrays::with_host_reentrant(vm, |vm| {
+                let args = [Value::Int(0)];
+                vm.invoke_instance(recv, "onCreateDrawableState", "(I)[I", &args)
+            })
+            .map(Some)
+        }
+        (VIEW | COMPOUND_BUTTON, "onCreateDrawableState") if sig == "(I)[I" && is_view(vm) => {
+            let [extra] = args else {
+                return Ok(None);
+            };
+            let compound = mref_class == COMPOUND_BUTTON && vm.is_compound_button(recv);
+            let extra = extra.as_int()?;
+            crate::android_util::create_drawable_state(vm, recv, extra, compound).map(Some)
+        }
+        (VIEW, "setPressed") if sig == "(Z)V" && is_view(vm) => {
+            let [pressed] = args else {
+                return Ok(None);
+            };
+            let flag = Value::Int(i32::from(pressed.as_int()? != 0));
+            vm.view_props.insert((recv, "rd_pressed".into()), flag);
+            Ok(Some(Value::Null))
+        }
+        (VIEW, "isPressed") if sig == "()Z" && is_view(vm) => {
+            Ok(Some(Value::Int(property_int(vm, recv, "rd_pressed", 0))))
         }
         (VIEW, "saveAttributeDataForStyleable") if is_view(vm) => {
             // API 29+: retained only for inspection/autofill diagnostics on

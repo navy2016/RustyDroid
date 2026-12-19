@@ -5,9 +5,10 @@
 mod common;
 
 use common::*;
+use rd_vm::framework::VIEW;
 use rd_vm::heap::ElemKind;
 use rd_vm::value::Value;
-use rd_vm::Engine;
+use rd_vm::{Engine, ObjRef, VmExit};
 
 const STATE_SET: &str = "Landroid/util/StateSet;";
 const PROBE: &str = "LStateSetProbe;";
@@ -141,4 +142,124 @@ fn guest_state_set_sget_and_static_matching() {
         panic!("StateSet.<init> should produce an object");
     };
     assert_eq!(engine.heap.class_of(state_set).unwrap(), STATE_SET);
+}
+
+const CHECKED: i32 = 0x0101_00a0;
+const SELECTED: i32 = 0x0101_00a1;
+const ACTIVATED: i32 = 0x0101_02fe;
+const CREATE_STATE: &str = "onCreateDrawableState";
+const MERGE: &str = "mergeDrawableStates";
+
+fn view(vm: &mut Engine, class: &str) -> ObjRef {
+    let r = vm.heap.alloc_instance(class.into(), vec![]).unwrap();
+    vm.attach_host_state(class, r).unwrap();
+    r
+}
+
+fn drawable_state(vm: &mut Engine, r: ObjRef) -> Vec<i32> {
+    let value = vm.invoke_instance(r, "getDrawableState", "()[I", &[]);
+    ints(vm, &value.unwrap())
+}
+
+fn flag(vm: &mut Engine, r: ObjRef, name: &str, on: bool) {
+    let args = [Value::Int(i32::from(on))];
+    vm.invoke_instance(r, name, "(Z)V", &args).unwrap();
+}
+
+#[test]
+fn drawable_state_tracks_view_flags_and_focus() {
+    let mut vm = Engine::new(vec![], Default::default());
+    let r = view(&mut vm, VIEW);
+    assert_eq!(drawable_state(&mut vm, r), [ENABLED]);
+    flag(&mut vm, r, "setSelected", true);
+    flag(&mut vm, r, "setPressed", true);
+    flag(&mut vm, r, "setActivated", true);
+    vm.invoke_instance(r, "requestFocus", "()Z", &[]).unwrap();
+    let expected = [FOCUSED, ENABLED, SELECTED, PRESSED, ACTIVATED];
+    assert_eq!(drawable_state(&mut vm, r), expected);
+    vm.invoke_instance(r, "clearFocus", "()V", &[]).unwrap();
+    for name in ["setEnabled", "setSelected", "setPressed", "setActivated"] {
+        flag(&mut vm, r, name, false);
+    }
+    assert!(drawable_state(&mut vm, r).is_empty());
+    let pressed = vm.invoke_instance(r, "isPressed", "()Z", &[]).unwrap();
+    assert_eq!(pressed, Value::Int(0));
+}
+
+#[test]
+fn drawable_state_merge_uses_tail_room_and_preserves_identity() {
+    let mut vm = Engine::new(vec![], Default::default());
+    let base = int_array(&mut vm, &[ENABLED, 0, PRESSED, 0, 0]);
+    let more = int_array(&mut vm, &[SELECTED, CHECKED]);
+    let args = [base.clone(), more.clone()];
+    let result = vm.invoke_static(VIEW, MERGE, "([I[I)[I", &args).unwrap();
+    assert_eq!(result, base);
+    let expected = [ENABLED, 0, PRESSED, SELECTED, CHECKED];
+    assert_eq!(ints(&vm, &base), expected);
+    assert_eq!(ints(&vm, &more), [SELECTED, CHECKED]);
+    let error = vm.invoke_static(VIEW, MERGE, "([I[I)[I", &args);
+    let bounds = "Ljava/lang/ArrayIndexOutOfBoundsException;";
+    assert!(matches!(error, Err(VmExit::Exception(e)) if e.class == bounds));
+    assert_eq!(ints(&vm, &base), expected);
+    let args = [base, Value::Int(0)];
+    let error = vm.invoke_static(VIEW, MERGE, "([I[I)[I", &args);
+    let null = "Ljava/lang/NullPointerException;";
+    assert!(matches!(error, Err(VmExit::Exception(e)) if e.class == null));
+    let wrong = vm.heap.alloc_array_zeroed(ElemKind::Int, 1, "[Z").unwrap();
+    let args = [int_array(&mut vm, &[0]), Value::Obj(wrong)];
+    let error = vm.invoke_static(VIEW, MERGE, "([I[I)[I", &args);
+    let store = "Ljava/lang/ArrayStoreException;";
+    assert!(matches!(error, Err(VmExit::Exception(e)) if e.class == store));
+}
+
+#[test]
+fn drawable_state_extra_space_is_charged_before_allocation() {
+    let mut vm = Engine::new(vec![], Default::default());
+    let r = view(&mut vm, "Landroid/widget/CheckBox;");
+    assert_eq!(drawable_state(&mut vm, r), [ENABLED, 0]);
+    flag(&mut vm, r, "setChecked", true);
+    let args = [Value::Int(2)];
+    let result = vm.invoke_instance(r, CREATE_STATE, "(I)[I", &args);
+    assert_eq!(ints(&vm, &result.unwrap()), [ENABLED, CHECKED, 0, 0]);
+    for (extra, class) in [
+        (-1, "Ljava/lang/NegativeArraySizeException;"),
+        (i32::MAX, "Ljava/lang/OutOfMemoryError;"),
+    ] {
+        let args = [Value::Int(extra)];
+        let error = vm.invoke_instance(r, CREATE_STATE, "(I)[I", &args);
+        assert!(matches!(error, Err(VmExit::Exception(e)) if e.class == class));
+    }
+    assert_eq!(drawable_state(&mut vm, r), [ENABLED, CHECKED]);
+}
+
+#[test]
+fn dex_drawable_state_override_merges_after_compound_button_super() {
+    let mut b = DexBuilder::new();
+    let class = "LStateSwitch;";
+    let parent = "Landroid/widget/CompoundButton;";
+    let cls = b.class(class, parent);
+    b.instance_field(cls, "custom", "[I");
+    let custom = b.field_idx(class, "[I", "custom");
+    let proto = b.proto_idx("[I", vec!["I".into()]);
+    let create = b.method_idx(parent, proto, CREATE_STATE);
+    let proto = b.proto_idx("[I", vec!["[I".into(), "[I".into()]);
+    let merge = b.method_idx(VIEW, proto, MERGE);
+    // 与 SwitchCompat 一样，先让父类预留空间，再原地合并，忽略 merge 的返回值。
+    let mut body = op22b(0xd8, 2, 2, 1);
+    body.extend(op35c(0x6f, 2, create, [1, 2, 0, 0, 0]));
+    body.extend(op11x(0x0c, 2));
+    body.extend(op22c(0x54, 0, 1, custom));
+    body.extend(op35c(0x71, 2, merge, [2, 0, 0, 0, 0]));
+    body.extend(op11x(0x11, 2));
+    let code = b.code(3, 2, 2, body);
+    b.r#virtual(cls, CREATE_STATE, "[I", vec!["I"], ACC_PUBLIC, Some(code));
+    let mut vm = engine_of(&b);
+    let r = view(&mut vm, class);
+    let extra = int_array(&mut vm, &[0x7f01_0001]);
+    vm.heap.put_field(r, "custom", extra).unwrap();
+    flag(&mut vm, r, "setChecked", true);
+    let expected = [ENABLED, CHECKED, 0x7f01_0001];
+    assert_eq!(drawable_state(&mut vm, r), expected);
+    flag(&mut vm, r, "setChecked", false);
+    assert_eq!(drawable_state(&mut vm, r), [ENABLED, 0x7f01_0001, 0]);
 }

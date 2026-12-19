@@ -76,7 +76,7 @@ pub(crate) fn static_intrinsic(
     }))
 }
 
-fn arraycopy(
+pub(crate) fn arraycopy(
     vm: &mut Engine,
     src: &Value,
     sp: i32,

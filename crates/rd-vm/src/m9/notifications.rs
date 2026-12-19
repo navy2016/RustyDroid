@@ -25,6 +25,8 @@ pub struct Channel {
     pub show_badge: bool,
     #[serde(default)]
     pub light_color: i32,
+    #[serde(default)]
+    pub bypass_dnd: bool,
 }
 
 /// `CharSequence` opcional: `null` é um valor válido em vários setters do
@@ -337,6 +339,7 @@ pub(super) fn instance_call(
                     deleted: false,
                     show_badge: true,
                     light_color: 0,
+                    bypass_dnd: false,
                 },
             );
             return Ok(Some(Value::Null));
@@ -387,6 +390,15 @@ pub(super) fn instance_call(
                 Value::Null
             }
             "canShowBadge" => Value::Int(c.show_badge as i32),
+            "setBypassDnd" if sig == "(Z)V" => {
+                let [flag] = args else {
+                    return Ok(None);
+                };
+                let requested = flag.as_int()? != 0;
+                vm.fw.m9.channel_values.get_mut(&recv).unwrap().bypass_dnd = requested;
+                Value::Null
+            }
+            "canBypassDnd" if sig == "()Z" => Value::Int(i32::from(c.bypass_dnd)),
             "setLightColor" => {
                 vm.fw.m9.channel_values.get_mut(&recv).unwrap().light_color = int(args, 0);
                 Value::Null
@@ -563,7 +575,7 @@ pub(super) fn instance_call(
         let result = match name {
             "createNotificationChannel" => {
                 let r = obj(args, 0).ok_or_else(|| illegal("channel null"))?;
-                let c = vm
+                let mut c = vm
                     .fw
                     .m9
                     .channel_values
@@ -575,6 +587,9 @@ pub(super) fn instance_call(
                     old.description = c.description;
                     old.deleted = false;
                 } else {
+                    // 应用对象保留请求值；首次注册才按会话的通知策略权限确定生效值。
+                    let policy = "android.permission.ACCESS_NOTIFICATION_POLICY";
+                    c.bypass_dnd &= vm.permission_granted(policy);
                     vm.fw.m9.channels.insert(c.id.clone(), c);
                 }
                 Value::Null

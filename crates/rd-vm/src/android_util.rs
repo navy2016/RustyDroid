@@ -934,6 +934,79 @@ fn state_new_int_array(vm: &mut Engine, values: &[i32]) -> Result<Value, VmExit>
     )
 }
 
+pub(crate) fn create_drawable_state(
+    vm: &mut Engine,
+    view: ObjRef,
+    extra: i32,
+    compound: bool,
+) -> Result<Value, VmExit> {
+    let Some(HostObj::View {
+        enabled, selected, ..
+    }) = vm.fw.get(view)
+    else {
+        return Err(crate::err::vm_error("VM_TYPE_ERROR", "expected View").into());
+    };
+    if extra < 0 {
+        let class = "Ljava/lang/NegativeArraySizeException;";
+        return Err(array_throw(class, extra.to_string()));
+    }
+    let pressed = vm.view_props.get(&(view, "rd_pressed".into()));
+    let activated = vm.heap.get_field(view, "mActivated");
+    let states = [
+        (ATTR_STATE_FOCUSED, vm.fw.focused_view == Some(view)),
+        (ATTR_STATE_WINDOW_FOCUSED, vm.attached_views.contains(&view)),
+        (ATTR_STATE_ENABLED, *enabled),
+        (ATTR_STATE_SELECTED, *selected),
+        (ATTR_STATE_PRESSED, matches!(pressed, Some(Value::Int(1)))),
+        (ATTR_STATE_ACTIVATED, matches!(activated, Ok(Value::Int(1)))),
+    ];
+    let ids = states.into_iter().filter(|(_, on)| *on).map(|(id, _)| id);
+    let active = ids.clone().count();
+    // CompoundButton 即使未选中也要预留一个槽，DEX 子类还可能追加自己的状态。
+    let len = active + usize::from(compound) + extra as usize;
+    let checked = compound && vm.compound_checked(view);
+    let array = vm
+        .heap
+        .alloc_array_zeroed(crate::heap::ElemKind::Int, len, "[I")
+        .map_err(crate::err::oom_throwable)?;
+    let values = vm.heap.array_elems_mut(array)?;
+    for (slot, id) in values.iter_mut().zip(ids) {
+        *slot = Value::Int(id);
+    }
+    if checked {
+        values[active] = Value::Int(ATTR_STATE_CHECKED);
+    }
+    Ok(Value::Obj(array))
+}
+
+pub(crate) fn merge_drawable_states(
+    vm: &mut Engine,
+    base: &Value,
+    additional: &Value,
+) -> Result<Value, VmExit> {
+    let array = |v: &Value| -> Result<ObjRef, VmExit> {
+        let Some(r) = v.as_ref()? else {
+            return Err(state_npe("state array == null"));
+        };
+        if vm.heap.class_of(r)? != "[I" {
+            let class = "Ljava/lang/ArrayStoreException;";
+            return Err(array_throw(class, "expected int[]"));
+        }
+        Ok(r)
+    };
+    let dest = array(base)?;
+    let src = array(additional)?;
+    let (states, _) = vm.heap.as_array_elems(dest)?;
+    // 只覆盖尾部预留的零，不能在中间的零处截断已有状态。
+    let mut start = states.len();
+    while start > 0 && states[start - 1].as_int()? == 0 {
+        start -= 1;
+    }
+    let count = vm.heap.as_array_elems(src)?.0.len();
+    crate::jlsystem::arraycopy(vm, additional, 0, base, start as i32, count as i32)?;
+    Ok(Value::Obj(dest))
+}
+
 pub(crate) fn state_set_matches(spec: &[i32], set: &[i32]) -> bool {
     for &raw_spec_state in spec {
         if raw_spec_state == 0 {
