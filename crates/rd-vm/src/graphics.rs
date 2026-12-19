@@ -992,7 +992,8 @@ pub(crate) fn png_bitmap(vm: &mut Engine, image: rd_apk::png::Image) -> Result<O
     let bitmap = vm.heap.alloc_instance(class.into(), vec![])?;
     let state = G::Bitmap(image.width as i32, image.height as i32, Vec::new());
     vm.gfx.objs.insert(bitmap, state);
-    vm.gfx.insert_image(bitmap, std::sync::Arc::new(image), false);
+    vm.gfx
+        .insert_image(bitmap, std::sync::Arc::new(image), false);
     Ok(bitmap)
 }
 

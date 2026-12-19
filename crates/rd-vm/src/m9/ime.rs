@@ -257,7 +257,8 @@ pub(super) fn instance_call(
             "isFocused" | "hasFocus" if is_edit_text(vm, recv) => {
                 return Ok(Some(Value::Int((vm.fw.m9.focused == Some(recv)) as i32)))
             }
-            "setSelection" => {
+            // AdapterView 也有 setSelection(I)V，InputConnection 则用 (II)Z 返回结果。
+            "setSelection" if matches!(sig, "(I)V" | "(II)V") && is_edit_text(vm, recv) => {
                 vm.m9_focus(recv)?;
                 let start = int(args, 0);
                 let end = if args.len() > 1 { int(args, 1) } else { start };
@@ -267,7 +268,7 @@ pub(super) fn instance_call(
                 vm.m9_set_selection(start as usize, end as usize)?;
                 return Ok(Some(Value::Null));
             }
-            "getSelectionStart" | "getSelectionEnd" => {
+            "getSelectionStart" | "getSelectionEnd" if sig == "()I" && is_edit_text(vm, recv) => {
                 let n = vm
                     .fw
                     .m9

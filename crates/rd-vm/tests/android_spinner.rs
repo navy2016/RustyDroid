@@ -45,6 +45,49 @@ fn from_resource(vm: &mut Engine, ctx: ObjRef, id: i32) -> Result<Value, VmExit>
     vm.invoke_static(ADAPTER, "createFromResource", FACTORY, &args)
 }
 
+#[cfg(feature = "advanced-components")]
+#[test]
+fn ime_selection_does_not_capture_spinner_selection() {
+    let mut vm = Engine::new(vec![], Default::default());
+    let spinner = alloc(&mut vm, SPINNER);
+    let editor = "Landroid/widget/EditText;";
+    let edit = alloc(&mut vm, editor);
+    let text = Value::Obj(vm.heap.alloc_string("abc".into()).unwrap());
+    let chars = "(Ljava/lang/CharSequence;)V";
+    set(&mut vm, edit, "setText", chars, text);
+    let name = "setSelection";
+    let range = [Value::Int(1), Value::Int(2)];
+    vm.invoke_instance(edit, name, "(II)V", &range).unwrap();
+    select(&mut vm, spinner, 1);
+    let animated = [Value::Int(0), Value::Int(1)];
+    let result = vm.invoke_instance(spinner, name, "(IZ)V", &animated);
+    assert_eq!(result.unwrap(), Value::Null);
+    assert_eq!(vm.fw.m9.focused, Some(edit));
+    let start = "getSelectionStart";
+    let end = "getSelectionEnd";
+    assert_eq!(get(&mut vm, edit, start, "()I"), Value::Int(1));
+    assert_eq!(get(&mut vm, edit, end, "()I"), Value::Int(2));
+    for query in [start, end] {
+        let result = rd_vm::m9::call_instance(&mut vm, SPINNER, query, "()I", spinner, &[]);
+        assert_eq!(result.unwrap(), None);
+    }
+    let other = rd_vm::m9::call_instance(&mut vm, editor, name, "(IZ)V", edit, &animated);
+    assert_eq!(other.unwrap(), None);
+
+    let connection = "Landroid/view/inputmethod/BaseInputConnection;";
+    let conn = alloc(&mut vm, connection);
+    let args = [Value::Obj(edit), Value::Int(1)];
+    let init = "(Landroid/view/View;Z)V";
+    vm.invoke_instance(conn, "<init>", init, &args).unwrap();
+    let selection = [Value::Int(0), Value::Int(1)];
+    let ok = vm.invoke_instance(conn, name, "(II)Z", &selection);
+    assert_eq!(ok.unwrap(), Value::Int(1));
+    assert_eq!(get(&mut vm, edit, start, "()I"), Value::Int(0));
+    set(&mut vm, edit, name, "(I)V", Value::Int(2));
+    assert_eq!(get(&mut vm, edit, start, "()I"), Value::Int(2));
+    assert_eq!(get(&mut vm, edit, end, "()I"), Value::Int(2));
+}
+
 #[test]
 fn spinner_xml_resolves_localized_entries_and_exposes_a_single_row() {
     let mut res = ArscFix::new();
@@ -92,7 +135,13 @@ fn spinner_list_tracks_selection_replacement_and_no_selection() {
     let args = [Value::Obj(ctx), Value::Int(ROW), Value::Obj(list)];
     vm.invoke_instance(adapter, "<init>", sig, &args).unwrap();
     let dropdown = Value::Int(0x0109_0009);
-    set(&mut vm, adapter, "setDropDownViewResource", "(I)V", dropdown);
+    set(
+        &mut vm,
+        adapter,
+        "setDropDownViewResource",
+        "(I)V",
+        dropdown,
+    );
     set(&mut vm, view, "setAdapter", SET, Value::Obj(adapter));
     let position = "getSelectedItemPosition";
     assert_eq!(get(&mut vm, view, position, "()I"), Value::Int(-1));
