@@ -203,7 +203,10 @@ fn layered_editor(intercept: bool, consume: bool) -> (Engine, ObjRef, ObjRef, Ob
     let flags = b.class("LFlags;", "Ljava/lang/Object;");
     b.static_field(flags, "clicks", "I", SVal::Int(0));
     let count = b.field_idx("LFlags;", "I", "clicks");
-    for (method, result) in [("onInterceptTouchEvent", intercept), ("onTouchEvent", consume)] {
+    for (method, result) in [
+        ("onInterceptTouchEvent", intercept),
+        ("onTouchEvent", consume),
+    ] {
         let mut code = op21c(0x60, 0, count);
         code.extend(op22b(0xd8, 0, 0, 1));
         code.extend(op21c(0x67, 0, count));

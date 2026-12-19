@@ -1490,6 +1490,7 @@ pub(crate) fn builtin_hierarchy(class: &str) -> Option<&'static [&'static str]> 
         "Ljava/util/Properties;" => Some(&["Ljava/util/Hashtable;", "Ljava/lang/Object;"]),
         // Preenchido por `ActivityManager.getMyMemoryState` (ver framework).
         "Landroid/app/ActivityManager$RunningAppProcessInfo;" => Some(&["Ljava/lang/Object;"]),
+        "Landroid/app/ActivityManager$TaskDescription;" => Some(&["Ljava/lang/Object;"]),
         "Landroid/app/Application;" | "Landroid/app/Service;" => Some(&[
             "Landroid/content/ContextWrapper;",
             "Landroid/content/Context;",
@@ -3158,6 +3159,7 @@ fn builtin_interfaces(class: &str) -> Option<&'static [&'static str]> {
         "Ljava/util/UUID;" => Some(&["Ljava/lang/Comparable;", "Ljava/io/Serializable;"]),
         "Landroid/net/Uri;" => Some(&["Landroid/os/Parcelable;", "Ljava/lang/Comparable;"]),
         "Landroid/os/Binder;" => Some(&["Landroid/os/IBinder;"]),
+        "Landroid/app/ActivityManager$TaskDescription;" => Some(&["Landroid/os/Parcelable;"]),
         // framework value types that apps (and Compose's SaveableStateRegistry)
         // test with `Parcelable.class.isInstance(..)` / check-cast
         "Landroid/os/Bundle;"

@@ -31,6 +31,7 @@ use crate::prefs::PrefValue;
 use crate::value::Value;
 
 pub const ACTIVITY: &str = "Landroid/app/Activity;";
+const TASK_DESCRIPTION: &str = "Landroid/app/ActivityManager$TaskDescription;";
 pub const APPLICATION: &str = "Landroid/app/Application;";
 /// M8: FragmentManager legacy (`android.app`, deprecated na API 28 mas ainda
 /// usado por apps reais como o org.primftpd — 29º gap do launch real).
@@ -4191,6 +4192,52 @@ fn view_property_animator_instance(
     }
 }
 
+fn task_description(
+    vm: &mut Engine,
+    recv: ObjRef,
+    name: &str,
+    sig: &str,
+    args: &[Value],
+) -> Result<Option<Value>, VmExit> {
+    const BITMAP_CTOR: &str = "(Ljava/lang/String;Landroid/graphics/Bitmap;I)V";
+    let field = match (name, sig, args) {
+        ("<init>", BITMAP_CTOR, [label, icon, color]) => {
+            let color = color.as_int()?;
+            // Android 允许 0 表示未指定主色，其他颜色必须完全不透明。
+            if color != 0 && (color as u32 >> 24) != 0xff {
+                return Err(VmExit::Exception(Throwable::new(
+                    "Ljava/lang/IllegalArgumentException;",
+                    "A TaskDescription's primary color should be opaque",
+                )));
+            }
+            let reference = |value: &Value, class: &str| -> Result<Value, VmExit> {
+                let Some(r) = value.as_ref()? else {
+                    return Ok(Value::Null);
+                };
+                if vm.heap.class_of(r)? != class {
+                    return Err(crate::err::vm_error("INVALID_ARG", class).into());
+                }
+                Ok(Value::Obj(r))
+            };
+            let label = reference(label, "Ljava/lang/String;")?;
+            let icon = reference(icon, "Landroid/graphics/Bitmap;")?;
+            for (key, value) in [
+                ("rd_task_label", label),
+                ("rd_task_icon", icon),
+                ("rd_task_color", Value::Int(color)),
+            ] {
+                crate::err::put_field_result(vm.heap.put_field(recv, key, value))?;
+            }
+            return Ok(Some(Value::Null));
+        }
+        ("getLabel", "()Ljava/lang/String;", []) => "rd_task_label",
+        ("getIcon", "()Landroid/graphics/Bitmap;", []) => "rd_task_icon",
+        ("getPrimaryColor", "()I", []) => "rd_task_color",
+        _ => return Ok(None),
+    };
+    Ok(Some(vm.heap.get_field(recv, field)?))
+}
+
 pub fn call_host_instance(
     vm: &mut Engine,
     mref_class: &str,
@@ -4669,6 +4716,26 @@ fn call_host_instance_rooted(
         {
             let s = vm.fw.package_name.clone();
             Ok(Some(Value::Obj(intrinsics::alloc_string(vm, s)?)))
+        }
+        (TASK_DESCRIPTION, _) if recv_class == TASK_DESCRIPTION => {
+            task_description(vm, recv, name, sig, args)
+        }
+        (ACTIVITY, "setTaskDescription")
+            if sig == "(Landroid/app/ActivityManager$TaskDescription;)V"
+                && vm.cp.is_subtype(&recv_class, ACTIVITY) =>
+        {
+            let [Value::Obj(task)] = args else {
+                return Err(VmExit::Exception(Throwable::new(
+                    "Ljava/lang/NullPointerException;",
+                    "taskDescription",
+                )));
+            };
+            if vm.heap.class_of(*task)? != TASK_DESCRIPTION {
+                return Err(crate::err::vm_error("INVALID_ARG", TASK_DESCRIPTION).into());
+            }
+            let key = (recv, "activity:taskDescription".into());
+            vm.view_props.insert(key, Value::Obj(*task));
+            Ok(Some(Value::Null))
         }
         (ACTIVITY, "getTitle") if is_activity(vm) => {
             let key = (recv, "activity:title".to_string());
@@ -7388,6 +7455,39 @@ fn run_main_idle_handlers(vm: &mut Engine) -> Result<(), VmExit> {
 #[cfg(test)]
 mod point_hit_tests {
     use super::*;
+    #[test]
+    fn task_description_retains_label_bitmap_and_per_activity_identity() {
+        let mut vm = Engine::new(vec![], crate::VmConfig::default());
+        let a = vm.new_object(ACTIVITY).unwrap();
+        let b = vm.new_object(ACTIVITY).unwrap();
+        let first = vm.new_object(TASK_DESCRIPTION).unwrap();
+        let second = vm.new_object(TASK_DESCRIPTION).unwrap();
+        let label = Value::Obj(vm.heap.alloc_string("Inbox".into()).unwrap());
+        let icon = Value::Obj(vm.new_object("Landroid/graphics/Bitmap;").unwrap());
+        let sig = "(Ljava/lang/String;Landroid/graphics/Bitmap;I)V";
+        let args = [label.clone(), icon.clone(), Value::Int(0)];
+        vm.invoke_instance(first, "<init>", sig, &args).unwrap();
+        let args = [Value::Null, Value::Null, Value::Int(-1)];
+        vm.invoke_instance(second, "<init>", sig, &args).unwrap();
+        let text = vm.invoke_instance(first, "getLabel", "()Ljava/lang/String;", &[]);
+        let bitmap = vm.invoke_instance(first, "getIcon", "()Landroid/graphics/Bitmap;", &[]);
+        assert_eq!(text.unwrap(), label);
+        assert_eq!(bitmap.unwrap(), icon);
+        let set = "setTaskDescription";
+        let sig = "(Landroid/app/ActivityManager$TaskDescription;)V";
+        for (activity, task) in [(a, second), (b, second), (a, first)] {
+            vm.invoke_instance(activity, set, sig, &[Value::Obj(task)])
+                .unwrap();
+        }
+        let key = |r| (r, "activity:taskDescription".to_string());
+        assert_eq!(vm.view_props[&key(a)], Value::Obj(first));
+        assert_eq!(vm.view_props[&key(b)], Value::Obj(second));
+        assert!(vm.invoke_instance(a, set, sig, &[icon]).is_err());
+        assert_eq!(vm.view_props[&key(a)], Value::Obj(first));
+        let bad = vm.invoke_instance(first, "<init>", "(I)V", &[Value::Int(0)]);
+        assert!(matches!(bad, Err(VmExit::Error(e)) if e.code == "NOT_FOUND"));
+    }
+
     #[test]
     fn activity_window_requests_are_independent_and_scoped_to_the_receiver() {
         let mut vm = Engine::new(vec![], crate::VmConfig::default());

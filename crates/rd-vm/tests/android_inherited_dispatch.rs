@@ -2788,6 +2788,57 @@ fn dex_user_serial_distinguishes_the_owner_from_unknown_profiles() {
 }
 
 #[test]
+fn dex_activity_sets_task_color_with_null_label_and_bitmap() {
+    const TASK: &str = "Landroid/app/ActivityManager$TaskDescription;";
+    const ACTIVITY: &str = "Landroid/app/Activity;";
+    const SCREEN: &str = "LTaskScreen;";
+    let mut b = DexBuilder::new();
+    let activity = b.class(SCREEN, ACTIVITY);
+    let params = vec![
+        "Ljava/lang/String;".into(),
+        "Landroid/graphics/Bitmap;".into(),
+        "I".into(),
+    ];
+    let ctor_proto = b.proto_idx("V", params);
+    let ctor = b.method_idx(TASK, ctor_proto, "<init>");
+    let set_proto = b.proto_idx("V", vec![TASK.into()]);
+    let set = b.method_idx(ACTIVITY, set_proto, "setTaskDescription");
+    let mut code = op21c(0x22, 0, b.type_idx(TASK));
+    code.extend(op11n(0x12, 1, 0));
+    code.extend(op35c(0x70, 4, ctor, [0, 1, 1, 3, 0]));
+    code.extend(op35c(0x6e, 2, set, [2, 0, 0, 0, 0]));
+    code.extend(op11x(0x11, 0));
+    b.r#virtual(
+        activity,
+        "configure",
+        TASK,
+        vec!["I"],
+        ACC_PUBLIC,
+        Some(b.code(4, 2, 4, code)),
+    );
+    let mut vm = engine_of(&b);
+    let screen = vm.heap.alloc_instance(SCREEN.into(), vec![]).unwrap();
+    vm.attach_host_state(SCREEN, screen).unwrap();
+    let sig = format!("(I){TASK}");
+    let color = Value::Int(0xff12_3456u32 as i32);
+    let args = std::slice::from_ref(&color);
+    let result = vm.invoke_instance(screen, "configure", &sig, args);
+    let Value::Obj(task) = result.unwrap() else {
+        panic!("expected a task description");
+    };
+    assert!(vm.cp.is_subtype(TASK, "Landroid/os/Parcelable;"));
+    let label = vm.invoke_instance(task, "getLabel", "()Ljava/lang/String;", &[]);
+    let icon = vm.invoke_instance(task, "getIcon", "()Landroid/graphics/Bitmap;", &[]);
+    assert_eq!(label.unwrap(), Value::Null);
+    assert_eq!(icon.unwrap(), Value::Null);
+    let primary = vm.invoke_instance(task, "getPrimaryColor", "()I", &[]);
+    assert_eq!(primary.unwrap(), color);
+    let result = vm.invoke_instance(screen, "configure", &sig, &[Value::Int(0x7f00_0000)]);
+    let illegal = "Ljava/lang/IllegalArgumentException;";
+    assert!(matches!(result, Err(VmExit::Exception(t)) if t.class == illegal));
+}
+
+#[test]
 fn dex_activity_accepts_inherited_window_requests() {
     const BASE: &str = "Landroid/app/Activity;";
     const CAMERA: &str = "LCameraActivity;";

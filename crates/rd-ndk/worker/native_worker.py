@@ -67,6 +67,7 @@ def x86_vex_or_evex(b):
 
 def main():
     from unicorn import Uc, UcError, UC_ARCH_X86, UC_ARCH_ARM64, UC_ARCH_ARM, UC_MODE_64, UC_MODE_ARM, UC_PROT_NONE, UC_PROT_READ, UC_PROT_WRITE, UC_PROT_EXEC, UC_PROT_ALL, UC_HOOK_CODE, UC_HOOK_MEM_UNMAPPED, UC_HOOK_MEM_PROT
+    from unicorn import UC_QUERY_TIMEOUT
     from unicorn.x86_const import UC_X86_REG_FS_BASE, UC_X86_REG_RIP, UC_X86_REG_RSP, UC_X86_REG_RAX, UC_X86_REG_RDI, UC_X86_REG_RSI, UC_X86_REG_RDX, UC_X86_REG_RCX, UC_X86_REG_R8, UC_X86_REG_R9, UC_X86_REG_XMM0
     from unicorn.arm64_const import UC_ARM64_REG_TPIDR_EL0, UC_ARM64_REG_PC, UC_ARM64_REG_SP, UC_ARM64_REG_X0, UC_ARM64_REG_X30, UC_ARM64_REG_Q0
     from unicorn.arm_const import UC_ARM_REG_C13_C0_3, UC_ARM_REG_PC, UC_ARM_REG_SP, UC_ARM_REG_R0, UC_ARM_REG_LR, UC_ARM_REG_C1_C0_2, UC_ARM_REG_FPEXC, UC_ARM_REG_CPSR
@@ -81,13 +82,20 @@ def main():
     regs = []
     fpregs = []
     fault = {}
+    code_pages = {}
+    segment_start = 0
+    rx_start = rx_end = 0
 
     def send(value):
         sys.stdout.write(json.dumps(value, separators=(',', ':')) + '\n')
         sys.stdout.flush()
 
-    def on_code(emu, address, size, data):
-        nonlocal event, remaining, total
+    def on_code(emu, address, size, _data):
+        nonlocal event, remaining, total, rx_start, rx_end
+        if remaining <= 0:
+            event = {'event': 'error', 'code': 'NATIVE_FUEL', 'cause': 'native instruction limit reached'}
+            emu.emu_stop()
+            return
         remaining -= 1
         total += 1
         if address == STOP:
@@ -99,14 +107,40 @@ def main():
                      'fp': [emu.reg_read(r) & 0xffffffffffffffff for r in fpregs],
                      'sp': emu.reg_read(sp)}
             emu.emu_stop()
-        elif remaining < 0 or (total % 1024 == 0 and time.monotonic() > deadline):
-            event = {'event': 'error', 'code': 'NATIVE_FUEL', 'cause': 'native instruction/time budget exhausted'}
+        elif total % 1024 == 0 and time.monotonic() > deadline:
+            event = {'event': 'error', 'code': 'NATIVE_FUEL', 'cause': 'native call deadline reached'}
             emu.emu_stop()
         else:
             # Fail closed on x86 SYSCALL/SYSENTER/int (with or without legacy/REX
             # prefixes), ARM SVC and AArch64 SVC.
-            b = bytes(emu.mem_read(address, size))
-            if (abi == 'x86_64' and x86_is_syscall_or_int(b)) or (abi == 'arm64-v8a' and len(b) == 4 and (int.from_bytes(b, 'little') & 0xffe0001f) == 0xd4000001) or (abi == 'armeabi-v7a' and arm_svc(emu, b)):
+            if abi == 'arm64-v8a':
+                # 短段直接读取。长段只缓存当前不可写的 RX 区域内的整页，逐条检查 SVC。
+                if total - segment_start == 128:
+                    for lo, hi, perms in emu.mem_regions():
+                        if lo <= address <= hi and perms == (UC_PROT_READ | UC_PROT_EXEC):
+                            rx_start = (lo + PAGE - 1) & -PAGE
+                            rx_end = (hi + 1) & -PAGE
+                            break
+                if size != 4 or address & 3:
+                    event = {'event': 'error', 'code': 'NATIVE_FAULT', 'cause': 'invalid ARM64 instruction boundary'}
+                    emu.emu_stop()
+                    return
+                if rx_start <= address < rx_end:
+                    page = address & -PAGE
+                    data = code_pages.get(page)
+                    if data is None:
+                        if len(code_pages) == 16:
+                            code_pages.clear()
+                        data = emu.mem_read(page, PAGE)
+                        code_pages[page] = data
+                    word = struct.unpack_from('<I', data, address - page)[0]
+                else:
+                    word = int.from_bytes(emu.mem_read(address, 4), 'little')
+                blocked = (word & 0xffe0001f) == 0xd4000001
+            else:
+                b = bytes(emu.mem_read(address, size))
+                blocked = x86_is_syscall_or_int(b) if abi == 'x86_64' else arm_svc(emu, b)
+            if blocked:
                 event = {'event': 'error', 'code': 'NOT_IMPLEMENTED', 'cause': 'guest syscall/SVC is not permitted'}
                 emu.emu_stop()
             elif abi == 'x86_64' and x86_vex_or_evex(b):
@@ -129,16 +163,28 @@ def main():
         return False
 
     def run(address):
-        nonlocal event
+        nonlocal event, segment_start, rx_start, rx_end
         event = None
         fault.clear()
+        # 宿主的写入不受 Guest 页权限约束，不能跨 trap、resume 或下一次调用复用快照。
+        code_pages.clear()
+        rx_start = rx_end = 0
+        segment_start = total
+        started = time.monotonic()
         try:
             uc.emu_start(address, STOP + 4, timeout=5_000_000, count=max(1, remaining + 1))
         except UcError as exc:
             where = ' at pc=%#x addr=%#x' % (fault.get('pc', uc.reg_read(pc)), fault.get('address', 0)) if fault else ' at pc=%#x' % uc.reg_read(pc)
             return {'event': 'error', 'code': 'NATIVE_FAULT', 'cause': str(exc) + where, 'instructions': total}
         if event is None:
-            event = {'event': 'error', 'code': 'NATIVE_FUEL', 'cause': 'native execution did not return within budget'}
+            reason = ('native segment timeout' if uc.query(UC_QUERY_TIMEOUT)
+                      else 'native segment stopped without a return or trap')
+            event = {'event': 'error', 'code': 'NATIVE_FUEL', 'cause': reason}
+        if event.get('code') == 'NATIVE_FUEL':
+            elapsed_ms = int((time.monotonic() - started) * 1000)
+            event['cause'] += (f'; pc={uc.reg_read(pc):#x} segment_ms={elapsed_ms}'
+                               f' segment_instructions={total - segment_start}'
+                               f' call_instructions={total} remaining={remaining}')
         event['instructions'] = total
         if event['event'] == 'return':
             event['value'] = uc.reg_read(ret) & 0xffffffffffffffff

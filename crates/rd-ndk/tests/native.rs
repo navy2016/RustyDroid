@@ -106,15 +106,20 @@ fn guest_infinite_loop_is_fuel_bounded() {
         available.insert("libfixture.so".into(), fixture(abi));
         r.load("libfixture.so", &available).unwrap();
         let spin = r.symbol("Java_test_Native_spin").unwrap();
-        let e = r
-            .call(
-                spin,
-                &[Argument::pointer(0), Argument::pointer(0)],
-                100,
-                |_, _| Ok(Return::default()),
-            )
-            .unwrap_err();
-        assert_eq!(e.code, "NATIVE_FUEL", "{abi:?}: {e}");
+        for fuel in [100, 4096] {
+            let before = r.instructions;
+            let e = r
+                .call(
+                    spin,
+                    &[Argument::pointer(0), Argument::pointer(0)],
+                    fuel,
+                    |_, _| Ok(Return::default()),
+                )
+                .unwrap_err();
+            assert_eq!(e.code, "NATIVE_FUEL", "{abi:?}: {e}");
+            assert!(e.cause.contains("instruction limit"), "{abi:?}: {e}");
+            assert_eq!(r.instructions - before, fuel, "{abi:?}");
+        }
     }
 }
 #[test]

@@ -224,6 +224,9 @@ impl Runtime {
         Ok(r)
     }
     fn request(&mut self, q: Value) -> Result<Value> {
+        self.exchange(q, None)
+    }
+    fn exchange(&mut self, q: Value, seen: Option<&mut u64>) -> Result<Value> {
         let mut b = serde_json::to_vec(&q).map_err(ioerr)?;
         if b.len() > 64 * 1024 * 1024 {
             return Err(ioerr("request exceeds IPC limit"));
@@ -239,6 +242,11 @@ impl Runtime {
                 ioerr(format!("worker response watchdog: {e}"))
             })?
             .map_err(ioerr)?;
+        // 每次 JNI 调用从零累计；失败事件也可能携带最后一段的增量。
+        if let (Some(seen), Some(total)) = (seen, v["instructions"].as_u64()) {
+            self.instructions = self.instructions.saturating_add(total.saturating_sub(*seen));
+            *seen = (*seen).max(total);
+        }
         if v["event"] == "error" {
             return Err(RdError::new(
                 v["code"].as_str().unwrap_or("NATIVE_FAULT"),
@@ -824,14 +832,10 @@ impl Runtime {
         F: FnMut(&mut Self, &Trap) -> Result<Return>,
         I: FnMut(&mut Self, &str, &Trap) -> Result<Option<Return>>,
     {
-        let mut v = self.request(json!({"op":"call","address":address,"args":args,"fuel":fuel}))?;
-        // The worker reports a running per-call total with every event; only
-        // the increment since the previous event is new work.
-        let mut seen = 0u64;
+        let mut seen = 0;
+        let mut q = json!({"op":"call","address":address,"args":args,"fuel":fuel});
         loop {
-            let total = v["instructions"].as_u64().unwrap_or(seen);
-            self.instructions = self.instructions.saturating_add(total.saturating_sub(seen));
-            seen = seen.max(total);
+            let v = self.exchange(q, Some(&mut seen))?;
             match v["event"].as_str() {
                 Some("return") => {
                     return Ok(Return {
@@ -857,11 +861,10 @@ impl Runtime {
                     } else {
                         bridge(self, &t)?
                     };
-                    let mut q = json!({"op":"resume","value":r.bits});
+                    q = json!({"op":"resume","value":r.bits});
                     if let Some(fp) = r.fp_bits {
                         q["fp_value"] = json!(fp);
                     }
-                    v = self.request(q)?;
                 }
                 _ => return Err(ioerr("unexpected worker event")),
             }
@@ -2391,6 +2394,10 @@ for raw in sys.stdin:
     op = q["op"]
     if op == "init":
         send({"version": 1})
+    elif op == "call":
+        send({"event": "trap", "slot": 4, "args": [], "fp": [], "sp": 0, "instructions": 11})
+    elif op == "resume":
+        send({"event": "error", "code": "NATIVE_FUEL", "cause": "test limit", "instructions": 29})
     elif op == "map":
         mapped.append((int(q["address"]), int(q["size"])))
         send({"event": "ok"})
@@ -2789,6 +2796,44 @@ for raw in sys.stdin:
             !rt.is_loaded("libbadinit.so"),
             "failed Runtime::load must roll back library registration"
         );
+        Ok(())
+    }
+
+    #[test]
+    fn arm64_rx_loop_preserves_return_and_rejects_svc_after_host_write() -> Result<()> {
+        let mut rt = Runtime::new(Abi::Arm64)?;
+        let base = 0x1000_0000;
+        rt.map(base, 4096)?;
+        // 递减循环在同一页反复取指，最后一条指令位于已缓存的页内。
+        let words = [0xf100_0400u32, 0x54ff_ffe1, 0xd65f_03c0];
+        let code: Vec<_> = words.into_iter().flat_map(u32::to_le_bytes).collect();
+        rt.write(base, &code)?;
+        rt.protect(base, 4096, 5)?;
+        let args = [Argument::word(256)];
+        let result = rt.call(base, &args, 1024, |_, _| unreachable!())?;
+        assert_eq!(result.bits, 0);
+        assert_eq!(rt.instructions, 514);
+        rt.write(base + 8, &0xd400_0001u32.to_le_bytes())?;
+        let denied = rt.call(base, &args, 1024, |_, _| unreachable!());
+        let error = denied.unwrap_err();
+        assert_eq!(error.code, "NOT_IMPLEMENTED");
+        assert!(error.cause.contains("SVC"));
+        Ok(())
+    }
+
+    #[test]
+    fn failed_resume_counts_only_the_unreported_instruction_delta() -> Result<()> {
+        let mut rt = mock_runtime(Abi::Arm64)?;
+        for previous in [0, 29] {
+            let error = rt
+                .call(0, &[], 29, |runtime, _| {
+                    assert_eq!(runtime.instructions, previous + 11);
+                    Ok(Return::default())
+                })
+                .unwrap_err();
+            assert_eq!(error.code, "NATIVE_FUEL");
+            assert_eq!(rt.instructions, previous + 29);
+        }
         Ok(())
     }
 
