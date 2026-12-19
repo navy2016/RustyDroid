@@ -211,6 +211,8 @@ fn query_roots(
         visited += 1;
         let visible = parent_visible && n.visibility == rd_vm::framework::Vis::Visible;
         let enabled = n.enabled;
+        n.view_ref.hash(&mut hasher);
+        n.transparent_layout.hash(&mut hasher);
         n.class.hash(&mut hasher);
         n.resource_id.hash(&mut hasher);
         n.text.hash(&mut hasher);
@@ -228,6 +230,8 @@ fn query_roots(
             if result.nodes.len() < q.limit.unwrap_or(50) {
                 // Return a leaf copy: never copy a complete subtree per match.
                 let mut leaf = UiNode {
+                    view_ref: n.view_ref,
+                    transparent_layout: n.transparent_layout,
                     class: n.class.clone(),
                     resource_id: n.resource_id.clone(),
                     text: n.text.clone(),
@@ -274,7 +278,7 @@ fn ui_tool_defs() -> Vec<ToolDef> {
     });
     [
         ("find_views", "Find structured host views by AND-combined selectors. Text is exact by default; contains=true opts into substring. Reports bounded matches, total, truncation, xywh bounds and an opaque session/revision token. Snapshots visit at most 10000 nodes; returned text is a UTF-8 prefix of at most 4096 bytes with explicit text_bytes/text_truncated. Tokens expire after potentially mutating tools, including waits and failed attempts. Not a Canvas/Compose query: use observe for those.", serde_json::json!({"limit":{"type":"integer","minimum":1,"maximum":200}})),
-        ("tap_view", "Tap a uniquely matched visible enabled host view, rejecting ambiguity, incomplete trees, stale expected_token and occluded centers before injecting input. Coordinates are clipped to the 720x1440 viewport. Does not claim listener success when none fired.", serde_json::json!({"expected_token":{"type":"string"}})),
+        ("tap_view", "Tap a unique visible enabled host view. Reject ambiguity, incomplete trees, stale expected_token and geometric blockers before input. For an editor under a transparent layout, DOWN must reach that editor before UP; interception or consumption by the layout rejects the tap. Coordinates are clipped to the 720x1440 viewport.", serde_json::json!({"expected_token":{"type":"string"}})),
         ("wait_for_view", "Wait for a host selector to become present or absent, polling virtual time under existing wait/fuel budgets. A timeout is condition_met=false, never a successful assertion. Limited to 1000 time steps. Incomplete trees cannot prove absence.", serde_json::json!({"state":{"type":"string","enum":["present","absent"]},"timeout_ms":{"type":"integer","minimum":0},"step_ms":{"type":"integer","minimum":1}})),
     ].into_iter().map(|(name,description,extra)| {
         let mut props=common.clone();props.as_object_mut().unwrap().extend(extra.as_object().unwrap().clone());
@@ -371,8 +375,9 @@ impl AgentSession {
         let px = ((left + right) / 2) as i32;
         let py = ((top + bottom) / 2) as i32;
         let actual = self.require_engine()?.view_at_point(px, py);
-        if actual.as_ref().is_none_or(|hit| {
-            hit.enabled != n.enabled
+        let occluded = actual.as_ref().is_none_or(|hit| {
+            hit.view_ref != n.view_ref
+                || hit.enabled != n.enabled
                 || hit.clickable != n.clickable
                 || hit.checkable != n.checkable
                 || hit.checked != n.checked
@@ -381,17 +386,27 @@ impl AgentSession {
                 || hit.class != n.class
                 || hit.bounds != n.bounds
                 || hit.text != n.text
-        }) {
-            return Err(agent_error(
-                "TARGET_OCCLUDED",
-                "target center resolves to another view/window",
-                Some("inspect the active dialog or select the foreground view"),
-            ));
-        }
-        let dispatched = self
-            .require_engine()?
-            .touch_app(px, py)
-            .map_err(vm_exit_to_rd)?;
+        });
+        let dispatched = if occluded {
+            if !actual.is_some_and(|hit| hit.transparent_layout)
+                || !self
+                    .require_engine()?
+                    .tap_layered_editor(n.view_ref, px, py)
+                    .map_err(vm_exit_to_rd)?
+            {
+                return Err(agent_error(
+                    "TARGET_OCCLUDED",
+                    "target center resolves to another view/window",
+                    Some("inspect the active dialog or select the foreground view"),
+                ));
+            }
+            // 编辑框已通过 DOWN/UP 获得焦点，不代表执行了点击监听器。
+            false
+        } else {
+            self.require_engine()?
+                .touch_app(px, py)
+                .map_err(vm_exit_to_rd)?
+        };
         Ok(ToolResult::json(
             &serde_json::json!({"tapped":[px,py],"target":node_json(n),"listener_acionado":dispatched}),
         ))

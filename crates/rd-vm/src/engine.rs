@@ -1131,6 +1131,24 @@ impl Engine {
                 Some(s)
             }
         };
+        // p0 是可写寄存器，只有入帧时的实例才有资格调用本帧的直接父类构造器。
+        let constructor = ins.first().and_then(|value| {
+            let Value::Obj(this) = value else {
+                return None;
+            };
+            if m.access_flags & (ACC_STATIC | rd_dex::fields::ACC_CONSTRUCTOR)
+                != rd_dex::fields::ACC_CONSTRUCTOR
+            {
+                return None;
+            }
+            let id = dex_rc.method(m.method_idx).ok()?;
+            (u32::from(id.class_idx) == def.class_idx && dex_rc.string(id.name_idx) == "<init>")
+                .then(|| (*this, dex_rc.type_str(def.class_idx)))
+        });
+        let caller = interp::Caller {
+            superclass: frame_super,
+            constructor,
+        };
         self.frame_labels.push((dex_idx, m.method_idx));
         let scope_depth = self.heap.gc_scope_depth();
         if self.gc_frames.is_empty() {
@@ -1144,7 +1162,7 @@ impl Engine {
             _ => None,
         }));
         self.gc_frames.push(roots);
-        let mut ret = interp::exec_frame(self, dex_idx, frame_super, code.clone(), ins);
+        let mut ret = interp::exec_frame(self, dex_idx, &caller, code.clone(), ins);
         if let Some(mut done) = self.gc_frames.pop() {
             done.clear();
             self.gc_frame_pool.push(done);

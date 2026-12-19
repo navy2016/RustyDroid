@@ -1090,6 +1090,139 @@ fn object_constructor_resolution_keeps_missing_direct_methods_unresolved() {
 }
 
 #[test]
+fn omitted_direct_super_constructor_uses_frame_this_without_exposing_reflection() {
+    let mut b = DexBuilder::new();
+    b.class("LBase;", "Ljava/lang/Object;");
+    let child = b.class("LChild;", "LBase;");
+    let init = b.method_idx("LBase;", 0, "<init>");
+    let mut code = op12x(0x07, 0, 1);
+    code.extend(op12x(0x07, 1, 2));
+    code.extend(op35c(0x70, 1, init, [0, 0, 0, 0, 0]));
+    code.extend(op10x(0x0e));
+    b.direct(
+        child,
+        "<init>",
+        "V",
+        vec!["Ljava/lang/Object;"],
+        ACC_PUBLIC | ACC_CONSTRUCTOR,
+        Some(b.code(3, 2, 1, code)),
+    );
+    let leaf = b.class("LLeaf;", "LChild;");
+    let proto = b.proto_idx("V", vec!["Ljava/lang/Object;".into()]);
+    let child_init = b.method_idx("LChild;", proto, "<init>");
+    let mut code = op35c(0x70, 2, child_init, [0, 1, 0, 0, 0]);
+    code.extend(op10x(0x0e));
+    b.direct(
+        leaf,
+        "<init>",
+        "V",
+        vec!["Ljava/lang/Object;"],
+        ACC_PUBLIC | ACC_CONSTRUCTOR,
+        Some(b.code(2, 2, 2, code)),
+    );
+    let caller = b.class("LCaso;", "Ljava/lang/Object;");
+    let proto = b.proto_idx("[Ljava/lang/reflect/Constructor;", vec![]);
+    let declared = b.method_idx("Ljava/lang/Class;", proto, "getDeclaredConstructors");
+    let mut code = op21c(0x1c, 0, b.type_idx("LBase;"));
+    code.extend(op35c(0x6e, 1, declared, [0, 0, 0, 0, 0]));
+    code.extend(op11x(0x0c, 0));
+    code.extend(op12x(0x21, 0, 0));
+    code.extend(op11x(0x0f, 0));
+    b.direct(
+        caller,
+        "count",
+        "I",
+        vec![],
+        ACC_PUBLIC | ACC_STATIC,
+        Some(b.code(1, 0, 1, code)),
+    );
+    let mut vm = engine_of(&b);
+    for class in ["LChild;", "LLeaf;"] {
+        let instance = vm.heap.alloc_instance(class.into(), vec![]).unwrap();
+        vm.invoke_instance(instance, "<init>", "(Ljava/lang/Object;)V", &[Value::Null])
+            .unwrap();
+    }
+    assert_eq!(invoke(&mut vm, "count", "()I", &[]).unwrap(), Value::Int(0));
+    assert!(vm.cp.find_own_method("LBase;", "<init>", "()V").is_none());
+}
+
+#[test]
+fn omitted_super_constructor_rejects_non_constructor_wrong_object_and_invalid_bases() {
+    use rd_dex::fields::{ACC_ABSTRACT, ACC_INTERFACE};
+    for case in [
+        "ordinary",
+        "overwritten_this",
+        "grandparent",
+        "argument",
+        "abstract",
+        "interface",
+        "declared_other",
+        "missing_class",
+    ] {
+        let mut b = DexBuilder::new();
+        if case != "missing_class" {
+            let base = b.class("LBase;", "Ljava/lang/Object;");
+            match case {
+                "abstract" => b.set_access(base, ACC_PUBLIC | ACC_ABSTRACT),
+                "interface" => b.set_access(base, ACC_PUBLIC | ACC_INTERFACE),
+                "declared_other" => b.direct(
+                    base,
+                    "<init>",
+                    "V",
+                    vec!["I"],
+                    ACC_PUBLIC | ACC_CONSTRUCTOR,
+                    Some(b.code(2, 2, 0, op10x(0x0e))),
+                ),
+                _ => {}
+            }
+        }
+        let parent = if case == "grandparent" {
+            b.class("LMiddle;", "LBase;");
+            "LMiddle;"
+        } else {
+            "LBase;"
+        };
+        let child = b.class("LChild;", parent);
+        let mut code = Vec::new();
+        if case == "overwritten_this" {
+            code.extend(op21c(0x22, 0, b.type_idx("LChild;")));
+        }
+        let count = if case == "argument" { 2 } else { 1 };
+        let proto = if count == 2 {
+            b.proto_idx("V", vec!["I".into()])
+        } else {
+            0
+        };
+        let init = b.method_idx("LBase;", proto, "<init>");
+        code.extend(op35c(0x70, count, init, [0, 1, 0, 0, 0]));
+        code.extend(op10x(0x0e));
+        let (name, flags) = if case == "ordinary" {
+            ("run", ACC_PUBLIC)
+        } else {
+            ("<init>", ACC_PUBLIC | ACC_CONSTRUCTOR)
+        };
+        b.direct(
+            child,
+            name,
+            "V",
+            vec!["I"],
+            flags,
+            Some(b.code(2, 2, 2, code)),
+        );
+        let mut vm = engine_of(&b);
+        let instance = vm.heap.alloc_instance("LChild;".into(), vec![]).unwrap();
+        let err = vm
+            .invoke_instance(instance, name, "(I)V", &[Value::Int(1)])
+            .unwrap_err();
+        let VmExit::Error(error) = err else {
+            panic!("{case}: expected unresolved constructor");
+        };
+        assert_eq!(error.code, "NOT_FOUND", "{case}");
+        assert!(error.cause.contains("LBase;-><init>("), "{case}");
+    }
+}
+
+#[test]
 fn androidx_fragment_super_constructor_executes_dex_initialization() {
     let mut b = DexBuilder::new();
     let fragment = b.class("Landroidx/fragment/app/Fragment;", "Ljava/lang/Object;");

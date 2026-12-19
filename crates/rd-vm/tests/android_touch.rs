@@ -195,6 +195,129 @@ fn tapping_between_editors_routes_typing_to_the_selected_editor() {
     assert_eq!(text_of(&mut e, second), "body");
 }
 
+const COORDINATOR: &str = "Landroidx/coordinatorlayout/widget/CoordinatorLayout;";
+
+fn layered_editor(intercept: bool, consume: bool) -> (Engine, ObjRef, ObjRef, ObjRef) {
+    let mut b = DexBuilder::new();
+    let group = b.class(COORDINATOR, "Landroid/view/ViewGroup;");
+    let flags = b.class("LFlags;", "Ljava/lang/Object;");
+    b.static_field(flags, "clicks", "I", SVal::Int(0));
+    let count = b.field_idx("LFlags;", "I", "clicks");
+    for (method, result) in [("onInterceptTouchEvent", intercept), ("onTouchEvent", consume)] {
+        let mut code = op21c(0x60, 0, count);
+        code.extend(op22b(0xd8, 0, 0, 1));
+        code.extend(op21c(0x67, 0, count));
+        code.extend(op11n(0x12, 0, i8::from(result)));
+        code.extend(op11x(0x0f, 0));
+        b.r#virtual(
+            group,
+            method,
+            "Z",
+            vec!["Landroid/view/MotionEvent;"],
+            ACC_PUBLIC,
+            Some(b.code(3, 2, 0, code)),
+        );
+    }
+    let mut e = engine_of(&b);
+    let activity = view_of(&mut e, "Landroid/app/Activity;");
+    e.fw.current_activity = Some(activity);
+    let root = view_of(&mut e, "Landroid/widget/FrameLayout;");
+    let form = view_of(&mut e, "Landroid/widget/LinearLayout;");
+    let editor = view_of(&mut e, "Landroid/widget/EditText;");
+    let outer = view_of(&mut e, COORDINATOR);
+    let inner = view_of(&mut e, COORDINATOR);
+    let label = view_of(&mut e, "Landroid/widget/TextView;");
+    for (parent, child) in [
+        (root, form),
+        (form, editor),
+        (root, outer),
+        (outer, inner),
+        (inner, label),
+    ] {
+        e.invoke_instance(
+            parent,
+            "addView",
+            "(Landroid/view/View;)V",
+            &[Value::Obj(child)],
+        )
+        .unwrap();
+    }
+    e.invoke_instance(
+        activity,
+        "setContentView",
+        "(Landroid/view/View;)V",
+        &[Value::Obj(root)],
+    )
+    .unwrap();
+    e.draw_frame().unwrap();
+    for v in [root, form, editor, outer, inner, label] {
+        if let Some(HostObj::View { x, y, w, h, .. }) = e.fw.objects.get_mut(&v) {
+            *x = 11;
+            *y = 13;
+            *w = if v == label { 20 } else { 120 };
+            *h = 60;
+        }
+    }
+    (e, editor, inner, label)
+}
+
+#[test]
+fn layered_editor_requires_real_declined_down_before_focus_and_typing() {
+    let (mut e, editor, inner, _) = layered_editor(false, false);
+    let hit = e.view_at_point(71, 43).unwrap();
+    assert_eq!(hit.view_ref, inner);
+    assert!(hit.transparent_layout);
+    let start = e.fw.clock();
+    assert!(e.tap_layered_editor(editor, 71, 43).unwrap());
+    assert_eq!(clicks_of(&e), 4);
+    assert_eq!(e.fw.clock() - start, 16);
+    assert_eq!(e.type_text("input", true).unwrap(), "input");
+    assert!(matches!(e.fw.get(editor), Some(HostObj::View { text, .. }) if text == "input"));
+}
+
+#[test]
+fn layered_editor_rejects_dex_interception_or_consumption_without_up() {
+    for (intercept, consume, calls) in [(true, false, 1), (false, true, 3)] {
+        let (mut e, editor, _, _) = layered_editor(intercept, consume);
+        let start = e.fw.clock();
+        assert!(!e.tap_layered_editor(editor, 71, 43).unwrap());
+        assert_eq!(clicks_of(&e), calls);
+        assert_eq!(e.fw.clock(), start);
+        assert_eq!(
+            e.invoke_instance(editor, "isFocused", "()Z", &[]).unwrap(),
+            Value::Int(0)
+        );
+    }
+}
+
+#[test]
+fn layered_editor_rejects_leaf_listener_and_background_before_dispatch() {
+    let (mut e, editor, inner, label) = layered_editor(false, false);
+    let start = e.fw.clock();
+    assert!(!e.tap_layered_editor(editor, 16, 43).unwrap());
+    e.invoke_instance(
+        inner,
+        "setOnTouchListener",
+        "(Landroid/view/View$OnTouchListener;)V",
+        &[Value::Obj(label)],
+    )
+    .unwrap();
+    assert!(!e.tap_layered_editor(editor, 71, 43).unwrap());
+    e.invoke_instance(
+        inner,
+        "setOnTouchListener",
+        "(Landroid/view/View$OnTouchListener;)V",
+        &[Value::Null],
+    )
+    .unwrap();
+    e.invoke_instance(inner, "setBackgroundColor", "(I)V", &[Value::Int(-1)])
+        .unwrap();
+    assert!(!e.view_at_point(71, 43).unwrap().transparent_layout);
+    assert!(!e.tap_layered_editor(editor, 71, 43).unwrap());
+    assert_eq!(clicks_of(&e), 0);
+    assert_eq!(e.fw.clock(), start);
+}
+
 #[test]
 fn unclickable_view_returns_false_and_never_performs_click() {
     let (b, _f) = tab_like_builder();

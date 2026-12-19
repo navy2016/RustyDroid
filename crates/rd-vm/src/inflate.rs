@@ -900,9 +900,19 @@ fn apply_attrs(
     let class = vm.heap.class_of(r)?;
     let progress_bar = vm.cp.is_subtype(class, framework::PROGRESS_BAR);
     let spinner = vm.cp.is_subtype(class, crate::android_spinner::SPINNER);
+    let layer = matches!(
+        class,
+        framework::FRAMELAYOUT | "Landroidx/coordinatorlayout/widget/CoordinatorLayout;"
+    );
     let mut progress = None;
     let mut seek_padding = false;
     for a in &el.attrs {
+        // 未解析的样式、背景或前景不能作为叠放容器空白区域的依据。
+        let decoration = a.is_android() && matches!(a.name.as_str(), "background" | "foreground");
+        if layer && (a.name == "style" || decoration) {
+            vm.view_props
+                .insert((r, "rd_xml_background".into()), Value::Int(1));
+        }
         if !a.is_android() {
             continue; // app:/tools:/custom — fora do escopo M3
         }

@@ -1493,7 +1493,7 @@ impl Engine {
 }
 
 #[inline]
-fn point_in_view_bounds(x: i32, y: i32, rect: (i32, i32, i32, i32)) -> bool {
+pub(crate) fn point_in_view_bounds(x: i32, y: i32, rect: (i32, i32, i32, i32)) -> bool {
     let (left, top, width, height) = rect;
     width > 0
         && height > 0
@@ -7043,6 +7043,9 @@ fn string_arg_of(vm: &Engine, v: Option<&Value>) -> Result<String, VmExit> {
 /// dump e o screenshot do rd-render (campo a campo, não string soup).
 #[derive(Debug, Clone)]
 pub struct UiNode {
+    /// 仅供同一引擎内核对命中身份，不写入界面转储。
+    pub view_ref: ObjRef,
+    pub transparent_layout: bool,
     /// Classe Java ("android.widget.TextView").
     pub class: String,
     /// resource-id no formato uiautomator ("com.pkg:id/tv") — issue #54:
@@ -7180,6 +7183,52 @@ impl Engine {
         Some(format!("{prefix}:{name}"))
     }
 
+    pub(crate) fn transparent_layout(&self, v: ObjRef) -> bool {
+        // 只对已知的叠放容器省略宿主占位底色，子控件和 DEX 绘制仍保留。
+        matches!(
+            self.heap.class_of(v),
+            Ok(FRAMELAYOUT | "Landroidx/coordinatorlayout/widget/CoordinatorLayout;")
+        ) && matches!(
+            self.fw.get(v),
+            Some(HostObj::View { children, text, .. }) if !children.is_empty() && text.is_empty()
+        ) && [
+            "rd_xml_background",
+            "view:background",
+            "view:backgroundColor",
+            "BackgroundResource",
+            "Foreground",
+        ]
+        .iter()
+        .all(|key| {
+            matches!(
+                self.view_props.get(&(v, (*key).into())),
+                None | Some(Value::Null)
+            )
+        })
+    }
+
+    pub(crate) fn passive_layer(&self, v: ObjRef) -> bool {
+        self.transparent_layout(v)
+            && (self.heap.class_of(v).ok() == Some(FRAMELAYOUT)
+                || property_int(self, v, "rd_layer_clear", 0) == 1)
+            && self.has_no_tap_handler(v)
+            && property_int(self, v, "LongClickable", 0) == 0
+    }
+
+    pub(crate) fn has_no_tap_handler(&self, v: ObjRef) -> bool {
+        matches!(
+            self.fw.get(v),
+            Some(HostObj::View {
+                clickable: false,
+                click_listener: None,
+                click_method: None,
+                enabled: true,
+                vis: Vis::Visible,
+                ..
+            })
+        ) && self.touch_listener_of(v).is_none()
+    }
+
     pub(crate) fn build_ui_node(&self, v: ObjRef, depth: usize) -> UiNode {
         self.build_ui_node_inner(v, depth, true)
     }
@@ -7255,6 +7304,8 @@ impl Engine {
         let focusable = cfg!(feature = "advanced-components") && class.ends_with("EditText");
         let preview = self.fw.vdev.preview.frame_of(v).cloned();
         UiNode {
+            view_ref: v,
+            transparent_layout: self.transparent_layout(v),
             class,
             resource_id,
             text,

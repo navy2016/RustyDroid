@@ -1,6 +1,8 @@
 // Included in the existing MCP tests module to share real APK builders.
 fn selector_node(text: &str) -> UiNode {
     UiNode {
+        view_ref: 0,
+        transparent_layout: false,
         class: "android.widget.TextView".into(),
         resource_id: Some("p:id/tv".into()),
         text: text.into(),
@@ -166,6 +168,12 @@ fn view_tokens_bind_session_revision_package_and_complete_selector_state() {
     assert_ne!(a, query_tree(&n, &q, 2, "a", Some("p")).token);
     assert_ne!(a, query_tree(&n, &q, 1, "b", Some("p")).token);
     assert_ne!(a, query_tree(&n, &q, 1, "a", Some("q")).token);
+    n.view_ref = 1;
+    assert_ne!(a, query_tree(&n, &q, 1, "a", Some("p")).token);
+    n.view_ref = 0;
+    n.transparent_layout = true;
+    assert_ne!(a, query_tree(&n, &q, 1, "a", Some("p")).token);
+    n.transparent_layout = false;
     n.enabled = false;
     assert_ne!(a, query_tree(&n, &q, 1, "a", Some("p")).token);
 }
@@ -386,6 +394,68 @@ fn structured_tap_rejects_ambiguity_same_metadata_occlusion_and_disabled_targets
         matches!(s.running.engine.as_ref().unwrap().fw.get(parent),Some(HostObj::View{children,..}) if children.contains(&other))
     );
     std::fs::remove_file(apk).unwrap();
+}
+
+#[test]
+fn structured_editor_tap_checks_overlay_and_token_before_focusing() {
+    use rd_vm::framework::HostObj;
+    let _guard = SESSION_LOCK.lock().unwrap();
+    let mut s = AgentSession::new();
+    let mut e = rd_vm::Engine::new(vec![], rd_vm::VmConfig::default());
+    let mut alloc = |class: &str| {
+        let view = e.heap.alloc_instance(class.into(), vec![]).unwrap();
+        e.attach_host_state(class, view).unwrap();
+        view
+    };
+    let activity = alloc("Landroid/app/Activity;");
+    let root = alloc("Landroid/widget/FrameLayout;");
+    let editor = alloc("Landroid/widget/EditText;");
+    let layer = alloc("Landroid/widget/FrameLayout;");
+    let label = alloc("Landroid/widget/TextView;");
+    e.fw.current_activity = Some(activity);
+    for (parent, child) in [(root, editor), (root, layer), (layer, label)] {
+        rd_vm::framework::attach_child_public(&mut e, parent, child).unwrap();
+    }
+    e.invoke_instance(
+        activity,
+        "setContentView",
+        "(Landroid/view/View;)V",
+        &[rd_vm::Value::Obj(root)],
+    )
+    .unwrap();
+    for view in [root, editor, layer, label] {
+        if let Some(HostObj::View { x, y, w, h, .. }) = e.fw.objects.get_mut(&view) {
+            *x = 0;
+            *y = 0;
+            *w = 100;
+            *h = 48;
+        }
+    }
+    s.running.engine = Some(e);
+    let selector = serde_json::json!({"class":"android.widget.EditText"});
+    let (blocked, err) = call(&mut s, "tap_view", selector.clone());
+    assert!(err);
+    assert_eq!(blocked["code"], "TARGET_OCCLUDED");
+    let e = s.running.engine.as_mut().unwrap();
+    if let Some(HostObj::View { w, .. }) = e.fw.objects.get_mut(&label) {
+        *w = 10;
+    }
+    let (found, err) = call(&mut s, "find_views", selector.clone());
+    assert!(!err, "{found}");
+    let mut args = selector;
+    args["expected_token"] = found["tree_token"].clone();
+    let (tap, err) = call(&mut s, "tap_view", args.clone());
+    assert!(!err, "{tap}");
+    assert_eq!(tap["target"], found["matches"][0]);
+    assert_eq!(tap["listener_acionado"], false);
+    let e = s.running.engine.as_mut().unwrap();
+    assert_eq!(
+        e.invoke_instance(editor, "isFocused", "()Z", &[]).unwrap(),
+        rd_vm::Value::Int(1)
+    );
+    let (stale, err) = call(&mut s, "tap_view", args);
+    assert!(err);
+    assert_eq!(stale["code"], "STALE_VIEW");
 }
 
 #[test]

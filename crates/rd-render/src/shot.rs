@@ -240,7 +240,9 @@ fn paint(n: &UiNode, fb: &mut Canvas, depth: usize) {
     } else {
         (0xE8, 0xE8, 0xE8)
     };
-    fb.fill_rect(x, y, w, h, color);
+    if depth == 0 || !n.transparent_layout {
+        fb.fill_rect(x, y, w, h, color);
+    }
     if let Some(p) = &n.preview {
         // SurfaceView de preview: o frame da câmera ocupa a caixa da view.
         fb.blit_gray_scaled(x, y, w, h, p.w, p.h, &p.gray);
@@ -276,6 +278,8 @@ mod tests {
 
     fn node(class: &str, text: &str, bounds: (i32, i32, i32, i32)) -> UiNode {
         UiNode {
+            view_ref: 0,
+            transparent_layout: false,
             class: class.to_string(),
             resource_id: None,
             text: text.to_string(),
@@ -290,6 +294,29 @@ mod tests {
             preview: None,
             children: Vec::new(),
         }
+    }
+
+    #[test]
+    fn transparent_layout_preserves_sibling_pixels_outside_its_children() {
+        let bounds = (0, 0, 200, 60);
+        let mut root = node("android.widget.FrameLayout", "", bounds);
+        root.children
+            .push(node("android.widget.EditText", "ABC", bounds));
+        let form = render_snapshot_sized(&root, 200, 60);
+        let mut layer = node("android.widget.FrameLayout", "", bounds);
+        layer.transparent_layout = true;
+        layer
+            .children
+            .push(node("android.widget.Button", "", (0, 0, 20, 60)));
+        root.children.push(layer);
+        let composite = render_snapshot_sized(&root, 200, 60);
+        assert_ne!(&form.px[..60], &composite.px[..60]);
+        for row in 0..60 {
+            let span = (row * 200 + 20) * 3..(row + 1) * 200 * 3;
+            assert_eq!(form.px[span.clone()], composite.px[span]);
+        }
+        root.children[1].transparent_layout = false;
+        assert_ne!(render_snapshot_sized(&root, 200, 60).px, composite.px);
     }
 
     #[test]

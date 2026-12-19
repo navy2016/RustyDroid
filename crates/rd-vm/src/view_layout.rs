@@ -2093,6 +2093,11 @@ impl Engine {
         }
         let class = self.heap.class_of(v).unwrap_or("").to_string();
         if self.cp.find_class(&class).is_some() || image_view::has_bitmap(self, v) {
+            let layer = self.transparent_layout(v);
+            let before = self.gfx.frame.len();
+            if layer {
+                set_prop(self, v, "rd_layer_clear", 0);
+            }
             let n = self.canvas_translate(canvas, x as f32, y as f32);
             let drew = crate::jcollections::guest_call(
                 self,
@@ -2115,6 +2120,10 @@ impl Engine {
                 .is_some();
             }
             self.canvas_restore_to(canvas, n);
+            // 自绘内容和子控件分开核对；无法确认空白的前景不能让出点击。
+            if layer && !dispatched && !drew && before == self.gfx.frame.len() {
+                set_prop(self, v, "rd_layer_clear", 1);
+            }
             // AOSP ViewGroup.dispatchDraw: without a DEX override the children
             // are drawn by the framework (e.g. ComposeView → AndroidComposeView).
             // Children translate to their own window origin.
@@ -2192,12 +2201,141 @@ fn truthy(v: Option<Value>) -> bool {
 /// and `host_dispatch_draw` across nested ViewGroups.
 const MAX_VIEW_DISPATCH_DEPTH: usize = 64;
 
+#[derive(PartialEq, Eq)]
+struct EditorTap {
+    point: (i32, i32),
+    path: Vec<ObjRef>,
+    layers: Vec<ObjRef>,
+}
+
+impl EditorTap {
+    fn route(vm: &mut Engine, editor: ObjRef, x: i32, y: i32) -> Option<Self> {
+        if vm.heap.class_of(editor).ok()? != "Landroid/widget/EditText;"
+            || !crate::m8::showing_dialog_roots(vm).is_empty()
+        {
+            return None;
+        }
+        let root = vm.window_content_of(vm.fw.current_activity?)?;
+        let mut tap = Self {
+            point: (x, y),
+            path: Vec::new(),
+            layers: Vec::new(),
+        };
+        // 先核对完整前景，再允许任何 DEX 触摸回调运行。自定义分派无法预知接收者。
+        let mut pending = vec![(root, 0)];
+        while let Some((v, depth)) = pending.pop() {
+            if depth >= MAX_VIEW_DISPATCH_DEPTH {
+                return None;
+            }
+            let HostObj::View {
+                x: vx,
+                y: vy,
+                w,
+                h,
+                vis,
+                enabled,
+                children,
+                ..
+            } = vm.fw.get(v)?
+            else {
+                return None;
+            };
+            if *vis != crate::framework::Vis::Visible
+                || !crate::framework::point_in_view_bounds(x, y, (*vx, *vy, *w, *h))
+            {
+                continue;
+            }
+            let class = vm.heap.class_of(v).ok()?;
+            if !*enabled
+                || vm
+                    .cp
+                    .resolve_method(class, "dispatchTouchEvent", TOUCH_SIG)
+                    .is_some()
+            {
+                return None;
+            }
+            for layer in tap.path.drain(depth..) {
+                if !vm.passive_layer(layer) {
+                    return None;
+                }
+                tap.layers.push(layer);
+            }
+            tap.path.push(v);
+            if v == editor {
+                let plain = children.is_empty() && vm.has_no_tap_handler(v);
+                return (plain && !tap.layers.is_empty()).then_some(tap);
+            }
+            pending.extend(children.iter().map(|&child| (child, depth + 1)));
+        }
+        None
+    }
+}
+
+impl Engine {
+    pub fn tap_layered_editor(&mut self, editor: ObjRef, x: i32, y: i32) -> Result<bool, VmExit> {
+        use crate::android_motion::{new_event, ACTION_DOWN, ACTION_UP};
+        let Some(tap) = EditorTap::route(self, editor, x, y) else {
+            return Ok(false);
+        };
+        if prop(self, editor, "rd_pressed") == Some(1) {
+            return Ok(false);
+        }
+        let root = tap.path[0];
+        let down = self.fw.clock() as i64;
+        let result = (|| {
+            for action in [ACTION_DOWN, ACTION_UP] {
+                if action == ACTION_UP {
+                    self.advance_clock(16)?;
+                    if EditorTap::route(self, editor, x, y).as_ref() != Some(&tap)
+                        || prop(self, editor, "rd_pressed") != Some(1)
+                    {
+                        return Ok(false);
+                    }
+                }
+                let Some((rx, ry, ..)) = bounds(self, root) else {
+                    return Ok(false);
+                };
+                let now = self.fw.clock() as i64;
+                let ev = new_event(
+                    self,
+                    action,
+                    x.saturating_sub(rx) as f32,
+                    y.saturating_sub(ry) as f32,
+                    rx as f32,
+                    ry as f32,
+                    down,
+                    now,
+                )?;
+                if dispatch_touch_inner(self, root, ev, Some(&tap))? != Some(editor)
+                    || (action == ACTION_DOWN && prop(self, editor, "rd_pressed") != Some(1))
+                {
+                    return Ok(false);
+                }
+            }
+            Ok(self.fw.focused_view == Some(editor))
+        })();
+        if !matches!(result, Ok(true)) && prop(self, editor, "rd_pressed") == Some(1) {
+            self.view_props.remove(&(editor, "rd_pressed".into()));
+        }
+        result
+    }
+}
+
 /// Delivers `ev` (in `v`'s local coordinates) to `v` the way
 /// `ViewRootImpl` does: a DEX `dispatchTouchEvent` override runs first,
 /// otherwise the AOSP ViewGroup/View logic below.
 pub(crate) fn dispatch_touch(vm: &mut Engine, v: ObjRef, ev: ObjRef) -> Result<bool, VmExit> {
+    Ok(dispatch_touch_inner(vm, v, ev, None)?.is_some())
+}
+
+fn dispatch_touch_inner(
+    vm: &mut Engine,
+    v: ObjRef,
+    ev: ObjRef,
+    tap: Option<&EditorTap>,
+) -> Result<Option<ObjRef>, VmExit> {
     if vm.fw.view_dispatch_depth >= MAX_VIEW_DISPATCH_DEPTH {
-        return Ok(false);
+        return Ok(None);
     }
     vm.fw.view_dispatch_depth += 1;
     let res = (|| {
@@ -2208,9 +2346,9 @@ pub(crate) fn dispatch_touch(vm: &mut Engine, v: ObjRef, ev: ObjRef) -> Result<b
             TOUCH_SIG,
             &[Value::Obj(ev)],
         )? {
-            return Ok(truthy(Some(r)));
+            return Ok(truthy(Some(r)).then_some(v));
         }
-        host_dispatch_touch_inner(vm, v, ev)
+        host_dispatch_touch_inner(vm, v, ev, tap)
     })();
     vm.fw.view_dispatch_depth = vm.fw.view_dispatch_depth.saturating_sub(1);
     res
@@ -2227,12 +2365,17 @@ pub(crate) fn host_dispatch_touch(vm: &mut Engine, v: ObjRef, ev: ObjRef) -> Res
         return Ok(false);
     }
     vm.fw.view_dispatch_depth += 1;
-    let res = host_dispatch_touch_inner(vm, v, ev);
+    let res = host_dispatch_touch_inner(vm, v, ev, None);
     vm.fw.view_dispatch_depth = vm.fw.view_dispatch_depth.saturating_sub(1);
-    res
+    Ok(res?.is_some())
 }
 
-fn host_dispatch_touch_inner(vm: &mut Engine, v: ObjRef, ev: ObjRef) -> Result<bool, VmExit> {
+fn host_dispatch_touch_inner(
+    vm: &mut Engine,
+    v: ObjRef,
+    ev: ObjRef,
+    tap: Option<&EditorTap>,
+) -> Result<Option<ObjRef>, VmExit> {
     let Some(HostObj::View {
         x: px,
         y: py,
@@ -2240,7 +2383,7 @@ fn host_dispatch_touch_inner(vm: &mut Engine, v: ObjRef, ev: ObjRef) -> Result<b
         ..
     }) = vm.fw.get(v).cloned()
     else {
-        return Ok(false);
+        return Ok(None);
     };
     let intercepted = truthy(crate::jcollections::guest_call(
         vm,
@@ -2249,6 +2392,9 @@ fn host_dispatch_touch_inner(vm: &mut Engine, v: ObjRef, ev: ObjRef) -> Result<b
         TOUCH_SIG,
         &[Value::Obj(ev)],
     )?);
+    if intercepted && tap.is_some() {
+        return Ok(Some(v));
+    }
     if !intercepted {
         let (ex, ey) = crate::android_motion::xy(vm, ev);
         for c in children.iter().rev() {
@@ -2273,11 +2419,32 @@ fn host_dispatch_touch_inner(vm: &mut Engine, v: ObjRef, ev: ObjRef) -> Result<b
             if ex < l || ey < t || ex >= l + w as f32 || ey >= t + h as f32 {
                 continue;
             }
+            if let Some(tap) = tap.filter(|tap| !tap.path.contains(c)) {
+                if !tap.layers.contains(c) || !vm.passive_layer(*c) {
+                    return Ok(Some(v));
+                }
+                // 已拒绝 DOWN 的前景兄弟不再接收 UP。
+                let action = vm.heap.get_field(ev, "rd_action")?;
+                if action == Value::Int(crate::android_motion::ACTION_UP) {
+                    continue;
+                }
+            }
             let e2 = crate::android_motion::copy_event(vm, ev)?;
             crate::android_motion::offset(vm, e2, -l, -t)?;
-            if dispatch_touch(vm, *c, e2)? {
-                return Ok(true);
+            if let Some(owner) = dispatch_touch_inner(vm, *c, e2, tap)? {
+                return Ok(Some(owner));
             }
+        }
+    }
+    if let Some(tap) = tap {
+        if tap.path.last() == Some(&v) {
+            // 前景回调可能同步显示弹窗或替换目标；原快照不能授权新的接收者。
+            let (x, y) = tap.point;
+            if EditorTap::route(vm, v, x, y).as_ref() != Some(tap) {
+                return Ok(None);
+            }
+        } else if !vm.passive_layer(v) {
+            return Ok(Some(v));
         }
     }
     // AOSP View.dispatchTouchEvent calls OnTouchListener before onTouchEvent.
@@ -2293,7 +2460,7 @@ fn host_dispatch_touch_inner(vm: &mut Engine, v: ObjRef, ev: ObjRef) -> Result<b
             &[Value::Obj(v), Value::Obj(ev)],
         )?;
         if truthy(Some(handled)) {
-            return Ok(true);
+            return Ok(Some(v));
         }
     }
     // AOSP View.onTouchEvent: a DEX override runs first; when none resolves
@@ -2306,9 +2473,9 @@ fn host_dispatch_touch_inner(vm: &mut Engine, v: ObjRef, ev: ObjRef) -> Result<b
     if let Some(r) =
         crate::jcollections::guest_call(vm, v, "onTouchEvent", TOUCH_SIG, &[Value::Obj(ev)])?
     {
-        return Ok(truthy(Some(r)));
+        return Ok(truthy(Some(r)).then_some(v));
     }
-    view_on_touch_event_default(vm, v, ev)
+    Ok(view_on_touch_event_default(vm, v, ev)?.then_some(v))
 }
 
 fn seek_touch(vm: &mut Engine, v: ObjRef, ev: ObjRef) -> Result<bool, VmExit> {

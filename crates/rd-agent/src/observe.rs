@@ -276,6 +276,9 @@ fn host_collect(
     let (x, y, w, h) = n.bounds;
     let b = [x, y, x.saturating_add(w), y.saturating_add(h)];
     if w > 0 && h > 0 {
+        if n.transparent_layout {
+            std::hash::Hash::hash(&(n.view_ref, b), frame);
+        }
         // A mark can change without any label, hit rectangle or guest draw command changing.
         if n.checkable {
             std::hash::Hash::hash(&(b, n.checked), frame);

@@ -42,10 +42,15 @@ fn fuel_stack(vm: &Engine) -> String {
     out
 }
 
+pub(crate) struct Caller<'a> {
+    pub superclass: Option<&'a str>,
+    pub constructor: Option<(crate::heap::ObjRef, &'a str)>,
+}
+
 pub(crate) fn exec_frame(
     vm: &mut Engine,
     dex_idx: usize,
-    frame_super: Option<&str>,
+    frame: &Caller<'_>,
     code: Arc<CodeItem>,
     ins: Vec<Value>,
 ) -> Result<Value, VmExit> {
@@ -75,7 +80,7 @@ pub(crate) fn exec_frame(
     if vm.reg_pool.len() < crate::engine::REG_POOL_MAX {
         vm.reg_pool.push(ins);
     }
-    let result = exec_frame_regs(vm, dex_idx, frame_super, code, &mut regs);
+    let result = exec_frame_regs(vm, dex_idx, frame, code, &mut regs);
     regs.clear();
     if vm.reg_pool.len() < crate::engine::REG_POOL_MAX {
         vm.reg_pool.push(regs);
@@ -87,7 +92,7 @@ pub(crate) fn exec_frame(
 fn exec_frame_regs(
     vm: &mut Engine,
     dex_idx: usize,
-    frame_super: Option<&str>,
+    frame: &Caller<'_>,
     code: Arc<CodeItem>,
     regs: &mut [Value],
 ) -> Result<Value, VmExit> {
@@ -220,7 +225,7 @@ fn exec_frame_regs(
                 0x6E..=0x72 | 0x74..=0x78 => {
                     let (midx, slots) = extract_invoke_args(&mut vm.reg_pool, insn, regs)?;
                     let invoke_op = insn.opcode;
-                    match do_invoke(vm, dex_idx, frame_super, invoke_op, midx, slots) {
+                    match do_invoke(vm, dex_idx, frame, invoke_op, midx, slots) {
                         Ok(v) => last_result = v,
                         Err(VmExit::Exception(t)) => throw!(t),
                         Err(e) => return Err(e),
@@ -1644,7 +1649,7 @@ enum InvokeTarget {
 fn do_invoke(
     vm: &mut Engine,
     dex_idx: usize,
-    frame_super: Option<&str>,
+    frame: &Caller<'_>,
     invoke_op: u8,
     method_idx: u32,
     raw: Vec<Value>,
@@ -1750,7 +1755,7 @@ fn do_invoke(
     }
     // ADR 034 C: o vetor de argumentos já é próprio; o alvo DEX o recebe por
     // movimento (antes, `raw.to_vec()` copiava o mesmo conteúdo).
-    match resolve_or_run_host_invoke(vm, dex_idx, frame_super, invoke_op, method_idx, &raw)? {
+    match resolve_or_run_host_invoke(vm, dex_idx, frame, invoke_op, method_idx, &raw)? {
         InvokeTarget::Value(v) => {
             if trace_call {
                 eprintln!("[flow-return] {} = {v:?}", trace_ref.as_ref().unwrap().name);
@@ -1808,7 +1813,7 @@ fn dex_first_target(
 fn resolve_or_run_host_invoke(
     vm: &mut Engine,
     dex_idx: usize,
-    frame_super: Option<&str>,
+    frame: &Caller<'_>,
     invoke_op: u8,
     method_idx: u32,
     slots: &[Value],
@@ -2186,7 +2191,7 @@ fn resolve_or_run_host_invoke(
     // `call_host_shim_layer` já começa por `m9` (ver a definição abaixo).
     if !is_direct {
         let poly_target = if is_super {
-            frame_super.map_or_else(
+            frame.superclass.map_or_else(
                 || {
                     vm.cp
                         .superclass_of(&mref.class)
@@ -2320,7 +2325,7 @@ fn resolve_or_run_host_invoke(
         // FragmentActivity.onCreate ignorar androidx/activity/
         // ComponentActivity.onCreate (perdendo dispatchOnContextAvailable/
         // attachHost) e cair direto em androidx/core/app/ComponentActivity.
-        frame_super.map_or_else(
+        frame.superclass.map_or_else(
             || {
                 vm.cp
                     .superclass_of(&mref.class)
@@ -2343,7 +2348,11 @@ fn resolve_or_run_host_invoke(
             && mref.name == "<init>"
             && mref.proto == "()V"
             && slots.len() == 1
-            && recv_class.as_ref() == start_class.as_str()
+            && (recv_class.as_ref() == start_class.as_str()
+                || (frame.superclass == Some(start_class.as_str())
+                    && frame.constructor.is_some_and(|(this, owner)| {
+                        this == recv && vm.cp.is_subtype(&recv_class, owner)
+                    })))
             && vm.cp.uses_object_constructor(&start_class)?
         {
             return Ok(InvokeTarget::Value(Value::Null));

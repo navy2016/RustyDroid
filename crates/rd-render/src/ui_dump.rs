@@ -239,6 +239,8 @@ mod tests {
 
     fn node(class: &str, rid: Option<&str>, text: &str, bounds: (i32, i32, i32, i32)) -> UiNode {
         UiNode {
+            view_ref: 0,
+            transparent_layout: false,
             class: class.to_string(),
             resource_id: rid.map(str::to_string),
             text: text.to_string(),
