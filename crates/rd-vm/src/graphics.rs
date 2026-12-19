@@ -46,6 +46,9 @@ use crate::heap::{ElemKind, ObjRef};
 use crate::value::Value;
 use std::collections::HashMap;
 
+mod bitmap;
+pub(crate) mod image_view;
+
 pub const FB_W: usize = 720;
 pub const FB_H: usize = 1440;
 
@@ -65,6 +68,18 @@ fn mul(p: &M, q: &M) -> M {
 }
 fn ap(m: &M, x: f32, y: f32) -> (f32, f32) {
     (m[0] * x + m[2] * y + m[4], m[1] * x + m[3] * y + m[5])
+}
+// 旋转或斜切会使两个对角点落在同一条直线上，位图和屏幕模型应按四角裁剪。
+fn mapped_clip(m: &M, w: f32, h: f32, clip: [f32; 4]) -> [f32; 4] {
+    let corners = [(0.0, 0.0), (w, 0.0), (0.0, h), (w, h)];
+    let points = corners.map(|(x, y)| ap(m, x, y));
+    let xs = points.map(|p| p.0);
+    let ys = points.map(|p| p.1);
+    let left = xs.into_iter().fold(f32::INFINITY, f32::min);
+    let top = ys.into_iter().fold(f32::INFINITY, f32::min);
+    let right = xs.into_iter().fold(f32::NEG_INFINITY, f32::max);
+    let bottom = ys.into_iter().fold(f32::NEG_INFINITY, f32::max);
+    clip_rect(clip, (left, top), (right, bottom))
 }
 fn tr(x: f32, y: f32) -> M {
     [1.0, 0.0, 0.0, 1.0, x, y]
@@ -305,7 +320,8 @@ pub(crate) enum G {
 #[derive(Default)]
 pub(crate) struct Gfx {
     pub(crate) objs: HashMap<ObjRef, G>,
-    pub(crate) images: HashMap<ObjRef, std::sync::Arc<rd_apk::png::Image>>,
+    pub(crate) images: HashMap<ObjRef, bitmap::Pixels>,
+    pixel_epoch: u64,
     pub(crate) frame: Vec<Op>,
     pub(crate) frame_valid: bool,
 }
@@ -644,6 +660,19 @@ const ENUMS: &[(&str, &[&str])] = &[
     ),
     ("Landroid/graphics/Canvas$EdgeType;", &["BW", "AA"]),
     (
+        image_view::SCALE_TYPE,
+        &[
+            "MATRIX",
+            "FIT_XY",
+            "FIT_START",
+            "FIT_CENTER",
+            "FIT_END",
+            "CENTER",
+            "CENTER_CROP",
+            "CENTER_INSIDE",
+        ],
+    ),
+    (
         "Landroid/graphics/Bitmap$Config;",
         &[
             "ALPHA_8",
@@ -949,9 +978,9 @@ fn image_pixel(img: &rd_apk::png::Image, w: i32, h: i32, x: usize, y: usize) -> 
 impl Gfx {
     // 每份位图引用都按原图计费，避免复制和缩放让存活的像素数据逃过预算。
     fn check_image_budget(&self, count: usize) -> Result<(), VmExit> {
-        let used: usize = self.images.values().map(|img| img.argb.len()).sum();
+        let used: usize = self.images.values().map(|p| p.image.argb.len()).sum();
         if self.images.len() >= 1024 || used.saturating_add(count) > 4 * 1024 * 1024 {
-            return Err(exc("Ljava/lang/OutOfMemoryError;", "PNG bitmap budget"));
+            return Err(exc("Ljava/lang/OutOfMemoryError;", "bitmap pixel budget"));
         }
         Ok(())
     }
@@ -963,7 +992,7 @@ pub(crate) fn png_bitmap(vm: &mut Engine, image: rd_apk::png::Image) -> Result<O
     let bitmap = vm.heap.alloc_instance(class.into(), vec![])?;
     let state = G::Bitmap(image.width as i32, image.height as i32, Vec::new());
     vm.gfx.objs.insert(bitmap, state);
-    vm.gfx.images.insert(bitmap, std::sync::Arc::new(image));
+    vm.gfx.insert_image(bitmap, std::sync::Arc::new(image), false);
     Ok(bitmap)
 }
 
@@ -1019,6 +1048,10 @@ fn record(vm: &mut Engine, canvas: ObjRef, p: PaintSnap, k: OpK) {
         Some(G::Canvas(c)) => (c.target.clone(), *c.top()),
         _ => return,
     };
+    record_at(&mut vm.gfx, target, s, p, k);
+}
+
+fn record_at(gfx: &mut Gfx, target: Target, s: St, p: PaintSnap, k: OpK) {
     let op = Op {
         m: s.m,
         clip: s.clip,
@@ -1028,22 +1061,22 @@ fn record(vm: &mut Engine, canvas: ObjRef, p: PaintSnap, k: OpK) {
     };
     match target {
         Target::Node(n) => {
-            if let Some(G::Node(ns)) = vm.gfx.objs.get_mut(&n) {
+            if let Some(G::Node(ns)) = gfx.objs.get_mut(&n) {
                 if ns.ops.len() < MAX_DISPLAY_LIST_OPS {
                     ns.ops.push(op);
                 }
             }
         }
         Target::Bitmap(bm) => {
-            if let Some(G::Bitmap(_, _, ops)) = vm.gfx.objs.get_mut(&bm) {
+            if let Some(G::Bitmap(_, _, ops)) = gfx.objs.get_mut(&bm) {
                 if ops.len() < MAX_DISPLAY_LIST_OPS {
                     ops.push(op);
                 }
             }
         }
         Target::Frame => {
-            if vm.gfx.frame.len() < MAX_DISPLAY_LIST_OPS {
-                vm.gfx.frame.push(op);
+            if gfx.frame.len() < MAX_DISPLAY_LIST_OPS {
+                gfx.frame.push(op);
             }
         }
         Target::None => {}
@@ -1264,7 +1297,7 @@ pub(crate) fn static_intrinsic(
     sig: &str,
     args: &[Value],
 ) -> Result<Option<Value>, VmExit> {
-    if !GFX_PREFIXES.iter().any(|p| class.starts_with(p)) {
+    if class != image_view::SCALE_TYPE && !GFX_PREFIXES.iter().any(|p| class.starts_with(p)) {
         return Ok(None);
     }
     if class == PLATFORM_INSETS {
@@ -1457,7 +1490,9 @@ pub(crate) fn static_intrinsic(
                     "Bitmap dimensions exceed maximum supported bounds",
                 ));
             }
-            let image = src.and_then(|s| vm.gfx.images.get(&s)).cloned();
+            let image = src
+                .and_then(|s| vm.gfx.images.get(&s))
+                .map(|p| p.image.clone());
             if let Some(img) = &image {
                 if name == "createBitmap" && ints.len() >= 4 {
                     return Err(crate::err::not_implemented("PNG bitmap crop").into());
@@ -1474,7 +1509,7 @@ pub(crate) fn static_intrinsic(
                 .alloc_instance("Landroid/graphics/Bitmap;".into(), Vec::new())?;
             vm.gfx.objs.insert(r, G::Bitmap(w, h, ops));
             if let Some(image) = image {
-                vm.gfx.images.insert(r, image);
+                vm.gfx.insert_image(r, image, false);
             }
             Value::Obj(r)
         }
@@ -1583,7 +1618,8 @@ pub(crate) fn instance_intrinsic(
     if recv_class == "Landroid/graphics/PathMeasure;" {
         return path_measure_method(vm, name, sig, recv, args);
     }
-    let host_ref = GFX_PREFIXES.iter().any(|p| mref_class.starts_with(p));
+    let host_ref = recv_class == image_view::SCALE_TYPE
+        || GFX_PREFIXES.iter().any(|p| mref_class.starts_with(p));
     let insets_ref = recv_class == PLATFORM_INSETS || mref_class == PLATFORM_INSETS;
     if !host_ref && !insets_ref && !vm.gfx.objs.contains_key(&recv) {
         return Ok(None);
@@ -1753,7 +1789,7 @@ pub(crate) fn instance_intrinsic(
             "Landroid/graphics/Path;" => G::Path(path_of(vm, obj(a(0))), false),
             "Landroid/graphics/Matrix;" => G::Matrix(matrix_of(vm, obj(a(0)))),
             "Landroid/graphics/Canvas;" => match obj(a(0)) {
-                Some(bm) if vm.gfx.images.contains_key(&bm) => {
+                Some(bm) if vm.gfx.immutable(bm) => {
                     return Err(exc("Ljava/lang/IllegalStateException;", "immutable bitmap"));
                 }
                 Some(bm) => {
@@ -1825,17 +1861,33 @@ pub(crate) fn instance_intrinsic(
                     .saturating_mul(4)
                     .clamp(0, i64::from(i32::MAX)) as i32,
             ),
-            "isMutable" => b(!vm.gfx.images.contains_key(&recv)),
+            "isMutable" => b(!vm.gfx.immutable(recv)),
             "hasAlpha" => b(true),
             "isRecycled" | "compress" | "isPremultiplied" => b(name == "isPremultiplied"),
             "getConfig" => {
                 enum_const(vm, "Landroid/graphics/Bitmap$Config;", 3)?.unwrap_or(Value::Null)
             }
             "getDensity" => Value::Int(280),
-            "getGenerationId" => Value::Int(recv as i32),
+            "getGenerationId" => {
+                let pixels = vm.gfx.images.get(&recv);
+                Value::Int(pixels.map_or(recv as i32, |p| p.generation as i32))
+            }
             "getColorSpace" => Value::Null,
-            "eraseColor" | "setPixels" | "setPixel" if vm.gfx.images.contains_key(&recv) => {
+            "eraseColor" | "setPixels" | "setPixel" if vm.gfx.immutable(recv) => {
                 return Err(exc("Ljava/lang/IllegalStateException;", "immutable bitmap"));
+            }
+            "setPixels" if sig == "([IIIIIII)V" => {
+                vm.gfx.set_pixels(recv, &vm.heap, args)?;
+                Value::Null
+            }
+            "setPixel" if sig == "(III)V" => {
+                vm.gfx.set_pixel(recv, args)?;
+                Value::Null
+            }
+            "setPixel" | "setPixels" => return Ok(None),
+            "eraseColor" if vm.gfx.images.contains_key(&recv) && sig == "(I)V" => {
+                vm.gfx.erase_pixels(recv, it(a(0)) as u32)?;
+                Value::Null
             }
             "eraseColor" => {
                 if let Some(G::Bitmap(_, _, ops)) = vm.gfx.objs.get_mut(&recv) {
@@ -1858,10 +1910,11 @@ pub(crate) fn instance_intrinsic(
                 Value::Null
             }
             "copy" => {
-                let image = vm.gfx.images.get(&recv).cloned();
+                let image = vm.gfx.images.get(&recv).map(|p| p.image.clone());
+                let writable = it(a(1)) != 0;
                 if let Some(img) = &image {
-                    if it(a(1)) != 0 {
-                        return Err(crate::err::not_implemented("mutable PNG copy").into());
+                    if writable && (w as usize != img.width || h as usize != img.height) {
+                        return Err(crate::err::not_implemented("mutable scaled copy").into());
                     }
                     vm.gfx.check_image_budget(img.argb.len())?;
                 }
@@ -1869,7 +1922,7 @@ pub(crate) fn instance_intrinsic(
                     .heap
                     .alloc_instance("Landroid/graphics/Bitmap;".into(), Vec::new())?;
                 if let Some(image) = image {
-                    vm.gfx.images.insert(r, image);
+                    vm.gfx.insert_image(r, image, writable);
                 }
                 vm.gfx.objs.insert(r, g.clone());
                 Value::Obj(r)
@@ -1916,7 +1969,7 @@ pub(crate) fn instance_intrinsic(
                             "Bitmap.getPixels array bounds",
                         ));
                     }
-                    let image = vm.gfx.images.get(&recv);
+                    let image = vm.gfx.images.get(&recv).map(|p| &p.image);
                     if let Ok(e) = vm.heap.array_elems_mut(arr) {
                         for row in 0..height {
                             let start = (offset + row * stride) as usize;
@@ -1938,7 +1991,7 @@ pub(crate) fn instance_intrinsic(
                     let class = "Ljava/lang/IllegalArgumentException;";
                     return Err(exc(class, "Bitmap.getPixel out of bounds"));
                 }
-                let image = vm.gfx.images.get(&recv);
+                let image = vm.gfx.images.get(&recv).map(|p| &p.image);
                 let (x, y) = (x as usize, y as usize);
                 Value::Int(image.map_or(0, |img| image_pixel(img, w, h, x, y)))
             }
@@ -2106,6 +2159,14 @@ fn rect_method(
         "exactCenterX" => Value::Float((r[0] + r[2]) / 2.0),
         "exactCenterY" => Value::Float((r[1] + r[3]) / 2.0),
         "isEmpty" => b(r[0] >= r[2] || r[1] >= r[3]),
+        "contains" if !int && sig == "(Landroid/graphics/RectF;)Z" => {
+            let Some(other) = obj(a(0)) else {
+                return Err(exc("Ljava/lang/NullPointerException;", "rect"));
+            };
+            let o = rect_of(vm, Some(other));
+            let valid = r[0] < r[2] && r[1] < r[3];
+            b(valid && r[0] <= o[0] && r[1] <= o[1] && r[2] >= o[2] && r[3] >= o[3])
+        }
         "contains" if args.len() == 2 => {
             let (x, y) = (fl(a(0)), fl(a(1)));
             b(r[0] < r[2] && r[1] < r[3] && x >= r[0] && x < r[2] && y >= r[1] && y < r[3])
@@ -3377,7 +3438,7 @@ fn canvas_method(
         "isOpaque" => b(false),
         "getMaximumBitmapWidth" | "getMaximumBitmapHeight" => Value::Int(16384),
         "setBitmap" => {
-            if obj(a(0)).is_some_and(|bm| vm.gfx.images.contains_key(&bm)) {
+            if obj(a(0)).is_some_and(|bm| vm.gfx.immutable(bm)) {
                 return Err(exc("Ljava/lang/IllegalStateException;", "immutable bitmap"));
             }
             let (w, h) = match obj(a(0)).and_then(|o| vm.gfx.objs.get(&o)) {
@@ -4041,18 +4102,11 @@ impl Raster<'_> {
             return;
         };
         let (w, h) = (image.width as f32, image.height as f32);
-        let corners = [(0.0, 0.0), (w, 0.0), (0.0, h), (w, h)];
-        let points = corners.map(|(x, y)| ap(matrix, x, y));
-        let xs = points.map(|p| p.0);
-        let ys = points.map(|p| p.1);
-        let min_x = xs.into_iter().fold(f32::INFINITY, f32::min);
-        let min_y = ys.into_iter().fold(f32::INFINITY, f32::min);
-        let max_x = xs.into_iter().fold(f32::NEG_INFINITY, f32::max);
-        let max_y = ys.into_iter().fold(f32::NEG_INFINITY, f32::max);
-        let left = (min_x.max(clip[0]) - 0.5).ceil() as usize;
-        let top = (min_y.max(clip[1]) - 0.5).ceil() as usize;
-        let right = ((max_x.min(clip[2]) - 0.5).ceil() as usize).min(self.w);
-        let bottom = ((max_y.min(clip[3]) - 0.5).ceil() as usize).min(self.h);
+        let [min_x, min_y, max_x, max_y] = mapped_clip(matrix, w, h, clip);
+        let left = (min_x - 0.5).ceil() as usize;
+        let top = (min_y - 0.5).ceil() as usize;
+        let right = ((max_x - 0.5).ceil() as usize).min(self.w);
+        let bottom = ((max_y - 0.5).ceil() as usize).min(self.h);
         if left >= right || top >= bottom {
             return;
         }
@@ -4498,18 +4552,13 @@ impl Engine {
                                 ),
                             ),
                         );
-                        let (p0, p1) = (ap(&s, 0.0, 0.0), ap(&s, *w as f32, *h as f32));
-                        let bclip = [
-                            clip[0].max(p0.0.min(p1.0)),
-                            clip[1].max(p0.1.min(p1.1)),
-                            clip[2].min(p0.0.max(p1.0)),
-                            clip[3].min(p0.1.max(p1.1)),
-                        ];
+                        let bclip = mapped_clip(&s, *w as f32, *h as f32, clip);
                         let saved = r.tint;
                         if op.p.tint.is_some() {
                             r.tint = op.p.tint;
                         }
-                        if let Some(img) = self.gfx.images.get(bm) {
+                        if let Some(pixels) = self.gfx.images.get(bm) {
+                            let img = &pixels.image;
                             let sx = *w as f32 / img.width as f32;
                             let sy = *h as f32 / img.height as f32;
                             let transform = mul(&s, &sc(sx, sy));

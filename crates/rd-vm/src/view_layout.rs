@@ -26,6 +26,7 @@
 use crate::engine::Engine;
 use crate::err::{Throwable, VmExit};
 use crate::framework::HostObj;
+use crate::graphics::image_view;
 use crate::heap::ObjRef;
 use crate::value::Value;
 
@@ -1580,13 +1581,7 @@ pub(crate) fn instance_intrinsic(
         ("draw", "(Landroid/graphics/Canvas;)V") => {
             if let Some(Value::Obj(c)) = args.first() {
                 let c = *c;
-                crate::jcollections::guest_call(
-                    vm,
-                    recv,
-                    "onDraw",
-                    "(Landroid/graphics/Canvas;)V",
-                    &[Value::Obj(c)],
-                )?;
+                draw_content(vm, recv, c)?;
                 if crate::jcollections::guest_call(
                     vm,
                     recv,
@@ -2065,13 +2060,13 @@ impl Engine {
         if depth > 256 {
             return;
         }
-        let class = self.heap.class_of(v).unwrap_or("").to_string();
-        if self.cp.find_class(&class).is_some() {
+        let class = self.heap.class_of(v).unwrap_or("");
+        if self.cp.find_class(class).is_some() || image_view::has_bitmap(self, v) {
             out.push(v);
             return;
         }
         if let Some(HostObj::View { children, .. }) = self.fw.get(v) {
-            for c in children.clone() {
+            for &c in children {
                 self.collect_dex_roots(c, out, depth + 1);
             }
         }
@@ -2097,7 +2092,7 @@ impl Engine {
             return Ok(());
         }
         let class = self.heap.class_of(v).unwrap_or("").to_string();
-        if self.cp.find_class(&class).is_some() {
+        if self.cp.find_class(&class).is_some() || image_view::has_bitmap(self, v) {
             let n = self.canvas_translate(canvas, x as f32, y as f32);
             let drew = crate::jcollections::guest_call(
                 self,
@@ -2109,13 +2104,7 @@ impl Engine {
             .is_some();
             let mut dispatched = false;
             if !drew {
-                crate::jcollections::guest_call(
-                    self,
-                    v,
-                    "onDraw",
-                    "(Landroid/graphics/Canvas;)V",
-                    &[Value::Obj(canvas)],
-                )?;
+                draw_content(self, v, canvas)?;
                 dispatched = crate::jcollections::guest_call(
                     self,
                     v,
@@ -2149,6 +2138,16 @@ impl Engine {
     }
 }
 
+fn draw_content(vm: &mut Engine, view: ObjRef, canvas: ObjRef) -> Result<(), VmExit> {
+    // DEX 覆写自行决定是否调用 super.onDraw，不能在它返回后重复绘制底图。
+    let sig = "(Landroid/graphics/Canvas;)V";
+    let args = [Value::Obj(canvas)];
+    if crate::jcollections::guest_call(vm, view, "onDraw", sig, &args)?.is_none() {
+        image_view::draw(vm, view, canvas)?;
+    }
+    Ok(())
+}
+
 /// AOSP `ViewGroup.drawChild`: draw `child` on the parent's canvas,
 /// translated to the child's parent-relative frame.
 fn host_draw_child(vm: &mut Engine, c: ObjRef, child: ObjRef) -> Result<(), VmExit> {
@@ -2169,13 +2168,7 @@ fn host_draw_child(vm: &mut Engine, c: ObjRef, child: ObjRef) -> Result<(), VmEx
         )?
         .is_some();
         if !drew {
-            crate::jcollections::guest_call(
-                vm,
-                child,
-                "onDraw",
-                "(Landroid/graphics/Canvas;)V",
-                &[Value::Obj(c)],
-            )?;
+            draw_content(vm, child, c)?;
             crate::jcollections::guest_call(
                 vm,
                 child,

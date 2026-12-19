@@ -903,6 +903,21 @@ impl ArscFix {
         self.resid_of("string", name)
     }
 
+    pub fn add_string_array_refs(&mut self, name: &str, ids: &[u32]) -> u32 {
+        let items = ids
+            .iter()
+            .enumerate()
+            .map(|(i, &id)| (0x0200_0000 | i as u32, ArscVal::Ref(id)))
+            .collect();
+        self.slot("array").push(ArscEntry {
+            name: name.into(),
+            val: ArscVal::Style { parent: 0, items },
+            lang: None,
+            sdk: 0,
+        });
+        self.resid_of("array", name)
+    }
+
     pub fn add_id(&mut self, name: &str) -> u32 {
         self.slot("id").push(ArscEntry {
             name: name.to_string(),

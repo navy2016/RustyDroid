@@ -39,7 +39,7 @@ def inputs(report):
     return cases
 
 
-def pixels(png):
+def decode_rgb(png):
     # rd-render emits non-interlaced RGB8 with None, Sub or Up scanlines.
     if png[:8] != b'\x89PNG\r\n\x1a\n':
         raise ValueError('invalid PNG signature')
@@ -81,7 +81,11 @@ def pixels(png):
         previous = row
     if rgb == rgb[:3] * (720 * 1440):
         raise ValueError('uniform framebuffer')
-    return hashlib.sha256(rgb).hexdigest()
+    return rgb
+
+
+def pixels(png):
+    return hashlib.sha256(decode_rgb(png)).hexdigest()
 
 
 def frame(session, folder, package, label):
@@ -131,7 +135,9 @@ def apk_libraries(apk):
 def arm64_evidence(row):
     # 只用本次冷启动已有的累计读数，不能把独立 JNI 探针或 APK 内的库当成执行记录。
     required = ('launch_native', 'before_back', 'after_back')
-    stages = ('launch_native', 'after_first_frame', 'before_back', 'after_back', 'after_back_frame')
+    stages = ('launch_native', 'after_first_frame', 'before_encode', 'after_encode_tap',
+              'after_encode', 'after_result_frame', 'before_back', 'after_back',
+              'after_back_frame', 'at_failure')
     samples = [(key, row[key]) for key in stages if key in row]
     counts = [s['instructions'] for _, s in samples]
     first = next((key for key, s in samples if s['abi'] == 'Arm64' and s['instructions'] > 0), None)

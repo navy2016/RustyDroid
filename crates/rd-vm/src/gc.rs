@@ -189,6 +189,8 @@ impl Engine {
         // where values contain heap refs and purged in `gc_purge`); formatting
         // them here would pin every entry forever as a strong root.
         let objects = std::mem::take(&mut self.fw.objects);
+        // 待投递的选择已按对象引用直接标记，跳过队列的 Debug 格式化和二次扫描。
+        let spinner_pending = std::mem::take(&mut self.fw.spinner_pending);
         let sublists = std::mem::take(&mut self.fw.sublists);
         let resources = self.fw.resources.take();
         let m8 = std::mem::take(&mut self.fw.m8);
@@ -206,6 +208,7 @@ impl Engine {
         let org_json = std::mem::take(&mut self.fw.org_json);
         let _ = write!(s, "{:?}", self.fw);
         self.fw.objects = objects;
+        self.fw.spinner_pending = spinner_pending;
         self.fw.sublists = sublists;
         self.fw.resources = resources;
         self.fw.m8 = m8;
@@ -307,6 +310,9 @@ impl Engine {
         if let Some(toast) = self.toast {
             m.push(toast.owner);
             m.push(toast.text);
+        }
+        for &view in &self.fw.spinner_pending {
+            m.push(view);
         }
         let mut cand = Vec::new();
         let root_len = {

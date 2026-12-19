@@ -450,7 +450,7 @@ fn color_state_list_of(vm: &mut Engine, id: i32) -> Result<Value, VmExit> {
     }
 }
 
-fn not_found(id: i32) -> VmExit {
+pub(crate) fn not_found(id: i32) -> VmExit {
     exc(
         "Landroid/content/res/Resources$NotFoundException;",
         format!("Resource ID #0x{:x}", id as u32),
@@ -1953,6 +1953,15 @@ fn png_drawable(vm: &mut Engine, id: i32, path: &str) -> Result<Value, VmExit> {
         .map_err(|e| crate::err::vm_error(&e.code, format!("{path}: {}", e.cause)))?;
     let (width, height) = (image.width as i32, image.height as i32);
     let bitmap = crate::graphics::png_bitmap(vm, image)?;
+    bitmap_drawable(vm, bitmap, width, height)
+}
+
+pub(crate) fn bitmap_drawable(
+    vm: &mut Engine,
+    bitmap: ObjRef,
+    width: i32,
+    height: i32,
+) -> Result<Value, VmExit> {
     let class = crate::android_drawable::BITMAP_DRAWABLE;
     let d = vm.heap.alloc_instance(class.into(), vec![])?;
     put(vm, d, "rd_bitmap", Value::Obj(bitmap))?;

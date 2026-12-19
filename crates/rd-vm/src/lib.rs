@@ -24,6 +24,7 @@ pub(crate) mod android_pm;
 pub(crate) mod android_region;
 pub(crate) mod android_res;
 pub(crate) mod android_spannable;
+pub(crate) mod android_spinner;
 pub(crate) mod android_stub_surfaces;
 pub(crate) mod android_stub_tables;
 pub(crate) mod android_sysservices;

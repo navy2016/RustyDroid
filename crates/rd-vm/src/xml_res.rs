@@ -611,7 +611,7 @@ fn typed_array_get(
 /// caller keeps the legacy default (null) instead of inventing an empty array.
 /// A reference to something that is not an array is also `None`: Leak 1 forbids
 /// pretending that a style bag is a list of entries.
-fn array_values(vm: &mut Engine, value: &AttrValue) -> Result<Option<Value>, VmExit> {
+pub(crate) fn array_values(vm: &mut Engine, value: &AttrValue) -> Result<Option<Value>, VmExit> {
     use rd_apk::arsc::ResolvedValue as R;
     let AttrValue::Reference(id) = value else {
         return Ok(None);

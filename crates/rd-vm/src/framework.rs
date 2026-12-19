@@ -21,8 +21,10 @@
 
 use std::collections::HashMap;
 
+use crate::android_spinner::{self, ARRAY_ADAPTER, SPINNER};
 use crate::engine::Engine;
 use crate::err::{Throwable, VmExit};
+use crate::graphics::image_view;
 use crate::heap::ObjRef;
 use crate::intrinsics;
 use crate::prefs::PrefValue;
@@ -1244,6 +1246,7 @@ pub struct HostState {
     /// single-tap-confirmed). Drained in virtual time by
     /// `view_gesture::deliver_pending` (same drain as `postDelayed`).
     pub(crate) gesture_watch: Vec<ObjRef>,
+    pub(crate) spinner_pending: std::collections::VecDeque<ObjRef>,
     /// re-entrancy guard for the traversal run from `advance_clock`
     pub(crate) in_traversal: bool,
     /// Recursion depth guard for `host_dispatch_draw` and `dispatch_touch` / `host_dispatch_touch`.
@@ -1570,6 +1573,7 @@ impl Engine {
                 if image_button
                     || self.cp.is_subtype(class, TEXTVIEW)
                     || self.cp.is_subtype(class, SEEK_BAR)
+                    || self.cp.is_subtype(class, SPINNER)
                 {
                     *h = ROW_H;
                 }
@@ -3083,24 +3087,22 @@ impl Engine {
     /// runtime na tool `runtime_health`).
     /// Mensagens pendentes numa looper específica (principal ou de HandlerThread).
     pub fn looper_pending_of(&self, looper: ObjRef) -> usize {
-        match self.fw.objects.get(&looper) {
+        let messages = match self.fw.objects.get(&looper) {
             Some(HostObj::Looper { queue }) => queue.len(),
             _ => 0,
+        };
+        if self.fw.main_looper == Some(looper) {
+            messages + self.fw.spinner_pending.len()
+        } else {
+            messages
         }
     }
 
     pub fn looper_pending(&self) -> usize {
-        let Some(l) = self.fw.main_looper else {
-            return 0;
-        };
-        self.fw
-            .objects
-            .get(&l)
-            .map(|h| match h {
-                HostObj::Looper { queue } => queue.len(),
-                _ => 0,
-            })
-            .unwrap_or(0)
+        match self.fw.main_looper {
+            Some(looper) => self.looper_pending_of(looper),
+            None => self.fw.spinner_pending.len(),
+        }
     }
 
     /// Avança o clock virtual e executa as mensagens vencidas (postDelayed).
@@ -3215,6 +3217,7 @@ impl Engine {
         // long press, single-tap-confirmed after the double-tap window)
         ran += crate::view_gesture::deliver_pending(self)?;
         let mut idled = false;
+        let mut selections = 0;
         loop {
             // Menor deadline entre todas as filas devidas: principal primeiro
             // em empate, depois as HandlerThread (ordem de criação), depois
@@ -3238,7 +3241,18 @@ impl Engine {
                     }
                 }
             }
-            let Some((_, _, idx, owner)) = best else {
+            let (owner, msg) = if let Some((_, _, idx, owner)) = best {
+                let Some(HostObj::Looper { queue }) = self.fw.objects.get_mut(&owner) else {
+                    break;
+                };
+                (owner, Some(queue.remove(idx)))
+            } else if !self.fw.spinner_pending.is_empty() {
+                // 复用主线程投递上下文，避免在工作线程内触发选择回调。
+                if selections >= android_spinner::MAX_PENDING {
+                    return Err(crate::err::vm_error("LIMIT_EXCEEDED", "Spinner loop").into());
+                }
+                (looper, None)
+            } else {
                 // Looper ocioso: os idle handlers rodam uma vez por ociosidade.
                 // Se postarem mensagem, o laço volta a procurar.
                 if !idled {
@@ -3248,11 +3262,8 @@ impl Engine {
                 }
                 break;
             };
-            let msg = match self.fw.objects.get_mut(&owner) {
-                Some(HostObj::Looper { queue }) => queue.remove(idx),
-                _ => break,
-            };
-            if std::env::var("RD_FW_DEBUG").is_ok() {
+            let debug = std::env::var("RD_FW_DEBUG").is_ok();
+            if let Some(msg) = msg.as_ref().filter(|_| debug) {
                 eprintln!(
                     "[fw] drain: runnable #{} ({}) quando {} <= {}",
                     msg.runnable,
@@ -3276,7 +3287,12 @@ impl Engine {
             } else {
                 self.fw.current_looper = Some(owner);
             }
-            let outcome = self.run_looper_message(msg);
+            let outcome = if let Some(msg) = msg {
+                self.run_looper_message(msg)
+            } else {
+                selections += 1;
+                android_spinner::deliver_next(self)
+            };
             self.fw.inline_task_depth = saved_depth;
             self.fw.current_looper = saved_looper;
             self.threads.current = saved_green;
@@ -3703,6 +3719,7 @@ fn call_host_static_rooted(
     args: &[Value],
 ) -> Result<Option<Value>, VmExit> {
     match (class, name) {
+        (ARRAY_ADAPTER, "createFromResource") => android_spinner::create(vm, _sig, args),
         (crate::android_toast::TOAST, "makeText") => {
             crate::android_toast::make_text(vm, _sig, args)
         }
@@ -4230,6 +4247,19 @@ fn call_host_instance_rooted(
     }
     if mref_class == VIEW_PROPERTY_ANIMATOR {
         return view_property_animator_instance(vm, name, sig, recv, args);
+    }
+    if mref_class == image_view::IMAGE_VIEW && vm.cp.is_subtype(&recv_class, mref_class) {
+        if let Some(v) = image_view::instance(vm, recv, name, sig, args)? {
+            return Ok(Some(v));
+        }
+    }
+    if mref_class == ARRAY_ADAPTER && recv_class == ARRAY_ADAPTER {
+        return android_spinner::adapter(vm, recv, name, sig, args);
+    }
+    if mref_class == SPINNER && vm.cp.is_subtype(&recv_class, SPINNER) {
+        if let Some(v) = android_spinner::spinner(vm, recv, name, sig, args)? {
+            return Ok(Some(v));
+        }
     }
     if mref_class == crate::android_toast::TOAST && vm.cp.is_subtype(&recv_class, mref_class) {
         return crate::android_toast::instance(vm, recv, name, sig, args);
@@ -4941,11 +4971,6 @@ fn call_host_instance_rooted(
         | ("Landroid/widget/ImageView;", "setImageTintMode")
             if is_view(vm) =>
         {
-            Ok(Some(Value::Null))
-        }
-        ("Landroid/widget/ImageView;", "getDrawable") if is_view(vm) => {
-            // The headless view model does not decode Android Drawable
-            // resources; an unassigned image therefore starts as null.
             Ok(Some(Value::Null))
         }
         (VIEW, "saveAttributeDataForStyleable") if is_view(vm) => {
@@ -5848,6 +5873,14 @@ fn call_host_instance_rooted(
                 (
                     resolve_measure_size(text_width, width_spec),
                     resolve_measure_size(text_height, height_spec),
+                )
+            } else if vm.cp.is_subtype(&recv_class, SPINNER) {
+                let text = vm.view_text(recv)?;
+                let width = crate::graphics::measure(&text, 24.0, 0.0).ceil() as i32;
+                let width = width.saturating_add(ROW_H).max(width_min);
+                (
+                    resolve_measure_size(width, width_spec),
+                    resolve_measure_size(ROW_H.max(height_min), height_spec),
                 )
             } else if vm.is_seek_bar(recv) {
                 let (width, height) = vm.seek_bar_size(recv);

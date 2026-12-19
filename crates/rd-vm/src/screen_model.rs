@@ -146,6 +146,7 @@ impl ScreenModel {
 const MAX_SCREEN_ITEMS: usize = 2_048;
 
 struct ScreenWalk {
+    pixels: std::collections::hash_map::DefaultHasher,
     items: Vec<ScreenItem>,
     ops: usize,
     w: f32,
@@ -169,6 +170,7 @@ impl Engine {
         let toast = self.toast_ops();
         // 先预留提示层的预算，避免复杂应用耗尽遍历上限后截图缓存看不到提示变化。
         let mut walk = ScreenWalk {
+            pixels: Default::default(),
             items: Vec::new(),
             ops: toast.len(),
             w,
@@ -334,9 +336,14 @@ impl Engine {
                                 ),
                             ),
                         );
-                        let (p0, p1) = (ap(&s, 0.0, 0.0), ap(&s, *bw as f32, *bh as f32));
-                        let bclip = clip_rect(clip, p0, p1);
+                        let bclip = mapped_clip(&s, *bw as f32, *bh as f32, clip);
                         if bclip[0] < bclip[2] && bclip[1] < bclip[3] && alpha > 0.05 {
+                            // 同尺寸位图写入和矩阵变化也必须让 MCP 截图缓存失效。
+                            if let Some(pixels) = self.gfx.images.get(bm) {
+                                use std::hash::Hash;
+                                pixels.generation.hash(&mut sw.pixels);
+                                s.map(f32::to_bits).hash(&mut sw.pixels);
+                            }
                             if !in_image {
                                 let c = op.p.tint.map(|t| mod_alpha(t, alpha)).unwrap_or(0);
                                 push(sw, ScreenKind::Image, String::new(), bclip, c, 0.0, false);
@@ -424,7 +431,10 @@ fn build_model(walk: ScreenWalk) -> ScreenModel {
                 continue;
             }
             // identical run drawn twice (shadow / crossfade) → keep one
-            if last.text == t.text && last.bounds == t.bounds {
+            if last.text == t.text
+                && last.bounds == t.bounds
+                && last.pass_through == t.pass_through
+            {
                 continue;
             }
         }
@@ -471,7 +481,7 @@ fn build_model(walk: ScreenWalk) -> ScreenModel {
             })
         })
     });
-    let mut hs = std::collections::hash_map::DefaultHasher::new();
+    let mut hs = walk.pixels;
     for t in &texts {
         t.text.hash(&mut hs);
         t.bounds.hash(&mut hs);
@@ -515,6 +525,7 @@ mod screen_model_tests {
     #[test]
     fn merges_runs_and_finds_targets() {
         let walk = ScreenWalk {
+            pixels: Default::default(),
             items: vec![
                 item(ScreenKind::Box, "", [0, 0, 720, 1440], 0.0),
                 item(ScreenKind::Box, "", [40, 1300, 680, 1410], 0.0),
@@ -537,6 +548,28 @@ mod screen_model_tests {
     }
 
     #[test]
+    fn identical_overlay_text_does_not_replace_the_underlying_tap_label() {
+        let text = item(ScreenKind::Text, "OK", [40, 40, 88, 72], 24.0);
+        let mut overlay = text.clone();
+        overlay.pass_through = true;
+        let model = build_model(ScreenWalk {
+            pixels: Default::default(),
+            items: vec![
+                item(ScreenKind::Box, "", [20, 20, 110, 100], 0.0),
+                text,
+                overlay,
+            ],
+            ops: 3,
+            w: 720.0,
+            h: 1440.0,
+        });
+        assert_eq!(model.texts.len(), 2);
+        assert!(model.texts[1].pass_through);
+        assert_eq!(model.targets.len(), 1);
+        assert_eq!(model.targets[0].label, "OK");
+    }
+
+    #[test]
     fn side_by_side_labels_make_a_container_not_a_target() {
         // bottom navigation: one bar box, five labels on one row
         let mut items = vec![item(ScreenKind::Box, "", [0, 1320, 720, 1440], 0.0)];
@@ -545,6 +578,7 @@ mod screen_model_tests {
             items.push(item(ScreenKind::Text, l, [x, 1390, x + 90, 1412], 18.0));
         }
         let m = build_model(ScreenWalk {
+            pixels: Default::default(),
             items,
             ops: 4,
             w: 720.0,
@@ -561,6 +595,7 @@ mod screen_model_tests {
         let mut scrim = item(ScreenKind::Box, "", [0, 0, 720, 1440], 0.0);
         scrim.argb = 0x5200_0000;
         let m = build_model(ScreenWalk {
+            pixels: Default::default(),
             items: vec![
                 item(ScreenKind::Text, "behind sheet", [100, 700, 300, 730], 20.0),
                 item(ScreenKind::Text, "above sheet", [100, 200, 300, 230], 20.0),
@@ -581,6 +616,7 @@ mod screen_model_tests {
         let mut outline = item(ScreenKind::Box, "", [580, 78, 684, 160], 0.0);
         outline.filled = false;
         let m = build_model(ScreenWalk {
+            pixels: Default::default(),
             items: vec![item(ScreenKind::Text, "Pular", [606, 107, 660, 132], 21.0), outline],
             ops: 2,
             w: 720.0,
@@ -594,6 +630,7 @@ mod screen_model_tests {
     #[test]
     fn stacked_lines_in_one_card_stay_one_target() {
         let m = build_model(ScreenWalk {
+            pixels: Default::default(),
             items: vec![
                 item(ScreenKind::Box, "", [20, 300, 700, 420], 0.0),
                 item(ScreenKind::Text, "Compras de janeiro", [40, 320, 400, 350], 26.0),
@@ -611,6 +648,7 @@ mod screen_model_tests {
     fn fingerprint_tracks_content() {
         let mk = |t: &str| {
             build_model(ScreenWalk {
+                pixels: Default::default(),
                 items: vec![item(ScreenKind::Text, t, [10, 10, 100, 40], 20.0)],
                 ops: 1,
                 w: 720.0,

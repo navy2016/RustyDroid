@@ -7,7 +7,7 @@ pub const MAX_FILE_BYTES: usize = 4 * 1024 * 1024;
 const MAX_PIXELS: usize = 1024 * 1024;
 const SIGNATURE: &[u8] = b"\x89PNG\r\n\x1a\n";
 
-#[derive(Debug)]
+#[derive(Clone, Debug)]
 pub struct Image {
     pub width: usize,
     pub height: usize,

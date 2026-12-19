@@ -869,6 +869,7 @@ fn view_desc_of(name: &str) -> Result<String, VmExit> {
         "Chronometer" => "Landroid/widget/Chronometer;",
         "ProgressBar" => framework::PROGRESS_BAR,
         "SeekBar" => framework::SEEK_BAR,
+        "Spinner" => crate::android_spinner::SPINNER,
         "RadioButton" => "Landroid/widget/RadioButton;",
         "RadioGroup" => "Landroid/widget/RadioGroup;",
         "ScrollView" => "Landroid/widget/ScrollView;",
@@ -898,6 +899,7 @@ fn apply_attrs(
 ) -> Result<(), VmExit> {
     let class = vm.heap.class_of(r)?;
     let progress_bar = vm.cp.is_subtype(class, framework::PROGRESS_BAR);
+    let spinner = vm.cp.is_subtype(class, crate::android_spinner::SPINNER);
     let mut progress = None;
     let mut seek_padding = false;
     for a in &el.attrs {
@@ -975,6 +977,11 @@ fn apply_attrs(
                             }
                         }
                     }
+                }
+            }
+            "entries" if spinner => {
+                if let AttrValue::Reference(id) = &a.value {
+                    crate::android_spinner::entries(vm, r, context, *id)?;
                 }
             }
             "text" => {
