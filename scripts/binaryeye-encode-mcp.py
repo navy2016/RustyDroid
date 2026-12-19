@@ -30,6 +30,8 @@ DEX_CLASSES = (
 def sample(session, row, phase):
     state = GATE['native'](session)
     row[phase] = state
+    if state['abi'] is not None and state.get('call_fuel_limit') != row['requested_native_call_fuel']:
+        raise ValueError(f'native call fuel profile mismatch at {phase}')
     count = state['instructions']
     if count < row.get('last_instructions', 0):
         raise ValueError(f'native counter decreased at {phase}')
@@ -104,6 +106,10 @@ def symbol_region(rgb, bounds):
 
 
 def exercise(session, apk, folder, row):
+    setting = os.environ.get('RD_NATIVE_CALL_FUEL', '5000000')
+    if setting not in ('5000000', '6000000'):
+        raise ValueError('unsupported native call fuel profile')
+    row['requested_native_call_fuel'] = int(setting)
     installed = session.call('install', {'apk': str(apk)})
     info = session.call('app_info')
     if (installed['installed'] is not True or installed['package'] != PACKAGE

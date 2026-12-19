@@ -584,6 +584,7 @@ jobs:
             --volume "$GITHUB_WORKSPACE/target/native-worker:/native-worker:ro" \
             --volume "$GITHUB_WORKSPACE/golden-apks/cache:/apks:ro" \
             --volume "$GITHUB_WORKSPACE/target/binaryeye-encode-mcp:/evidence" \
+            --env RD_NATIVE_CALL_FUEL=6000000 \
             --env PYTHONPATH=/native-worker --env RD_NATIVE_PYTHON=python3 \
             --env PYTHONDONTWRITEBYTECODE=1 rd-alpine \
             sh -ec 'test ! -e /dev/kvm; test "$(uname -m)" = aarch64;

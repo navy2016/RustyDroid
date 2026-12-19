@@ -2344,18 +2344,16 @@ fn resolve_or_run_host_invoke(
     let resolved = vm.cp.resolve_method(&start_class, &mref.name, &mref.proto);
     vm.trace_resolve(_t0);
     let Some((d2, def, m)) = resolved else {
-        if is_direct
-            && mref.name == "<init>"
-            && mref.proto == "()V"
-            && slots.len() == 1
-            && (recv_class.as_ref() == start_class.as_str()
-                || (frame.superclass == Some(start_class.as_str())
-                    && frame.constructor.is_some_and(|(this, owner)| {
-                        this == recv && vm.cp.is_subtype(&recv_class, owner)
-                    })))
-            && vm.cp.uses_object_constructor(&start_class)?
-        {
-            return Ok(InvokeTarget::Value(Value::Null));
+        if is_direct && mref.name == "<init>" && mref.proto == "()V" && slots.len() == 1 {
+            let calls_super = frame.superclass == Some(start_class.as_str());
+            let owner = match frame.constructor {
+                Some((this, owner)) if calls_super && this == recv => Some(owner),
+                _ => None,
+            };
+            let cp = &mut vm.cp;
+            if cp.uses_object_constructor(&start_class, &recv_class, owner)? {
+                return Ok(InvokeTarget::Value(Value::Null));
+            }
         }
         // D8 may use an app subclass as the inherited Android method owner.
         // DEX overrides above always win; direct app constructors stay direct,

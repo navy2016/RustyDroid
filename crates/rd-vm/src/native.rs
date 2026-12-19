@@ -234,6 +234,7 @@ impl TrackedRefs {
 #[derive(Debug)]
 pub struct NativeState {
     runtime: Option<Runtime>,
+    call_fuel_limit: u64,
     files: files::Files,
     abi: Abi,
     refs: TrackedRefs,
@@ -396,6 +397,18 @@ fn normalize_library_name(name: &str) -> std::result::Result<String, VmExit> {
     }
 }
 
+fn call_fuel_limit(setting: Option<&std::ffi::OsStr>) -> Result<u64> {
+    match setting {
+        None => Ok(5_000_000),
+        Some(s) if s == "5000000" => Ok(5_000_000),
+        Some(s) if s == "6000000" => Ok(6_000_000),
+        _ => Err(RdError::new(
+            "INVALID_ARG",
+            "RD_NATIVE_CALL_FUEL must be 5000000 or 6000000",
+        )),
+    }
+}
+
 fn ensure(vm: &mut Engine) -> std::result::Result<(), VmExit> {
     if vm.native_active {
         return Err(vmerr(RdError::new(
@@ -432,11 +445,15 @@ fn ensure(vm: &mut Engine) -> std::result::Result<(), VmExit> {
                     "APK contains no supported native ABI",
                 ))
             })?;
+        // 仅在创建原生运行时前读取宿主配置，后续 JNI 回调沿用同一上限。
+        let setting = std::env::var_os("RD_NATIVE_CALL_FUEL");
+        let call_fuel_limit = call_fuel_limit(setting.as_deref()).map_err(vmerr)?;
         let rt = Runtime::new(abi).map_err(vmerr)?;
         let mut cached = CachedReport::default();
         cached.sync_from(&rt);
         vm.native = Some(NativeState {
             runtime: Some(rt),
+            call_fuel_limit,
             files: files::Files::default(),
             abi,
             refs: TrackedRefs::default(),
@@ -746,6 +763,7 @@ fn network_policy(vm: &Engine) -> NetworkPolicy {
 
 fn run(vm: &mut Engine, address: u64, args: &[Argument]) -> Result<Return> {
     let state = state_mut(vm)?;
+    let call_fuel_limit = state.call_fuel_limit;
     let mut rt = state
         .runtime
         .take()
@@ -763,7 +781,7 @@ fn run(vm: &mut Engine, address: u64, args: &[Argument]) -> Result<Return> {
     // `buffers`, and `extra_roots`, so `DeleteLocalRef` / `PopLocalFrame` can
     // release garbage during long native loops and `JNI_OnLoad`.
     vm.heap.gc_guest_enter();
-    let fuel = vm.fuel_remaining().min(5_000_000);
+    let fuel = vm.fuel_remaining().min(call_fuel_limit);
     let call_res = (|| {
         files.get_mut().sync(&disk, &mut rt, None, false)?;
         let result = rt.call_with_imports(
@@ -2328,6 +2346,7 @@ impl Engine {
                 Some(rt) => serde_json::json!({
                     "enabled": true,
                     "abi": s.abi,
+                    "call_fuel_limit": s.call_fuel_limit,
                     "instructions": rt.instructions,
                     "libraries": rt.loaded_libraries(),
                     "arena_bytes": rt.arena_bytes(),
@@ -2340,6 +2359,7 @@ impl Engine {
                 None => serde_json::json!({
                     "enabled": true,
                     "abi": s.abi,
+                    "call_fuel_limit": s.call_fuel_limit,
                     "instructions": s.cached.instructions,
                     "libraries": s.cached.libraries,
                     "arena_bytes": s.cached.arena_bytes,
@@ -2350,6 +2370,23 @@ impl Engine {
                 }),
             },
             None => serde_json::json!({"enabled":true,"libraries":[],"instructions":0}),
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::call_fuel_limit;
+    use std::ffi::OsStr;
+
+    #[test]
+    fn native_call_fuel_only_accepts_explicit_host_profiles() {
+        let parse = |s: &str| call_fuel_limit(Some(OsStr::new(s)));
+        assert_eq!(call_fuel_limit(None).unwrap(), 5_000_000);
+        assert_eq!(parse("5000000").unwrap(), 5_000_000);
+        assert_eq!(parse("6000000").unwrap(), 6_000_000);
+        for invalid in ["", "0", "5000001", "6000001", "20000000", " 6000000"] {
+            assert_eq!(parse(invalid).unwrap_err().code, "INVALID_ARG");
         }
     }
 }

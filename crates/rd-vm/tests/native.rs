@@ -457,6 +457,25 @@ fn repeat_load_does_not_repeat_constructors() {
 }
 
 #[test]
+fn native_call_limit_never_exceeds_the_remaining_vm_window() {
+    let mut e = engine("arm64-v8a");
+    e.reset_fuel_window();
+    e.config.fuel = 128;
+    let twice = e.invoke_static(C, "twice", "(I)I", &[Value::Int(2)]);
+    assert_eq!(twice.unwrap(), Value::Int(4));
+    let remaining = e.fuel_remaining();
+    assert_eq!(remaining, 126);
+    let before = e.native_report()["instructions"].as_u64().unwrap();
+    let error = e.invoke_static(C, "spin", "()I", &[]).unwrap_err();
+    assert!(matches!(error, VmExit::Error(err) if err.code == "NATIVE_FUEL"));
+    let report = e.native_report();
+    assert_eq!(report["instructions"].as_u64().unwrap() - before, remaining);
+    let setting = std::env::var("RD_NATIVE_CALL_FUEL");
+    let expected = setting.as_deref().unwrap_or("5000000");
+    assert_eq!(report["call_fuel_limit"], expected.parse::<u64>().unwrap());
+}
+
+#[test]
 fn native_calls_use_the_current_fuel_window_not_lifetime_total() {
     for abi in ["x86_64", "arm64-v8a", "armeabi-v7a"] {
         let mut e = engine(abi);

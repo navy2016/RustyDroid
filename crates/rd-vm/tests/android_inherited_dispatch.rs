@@ -1147,6 +1147,100 @@ fn omitted_direct_super_constructor_uses_frame_this_without_exposing_reflection(
 }
 
 #[test]
+fn omitted_abstract_super_requires_a_concrete_direct_implementation_on_this() {
+    use rd_dex::fields::{ACC_ABSTRACT, ACC_INTERFACE, ACC_PROTECTED};
+    const BASE: &str = "Lcollection/Base;";
+    const CHILD: &str = "Lcollection/Entry;";
+    const OBJECT: &str = "Ljava/lang/Object;";
+    for case in [
+        "complete",
+        "incomplete",
+        "wrong_proto",
+        "static_method",
+        "abstract_child",
+        "interface",
+        "other_constructor",
+        "wrong_object",
+        "ordinary_method",
+        "same_class",
+    ] {
+        let mut b = DexBuilder::new();
+        let base = b.class(BASE, OBJECT);
+        let flags = if case == "interface" { ACC_INTERFACE } else { 0 };
+        b.set_access(base, ACC_ABSTRACT | flags);
+        for method in ["clear", "reset"] {
+            let access = ACC_PROTECTED | ACC_ABSTRACT;
+            b.r#virtual(base, method, "V", vec![], access, None);
+        }
+        if case == "other_constructor" {
+            b.direct(
+                base,
+                "<init>",
+                "V",
+                vec!["I"],
+                ACC_CONSTRUCTOR,
+                Some(b.code(2, 2, 0, op10x(0x0e))),
+            );
+        }
+        let child = b.class(CHILD, BASE);
+        if case == "abstract_child" {
+            b.set_access(child, ACC_ABSTRACT);
+        }
+        for method in ["clear", "reset"] {
+            if method == "reset" && case == "incomplete" {
+                continue;
+            }
+            let (params, n) = if method == "reset" && case == "wrong_proto" {
+                (vec!["I"], 2)
+            } else {
+                (vec![], 1)
+            };
+            if method == "reset" && case == "static_method" {
+                let body = b.code(0, 0, 0, op10x(0x0e));
+                b.direct(child, method, "V", vec![], ACC_STATIC, Some(body));
+                continue;
+            }
+            let body = b.code(n, n, 0, op10x(0x0e));
+            b.r#virtual(child, method, "V", params, ACC_PROTECTED, Some(body));
+        }
+        b.instance_field(child, "owner", OBJECT);
+        let field = b.field_idx(CHILD, OBJECT, "owner");
+        let init = b.method_idx(BASE, 0, "<init>");
+        let mut code = op22c(0x5b, 1, 0, field);
+        if case == "wrong_object" || case == "same_class" {
+            let target = if case == "same_class" { BASE } else { CHILD };
+            code.extend(op21c(0x22, 0, b.type_idx(target)));
+        }
+        code.extend(op35c(0x70, 1, init, [0, 0, 0, 0, 0]));
+        code.extend(op10x(0x0e));
+        let (name, flags) = if case == "ordinary_method" {
+            ("run", ACC_PUBLIC)
+        } else {
+            ("<init>", ACC_CONSTRUCTOR)
+        };
+        let body = b.code(2, 2, 1, code);
+        b.direct(child, name, "V", vec![OBJECT], flags, Some(body));
+        let mut vm = engine_of(&b);
+        let entry = vm.heap.alloc_instance(CHILD.into(), vec![]).unwrap();
+        let owner = vm.heap.alloc_instance(OBJECT.into(), vec![]).unwrap();
+        let args = [Value::Obj(owner)];
+        let result = vm.invoke_instance(entry, name, "(Ljava/lang/Object;)V", &args);
+        if case == "complete" {
+            assert_eq!(result.unwrap(), Value::Null);
+            assert_eq!(vm.heap.get_field(entry, "owner").unwrap(), args[0]);
+            assert!(vm.cp.find_own_method(BASE, "<init>", "()V").is_none());
+        } else {
+            let Err(VmExit::Error(error)) = result else {
+                panic!("{case}: expected unresolved constructor");
+            };
+            assert_eq!(error.code, "NOT_FOUND", "{case}");
+            let target = format!("{BASE}-><init>()V");
+            assert!(error.cause.contains(&target), "{case}");
+        }
+    }
+}
+
+#[test]
 fn omitted_super_constructor_rejects_non_constructor_wrong_object_and_invalid_bases() {
     use rd_dex::fields::{ACC_ABSTRACT, ACC_INTERFACE};
     for case in [

@@ -244,7 +244,9 @@ impl Runtime {
             .map_err(ioerr)?;
         // 每次 JNI 调用从零累计；失败事件也可能携带最后一段的增量。
         if let (Some(seen), Some(total)) = (seen, v["instructions"].as_u64()) {
-            self.instructions = self.instructions.saturating_add(total.saturating_sub(*seen));
+            self.instructions = self
+                .instructions
+                .saturating_add(total.saturating_sub(*seen));
             *seen = (*seen).max(total);
         }
         if v["event"] == "error" {

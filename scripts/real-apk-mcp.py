@@ -114,7 +114,7 @@ def native(session):
             or (count and abi != 'Arm64') or state.get('missing_imports')):
         raise ValueError(f'unexpected native state: {state}')
     sample = {'abi': abi, 'instructions': count, 'libraries': state['libraries']}
-    for key in ('registered_methods', 'missing_imports', 'arena_bytes'):
+    for key in ('registered_methods', 'missing_imports', 'arena_bytes', 'call_fuel_limit'):
         if key in state:
             sample[key] = state[key]
     return sample

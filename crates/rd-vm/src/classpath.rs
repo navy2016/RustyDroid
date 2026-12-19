@@ -698,24 +698,94 @@ impl Classpath {
     /// Optimized DEX can keep a subclass method_id after removing a trivial
     /// constructor. Restrict Object() resolution to the direct invoke path;
     /// reflection still sees the constructors actually declared by the class.
-    pub(crate) fn uses_object_constructor(&mut self, class: &str) -> RdResult<bool> {
-        use rd_dex::fields::{ACC_ABSTRACT, ACC_INTERFACE};
+    pub(crate) fn uses_object_constructor(
+        &mut self,
+        class: &str,
+        receiver: &str,
+        super_caller: Option<&str>,
+    ) -> RdResult<bool> {
+        use rd_dex::fields::{ACC_ABSTRACT, ACC_FINAL, ACC_INTERFACE, ACC_PRIVATE, ACC_STATIC};
+        let on_this = super_caller.is_some_and(|owner| self.is_subtype(receiver, owner));
+        if receiver != class && !on_this {
+            return Ok(false);
+        }
         let Some((dex, def)) = self.find_class(class) else {
             return Ok(false);
         };
         let def = *def;
-        if def.access_flags & (ACC_INTERFACE | ACC_ABSTRACT) != 0
+        if def.access_flags & ACC_INTERFACE != 0
             || self.dexes[dex].type_str(def.superclass_idx) != "Ljava/lang/Object;"
         {
             return Ok(false);
         }
+        let abstract_base = def.access_flags & ACC_ABSTRACT != 0;
         let Some(data) = self.class_data(dex, &def)? else {
-            return Ok(true);
+            return Ok(!abstract_base);
         };
-        Ok(data.direct_methods.iter().all(|m| {
+        let has_ctor = |m: &rd_dex::methods::EncodedMethod| {
             self.method_name(dex, m.method_idx)
-                .is_some_and(|name| name != "<init>")
-        }))
+                .is_none_or(|name| name == "<init>")
+        };
+        if data.direct_methods.iter().any(has_ctor) {
+            return Ok(false);
+        }
+        if !abstract_base {
+            return Ok(true);
+        }
+        // 抽象基类只能由具体直接子类在自身构造器中初始化，不能代替字段的必需赋值。
+        if super_caller != Some(receiver) || class == receiver {
+            return Ok(false);
+        }
+        let has_final = |f: &rd_dex::fields::EncodedField| f.access_flags & ACC_FINAL != 0;
+        if def.access_flags & ACC_FINAL != 0 || data.instance_fields.iter().any(has_final) {
+            return Ok(false);
+        }
+        let Some((child_dex, child)) = self.find_class(receiver) else {
+            return Ok(false);
+        };
+        let child = *child;
+        // name_idx 和 proto_idx 仅在同一个 DEX 内可直接比较。
+        if child_dex != dex
+            || child.superclass_idx != def.class_idx
+            || child.access_flags & (ACC_ABSTRACT | ACC_INTERFACE) != 0
+        {
+            return Ok(false);
+        }
+        fn package(s: &str) -> Option<&str> {
+            s.rsplit_once('/').map(|(p, _)| p)
+        }
+        if package(class) != package(receiver) {
+            return Ok(false);
+        }
+        let mut required = FxHashSet::default();
+        for method in &data.virtual_methods {
+            if has_ctor(method) || method.access_flags & (ACC_STATIC | ACC_PRIVATE) != 0 {
+                return Ok(false);
+            }
+            if method.access_flags & ACC_ABSTRACT != 0 {
+                let id = self.dexes[dex].method(method.method_idx)?;
+                if u32::from(id.class_idx) != def.class_idx || method.code_off != 0 {
+                    return Ok(false);
+                }
+                required.insert((id.name_idx, id.proto_idx));
+            }
+        }
+        if required.is_empty() {
+            return Ok(false);
+        }
+        let Some(implementation) = self.class_data(dex, &child)? else {
+            return Ok(false);
+        };
+        let excluded = ACC_ABSTRACT | ACC_PRIVATE | ACC_STATIC;
+        for method in &implementation.virtual_methods {
+            if method.code_off != 0 && method.access_flags & excluded == 0 {
+                let id = self.dexes[dex].method(method.method_idx)?;
+                if u32::from(id.class_idx) == child.class_idx {
+                    required.remove(&(id.name_idx, id.proto_idx));
+                }
+            }
+        }
+        Ok(required.is_empty())
     }
 
     /// Superclasse de um descritor de classe ("" se nenhuma/raiz).
