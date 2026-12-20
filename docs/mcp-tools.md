@@ -304,7 +304,7 @@ Find structured host views by AND-combined selectors. Text is exact by default; 
 
 ### `tap_view`
 
-Tap a uniquely matched visible enabled host view, rejecting ambiguity, incomplete trees, stale expected_token and occluded centers before injecting input. Coordinates are clipped to the 720x1440 viewport. Does not claim listener success when none fired.
+Tap a unique visible enabled host view. Reject ambiguity, incomplete trees, stale expected_token and geometric blockers before input. For an editor under a transparent layout, DOWN must reach that editor before UP; interception or consumption by the layout rejects the tap. Coordinates are clipped to the 720x1440 viewport.
 
 - Parâmetros: `checkable, checked, class, clickable, contains, enabled, expected_token, observe, resource_id, text, visible`
 

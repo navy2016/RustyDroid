@@ -45,6 +45,7 @@ fn fuel_stack(vm: &Engine) -> String {
 pub(crate) struct Caller<'a> {
     pub superclass: Option<&'a str>,
     pub constructor: Option<(crate::heap::ObjRef, &'a str)>,
+    pub initializer: Option<u32>,
 }
 
 pub(crate) fn exec_frame(
@@ -100,6 +101,7 @@ fn exec_frame_regs(
     let mut pending_exc: Option<Throwable> = None;
     let mut pc: usize = 0;
     let mut next_idx: usize = 0;
+    let mut allocated_reg = None;
 
     'main: loop {
         // fuel por instrução (contra loop infinito em código hostil)
@@ -126,6 +128,8 @@ fn exec_frame_regs(
         // use the same checked binary lookup, including identical bad-PC errors.
         let idx = lookup_next(&code.instructions, cur_pc, &mut next_idx)?;
         let insn = &code.instructions[idx].1;
+        // 必须实际执行过紧邻的 new-instance，跳转或异常处理不能复用旧对象。
+        let fresh = allocated_reg.take();
         // Suspended callers must publish roots before any path that can
         // initialize a class or invoke guest code. Current roots are also
         // refreshed whenever allocation pressure requests collection.
@@ -182,6 +186,7 @@ fn exec_frame_regs(
                     step!(vm.ensure_initialized(&class));
                     let obj = step!(finish_new_instance(vm, &class));
                     regs[*a as usize] = obj;
+                    allocated_reg = frame.initializer.map(|_| *a);
                 }
                 0x60..=0x66 => {
                     let Kind::RegIndex(a, i) = &insn.kind else {
@@ -225,7 +230,18 @@ fn exec_frame_regs(
                 0x6E..=0x72 | 0x74..=0x78 => {
                     let (midx, slots) = extract_invoke_args(&mut vm.reg_pool, insn, regs)?;
                     let invoke_op = insn.opcode;
-                    match do_invoke(vm, dex_idx, frame, invoke_op, midx, slots) {
+                    let store = fresh.and_then(|reg| {
+                        let (addr, next) = code.instructions.get(next_idx)?;
+                        if *addr != pc || next.opcode != 0x69 {
+                            return None;
+                        }
+                        let Kind::RegIndex(src, field) = &next.kind else {
+                            return None;
+                        };
+                        let value = std::slice::from_ref(&regs[reg as usize]);
+                        (*src == reg && slots == value).then_some(*field)
+                    });
+                    match do_invoke(vm, dex_idx, frame, invoke_op, midx, slots, store) {
                         Ok(v) => last_result = v,
                         Err(VmExit::Exception(t)) => throw!(t),
                         Err(e) => return Err(e),
@@ -1653,6 +1669,7 @@ fn do_invoke(
     invoke_op: u8,
     method_idx: u32,
     raw: Vec<Value>,
+    store: Option<u16>,
 ) -> Result<Value, VmExit> {
     let trace_flow = std::env::var_os("RD_TRACE_NEWPIPE_FLOW").is_some();
     let trace_ref = if trace_flow {
@@ -1755,7 +1772,7 @@ fn do_invoke(
     }
     // ADR 034 C: o vetor de argumentos já é próprio; o alvo DEX o recebe por
     // movimento (antes, `raw.to_vec()` copiava o mesmo conteúdo).
-    match resolve_or_run_host_invoke(vm, dex_idx, frame, invoke_op, method_idx, &raw)? {
+    match resolve_or_run_host_invoke(vm, dex_idx, frame, invoke_op, method_idx, &raw, store)? {
         InvokeTarget::Value(v) => {
             if trace_call {
                 eprintln!("[flow-return] {} = {v:?}", trace_ref.as_ref().unwrap().name);
@@ -1817,6 +1834,7 @@ fn resolve_or_run_host_invoke(
     invoke_op: u8,
     method_idx: u32,
     slots: &[Value],
+    store: Option<u16>,
 ) -> Result<InvokeTarget, VmExit> {
     let mref = vm.cp.method_ref(dex_idx, method_idx)?;
     // Host dispatch (intrinsics, m8/m9, framework, native loader) receives
@@ -2353,6 +2371,14 @@ fn resolve_or_run_host_invoke(
             let cp = &mut vm.cp;
             if cp.uses_object_constructor(&start_class, &recv_class, owner)? {
                 return Ok(InvokeTarget::Value(Value::Null));
+            }
+            if let (Some(field), Some(caller)) = (store, frame.initializer) {
+                let class = start_class.as_str();
+                if class == recv_class.as_ref()
+                    && cp.stateless_singleton_init(dex_idx, caller, field, class)?
+                {
+                    return Ok(InvokeTarget::Value(Value::Null));
+                }
             }
         }
         // D8 may use an app subclass as the inherited Android method owner.

@@ -1037,6 +1037,182 @@ fn direct_object_constructor_reference_in_singleton_initializer() {
     assert!(vm.cp.find_own_method(SINGLETON, "<init>", "()V").is_none());
 }
 
+fn singleton_dex(case: &str) -> rd_dex::Dex {
+    use rd_dex::fields::{ACC_ABSTRACT, ACC_FINAL, ACC_INTERFACE};
+    const OBJECT: &str = "Ljava/lang/Object;";
+    const BASE: &str = "Lcommon/Base;";
+    const LEAF: &str = "Lwidget/Leaf;";
+    const HOLDER: &str = "Lwidget/Holder;";
+    let mut b = DexBuilder::new();
+    let base = b.class(BASE, OBJECT);
+    let leaf = b.class(LEAF, BASE);
+    b.set_access(leaf, ACC_FINAL);
+    let owner = if case == "cross_package" {
+        "Lother/Holder;"
+    } else {
+        HOLDER
+    };
+    let holder = b.class(owner, OBJECT);
+    let field_type = if case == "wrong_type" { BASE } else { LEAF };
+    b.static_field(holder, "instance", field_type, SVal::Int(0));
+    let field = b.field_idx(owner, field_type, "instance");
+    let store = if case == "foreign_field" {
+        b.field_idx("Lwidget/Other;", field_type, "instance")
+    } else {
+        field
+    };
+    match case {
+        "not_final" => b.set_access(leaf, ACC_PUBLIC),
+        "abstract" => b.set_access(base, ACC_PUBLIC | ACC_ABSTRACT),
+        "interface" => b.set_access(base, ACC_PUBLIC | ACC_INTERFACE),
+        "final_base" => b.set_access(base, ACC_PUBLIC | ACC_FINAL),
+        "base_state" => {
+            b.instance_field(base, "state", "I");
+            b.field_idx(BASE, "I", "state");
+        }
+        "leaf_state" => {
+            b.instance_field(leaf, "state", "I");
+            b.field_idx(LEAF, "I", "state");
+        }
+        "declared" => {
+            let parent = b.method_idx(BASE, 0, "<init>");
+            let mut code = op35c(0x70, 1, parent, [0, 0, 0, 0, 0]);
+            code.extend(op10x(0x0e));
+            let body = b.code(1, 1, 1, code);
+            b.direct(leaf, "<init>", "V", vec![], ACC_CONSTRUCTOR, Some(body));
+        }
+        "other_constructor" => {
+            let code = b.code(2, 2, 0, op10x(0x0e));
+            let access = ACC_PUBLIC | ACC_CONSTRUCTOR;
+            b.direct(base, "<init>", "V", vec!["I"], access, Some(code));
+        }
+        _ => {}
+    }
+    let body = b.code(1, 1, 0, op10x(0x0e));
+    b.r#virtual(base, "run", "V", vec![], ACC_PUBLIC, Some(body));
+    let init = b.method_idx(LEAF, 0, "<init>");
+    let ty = b.type_idx(LEAF);
+    let mut code = op21c(0x22, 0, ty);
+    if case == "old_receiver" {
+        code.extend(op21c(0x22, 1, ty));
+    }
+    if case == "branch" {
+        code.extend(op10t(0x28, 3));
+        code.extend(op21c(0x22, 0, ty));
+    }
+    if case == "range" {
+        code.extend([0x0176, init, 0]);
+    } else {
+        code.extend(op35c(0x70, 1, init, [0, 0, 0, 0, 0]));
+    }
+    if case == "delayed_store" {
+        code.extend(op10x(0x00));
+    }
+    let src = u8::from(case == "wrong_source");
+    code.extend(op21c(0x69, src, store));
+    code.extend(op10x(0x0e));
+    let (method, flags) = if case == "ordinary" {
+        ("make", ACC_STATIC)
+    } else {
+        ("<clinit>", ACC_STATIC | ACC_CONSTRUCTOR)
+    };
+    let body = b.code(2, 0, 1, code);
+    b.direct(holder, method, "V", vec![], flags, Some(body));
+    let mut dex = rd_dex::Dex::parse(b.finish()).unwrap();
+    if case != "mutable_field" {
+        // DexBuilder 只生成 public static 字段；首个字段索引和新标志均占一个 ULEB 字节。
+        let data = dex.class_data(&dex.class_defs[holder]).unwrap().unwrap();
+        let offset = data.static_fields[0].offset;
+        assert_eq!(&dex.data[offset..offset + 2], &[0, 9]);
+        dex.data[offset + 1] = (ACC_STATIC | ACC_FINAL) as u8;
+        let checksum = adler32(&dex.data[12..]);
+        dex.data[8..12].copy_from_slice(&checksum.to_le_bytes());
+        return rd_dex::Dex::parse(dex.data).unwrap();
+    }
+    dex
+}
+
+#[test]
+fn static_initializer_constructs_a_stateless_final_leaf_once() {
+    let holder = "Lwidget/Holder;";
+    let leaf = "Lwidget/Leaf;";
+    for case in ["direct", "range", "declared"] {
+        let dex = singleton_dex(case);
+        let mut vm = rd_vm::Engine::new(vec![dex], Default::default());
+        vm.ensure_initialized(holder).unwrap();
+        let key = (holder.to_string(), "instance".to_string());
+        let value = vm.statics[&key].clone();
+        let receiver = value.as_ref().unwrap().unwrap();
+        assert_eq!(vm.heap.class_of(receiver).unwrap(), leaf);
+        vm.ensure_initialized(holder).unwrap();
+        assert_eq!(vm.statics[&key], value);
+        let ctor = format!("{leaf}-><init>()V");
+        assert_eq!(vm.executed_labels().contains(&ctor), case == "declared");
+        if case == "declared" {
+            continue;
+        }
+        assert!(vm.cp.declared_methods(leaf).is_empty());
+        let result = vm.invoke_instance(receiver, "<init>", "()V", &[]);
+        assert!(matches!(result, Err(VmExit::Error(e)) if e.code == "NOT_FOUND"));
+        let repeated = vm.invoke_static(holder, "<clinit>", "()V", &[]);
+        assert!(matches!(repeated, Err(VmExit::Error(e)) if e.code == "NOT_FOUND"));
+        assert_eq!(vm.statics[&key], value);
+    }
+}
+
+#[test]
+fn unresolved_singleton_constructor_preserves_initializer_failures() {
+    for case in [
+        "cross_package",
+        "cross_dex",
+        "not_final",
+        "abstract",
+        "interface",
+        "final_base",
+        "base_state",
+        "leaf_state",
+        "other_constructor",
+        "mutable_field",
+        "foreign_field",
+        "wrong_type",
+        "wrong_source",
+        "old_receiver",
+        "branch",
+        "delayed_store",
+        "ordinary",
+    ] {
+        let dex = singleton_dex(case);
+        let holder = if case == "cross_package" {
+            "Lother/Holder;"
+        } else {
+            "Lwidget/Holder;"
+        };
+        let mut dexes = Vec::new();
+        if case == "cross_dex" {
+            let mut first = DexBuilder::new();
+            first.class("Lcommon/Base;", "Ljava/lang/Object;");
+            dexes.push(rd_dex::Dex::parse(first.finish()).unwrap());
+        }
+        dexes.push(dex);
+        let mut vm = rd_vm::Engine::new(dexes, Default::default());
+        if case == "ordinary" {
+            let result = vm.invoke_static(holder, "make", "()V", &[]);
+            assert!(matches!(result, Err(VmExit::Error(e)) if e.code == "NOT_FOUND"));
+            continue;
+        }
+        let Err(VmExit::Exception(e)) = vm.ensure_initialized(holder) else {
+            panic!("{case}: expected an initializer error");
+        };
+        assert_eq!(e.class, "Ljava/lang/ExceptionInInitializerError;", "{case}");
+        let message = e.message.unwrap();
+        assert!(message.contains("Lwidget/Leaf;-><init>()V"), "{case}");
+        let Err(VmExit::Exception(next)) = vm.ensure_initialized(holder) else {
+            panic!("{case}: failed initializer ran twice");
+        };
+        assert_eq!(next.class, "Ljava/lang/NoClassDefFoundError;", "{case}");
+    }
+}
+
 #[test]
 fn object_constructor_resolution_keeps_missing_direct_methods_unresolved() {
     const OBJECT: &str = "Ljava/lang/Object;";

@@ -788,6 +788,100 @@ impl Classpath {
         Ok(required.is_empty())
     }
 
+    // 优化后的 DEX 可能只保留空叶类的构造引用。只有同包的 <clinit> 初始化
+    // 自身的 static final 字段，且父类也没有实例状态或构造器时，才可归约为 Object()。
+    pub(crate) fn stateless_singleton_init(
+        &mut self,
+        dex: usize,
+        caller: u32,
+        field: u16,
+        class: &str,
+    ) -> RdResult<bool> {
+        use rd_dex::fields::{ACC_ABSTRACT, ACC_CONSTRUCTOR, ACC_FINAL, ACC_PUBLIC, ACC_STATIC};
+
+        let is_platform = |s: &str| {
+            s.starts_with("Landroid/") || platform_provided_class(s) || host_class_known(s)
+        };
+        let Some((leaf_dex, &leaf)) = self.find_class(class) else {
+            return Ok(false);
+        };
+        if leaf_dex != dex
+            || leaf.access_flags & !ACC_PUBLIC != ACC_FINAL
+            || leaf.class_data_off != 0
+            || leaf.interfaces_off != 0
+            || leaf.static_values_off != 0
+            || is_platform(class)
+        {
+            return Ok(false);
+        }
+        let file = &self.dexes[dex];
+        let Ok(target) = file.field(u32::from(field)) else {
+            return Ok(false);
+        };
+        let owner = file.type_str(u32::from(target.class_idx));
+        let parent = file.type_str(leaf.superclass_idx);
+        let owner_package = owner.rsplit_once('/').map(|(p, _)| p);
+        if owner_package != class.rsplit_once('/').map(|(p, _)| p)
+            || u32::from(target.type_idx) != leaf.class_idx
+        {
+            return Ok(false);
+        }
+        let Some((base_dex, &base)) = self.find_class(parent) else {
+            return Ok(false);
+        };
+        if base_dex != dex
+            || base.class_idx != leaf.superclass_idx
+            || base.access_flags != ACC_PUBLIC
+            || file.type_str(base.superclass_idx) != "Ljava/lang/Object;"
+            || is_platform(parent)
+            || file.method(caller)?.class_idx != target.class_idx
+        {
+            return Ok(false);
+        }
+        let Some((owner_dex, &holder)) = self.find_class(owner) else {
+            return Ok(false);
+        };
+        if owner_dex != dex
+            || holder.class_idx != u32::from(target.class_idx)
+            || self.method_name(dex, caller) != Some("<clinit>")
+            || self.method_proto(dex, caller).as_deref() != Some("()V")
+        {
+            return Ok(false);
+        }
+        let Some(data) = self.class_data(dex, &holder)? else {
+            return Ok(false);
+        };
+        let init_flags = ACC_STATIC | ACC_CONSTRUCTOR;
+        let init = |m: &rd_dex::methods::EncodedMethod| {
+            m.method_idx == caller && m.access_flags == init_flags && m.code_off != 0
+        };
+        let flags = ACC_STATIC | ACC_FINAL;
+        let published = |f: &rd_dex::fields::EncodedField| {
+            f.field_idx == u32::from(field) && f.access_flags & flags == flags
+        };
+        if !data.direct_methods.iter().any(init) || !data.static_fields.iter().any(published) {
+            return Ok(false);
+        }
+        let Some(data) = self.class_data(dex, &base)? else {
+            return Ok(true);
+        };
+        if !data.instance_fields.is_empty() {
+            return Ok(false);
+        }
+        for m in data.direct_methods.iter().chain(&data.virtual_methods) {
+            let id = self.dexes[dex].method(m.method_idx)?;
+            let name = self.dexes[dex].string(id.name_idx);
+            if u32::from(id.class_idx) != base.class_idx
+                || m.access_flags & (ACC_ABSTRACT | ACC_CONSTRUCTOR) != 0
+                || m.code_off == 0
+                || matches!(name, "" | "<init>" | "<clinit>")
+            {
+                return Ok(false);
+            }
+        }
+        Ok(true)
+    }
+
     /// Superclasse de um descritor de classe ("" se nenhuma/raiz).
     pub fn superclass_of(&self, class_desc: &str) -> Option<String> {
         self.superclass_ref(class_desc).map(str::to_string)

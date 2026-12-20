@@ -1145,9 +1145,15 @@ impl Engine {
             (u32::from(id.class_idx) == def.class_idx && dex_rc.string(id.name_idx) == "<init>")
                 .then(|| (*this, dex_rc.type_str(def.class_idx)))
         });
+        // 显式重调 <clinit> 或递归进入同一帧不属于首次类初始化。
+        let static_ctor = ACC_STATIC | rd_dex::fields::ACC_CONSTRUCTOR;
+        let initializing = m.access_flags == static_ctor
+            && self.clinit_running.contains(dex_rc.type_str(def.class_idx))
+            && !self.frame_labels.contains(&(dex_idx, m.method_idx));
         let caller = interp::Caller {
             superclass: frame_super,
             constructor,
+            initializer: initializing.then_some(m.method_idx),
         };
         self.frame_labels.push((dex_idx, m.method_idx));
         let scope_depth = self.heap.gc_scope_depth();
