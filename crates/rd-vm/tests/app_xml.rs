@@ -633,7 +633,8 @@ fn layout_text_resolves_public_android_strings_and_rejects_unknown_ids() {
     assert!(matches!(vm.fw.get(view), Some(HostObj::View { text, .. }) if text == "OK"));
 
     let cancel = [Value::Int(0x0104_0000)];
-    vm.invoke_instance(view, "setText", "(I)V", &cancel).unwrap();
+    vm.invoke_instance(view, "setText", "(I)V", &cancel)
+        .unwrap();
     assert!(matches!(vm.fw.get(view), Some(HostObj::View { text, .. }) if text == "Cancel"));
 
     let error = rd_vm::inflate::inflate_resource(&mut vm, LAYOUT_BAD as u32).unwrap_err();

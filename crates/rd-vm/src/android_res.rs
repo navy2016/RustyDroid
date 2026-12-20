@@ -1748,9 +1748,16 @@ mod tests {
             .unwrap();
         for (id, name, sig, expected) in [
             (0x0104_000a, "getString", "(I)Ljava/lang/String;", "OK"),
-            (0x0104_0000, "getText", "(I)Ljava/lang/CharSequence;", "Cancel"),
+            (
+                0x0104_0000,
+                "getText",
+                "(I)Ljava/lang/CharSequence;",
+                "Cancel",
+            ),
         ] {
-            let value = vm.invoke_instance(res, name, sig, &[Value::Int(id)]).unwrap();
+            let value = vm
+                .invoke_instance(res, name, sig, &[Value::Int(id)])
+                .unwrap();
             let text = value.as_ref().unwrap().unwrap();
             assert_eq!(vm.heap.as_str(text).unwrap(), expected);
         }
