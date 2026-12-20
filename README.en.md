@@ -5,19 +5,26 @@
 <h1 align="center">🦀 RustyDroid (English Guide)</h1>
 
 <p align="center">
-  <strong>Rust-native Android runtime — run and inspect real APKs on Linux.<br/>No VM. No KVM. No guest kernel.</strong><br/><br/>
+  <strong>Rust 原生 Android 运行时：在 Linux 上以普通用户身份检查和运行受支持的 APK。</strong><br/>
+  无需宿主 root、整机虚拟机、KVM 或客户机内核。默认无界面，为 AI Agent 提供专用 MCP 模式。<br/><br/>
+  <strong>Rust-native Android runtime for Linux · Rootless-first · Headless-first · MCP</strong><br/>
+  Inspect and run supported APKs without host root, a system VM, KVM or a guest kernel. Use the dedicated MCP mode for AI agents.<br/><br/>
   <em>🇧🇷 Bilingual main README: <a href="./README.md">README.md</a> · Master specification: <a href="./RustyDroid.md">RustyDroid.md</a></em>
 </p>
 
 <p align="center">
-  <a href="https://github.com/nadabgfccvd/RustyDroid/actions/workflows/ci.yml"><img src="https://github.com/nadabgfccvd/RustyDroid/actions/workflows/ci.yml/badge.svg" alt="CI"/></a>
-  <img src="https://img.shields.io/badge/license-MIT%20OR%20Apache--2.0-blue" alt="License: MIT OR Apache-2.0"/>
+  <a href="https://github.com/navy2016/RustyDroid/actions/workflows/ci.yml"><img src="https://github.com/navy2016/RustyDroid/actions/workflows/ci.yml/badge.svg" alt="CI"/></a>
   <img src="https://img.shields.io/badge/MSRV-1.97.0-orange" alt="MSRV 1.97.0"/>
-  <img src="https://img.shields.io/badge/API-26%20%E2%86%92%2036-brightgreen" alt="Android API 26→36"/>
   <img src="https://img.shields.io/badge/floor-Motorola%20Moto%20E5-informational" alt="Floor: Motorola Moto E5"/>
 </p>
 
 ---
+
+## 产品目标与验证进度 / Product goal and validation status
+
+RustyDroid 面向 Linux x86_64 和 Alpine Linux musl ARM64，目标是让开发者和 AI Agent 能重复执行 Android 测试、断言结果并诊断失败。Binary Eye 编码与 NewPipe 对话框分别在一次冷启动和同一 MCP 进程、会话中验证了界面交互、原生执行和结果帧。NetGuard 默认启动仍受阻。详见[场景记录](./docs/m9.md)和[路线图](./docs/ROADMAP.md)。
+
+RustyDroid targets Linux x86_64 and Alpine Linux musl ARM64 so developers and AI agents can reproduce Android tests, assert outcomes and diagnose failures. Binary Eye encoding and the NewPipe dialog each demonstrated UI interaction, native execution and result frames in a single cold launch, MCP process and session. NetGuard’s default launch remains blocked. See the [scenario results](./docs/m9.md) and [roadmap](./docs/ROADMAP.md).
 
 ## 1. Overview
 
@@ -40,9 +47,7 @@ for Android") built from day one for headless automation and AI agents:
   isolated Unicorn subprocess worker ([`docs/m9.md`](./docs/m9.md),
   [`docs/native-languages.md`](./docs/native-languages.md)) — guest native code
   never runs directly on the host CPU.
-- **Deterministic Software Rendering (`rd-render`):** Headless software
-  rasterizer (own, pre-rendered DejaVu Sans atlas, no shaping; `tiny-skia` is the spec target, see [ADR 019](docs/adr/019-renderer-tiny-skia-pendente.md)) + reproducible PNG output + structured `uiautomator`-compatible UI
-  trees.
+- **软件渲染（`rd-render`）**：使用 `tiny-skia` 和 `rustybuzz` 无界面渲染并导出可复现的 PNG 和结构化 UI 树（[ADR 019](docs/adr/019-renderer-tiny-skia-pendente.md)）。<br>**Software rendering (`rd-render`):** Headless rendering with `tiny-skia` and `rustybuzz`, reproducible PNG output and structured UI trees ([ADR 019](docs/adr/019-renderer-tiny-skia-pendente.md)).
 - **AI-Agent Control Plane (`rd-agent`):** Zero-dependency JSON-RPC 2.0 MCP
   server (`rd mcp`) exposing **52 structured tools**, subscribable
   `rustydroid://screen` resources, semantic screen observation without
@@ -53,14 +58,14 @@ for Android") built from day one for headless automation and AI agents:
 
 | Contract | Value / Rule |
 |---|---|
-| **Android API surface** | APK floor `minSdkVersion 26`; public API inventory currently covers 26–36 |
-| **Target SDK behavior** | Behavior switches cover targetSdk 26–37 (Android 17); API 37 runtime support remains partial |
+| **Rootless-first** | 普通用户应能运行 `rd mcp` 和可选的 JNI worker，无需 `sudo` 或特权容器。构建权限另计，完整权限验收尚未完成。<br>Ordinary users should be able to run `rd mcp` and the optional JNI worker without `sudo` or a privileged container. Build privileges are separate; full privilege checks are pending. [CI 验证 / CI validation](./docs/m9.md) |
+| **执行门槛 / Execution floor** | 通用 APK 执行要求 `minSdkVersion 9`，9–25 为尽力支持。`rd-engine-registry` 的原生适配器另要求 `minSdkVersion ≥ 26`。<br>General APK execution requires `minSdkVersion 9`, with best-effort support for 9–25. Native adapters in `rd-engine-registry` separately require `minSdkVersion ≥ 26`. [ADR 016](./docs/adr/016-api-floor-9.md) |
+| **验证范围 / Validation scope** | Moto E5 出厂系统为 API 26。公开 API 目录覆盖 26–36，`targetSdk` 行为开关和重点运行测试覆盖 26–37。API 37 仅部分实现。<br>The Moto E5 shipped with API 26. The public API inventory spans 26–36. `targetSdk` behavior switches and selected runtime tests span 26–37. API 37 support is partial. |
 | **Hardware floor** | **Motorola Moto E5** (`data/devices.toml`: 1024 MB RSS cap (ADR 015), 256 MB app heap cap, 0.25× CPU factor, 720×1440 @ 280 dpi) |
 | **Error discipline (Law 1)** | Structured `RdError { code, cause, suggestion, module_id }` everywhere; unmodeled surfaces return `NOT_IMPLEMENTED` |
 | **Determinism (Law 4)** | Fuel budgets, virtual clock, deterministic GC, reproducible PNG frames |
 | **Memory safety** | `unsafe_code = "forbid"` across the workspace except audited boundaries in `rd-ndk` and `rd-jni` |
 | **Rust MSRV** | **1.97.0** (`cargo check --workspace --all-features --locked`) |
-| **License** | Dual-licensed [`LICENSE-MIT`](./LICENSE-MIT) OR [`LICENSE-APACHE`](./LICENSE-APACHE) |
 
 ## 3. Quickstart
 
@@ -116,8 +121,9 @@ cargo build --release -p rd-cli
 
 ## 5. Generated Scoreboards & Documentation
 
-All compatibility claims are backed by versioned TOML catalogs in `data/` and
-verified in CI:
+生成矩阵汇总里程碑、测试套件和版本化目录。它不能代替原包的执行记录。
+
+The generated matrix summarizes milestones, test suites and versioned catalogs. It does not replace execution records from original APKs.
 
 - **Official Compatibility Matrix:** [`docs/compat-matrix.md`](./docs/compat-matrix.md)
 - **Milestone Roadmap (M0–M12):** [`docs/ROADMAP.md`](./docs/ROADMAP.md)
@@ -131,7 +137,7 @@ verified in CI:
 
 - **Contributing Guide:** [`CONTRIBUTING.md`](./CONTRIBUTING.md)
 - **Code of Conduct:** [`CODE_OF_CONDUCT.md`](./CODE_OF_CONDUCT.md)
-- **Governance & Release Policy:** [`GOVERNANCE.md`](./GOVERNANCE.md)
+- **上游治理与发布规则 / Upstream governance and release policy:** [`GOVERNANCE.md`](./GOVERNANCE.md)。本仓库的审查请求按 [CODEOWNERS](./.github/CODEOWNERS) 路由。<br>Review requests for this repository follow [CODEOWNERS](./.github/CODEOWNERS).
 - **Support & Issue Triage:** [`SUPPORT.md`](./SUPPORT.md)
 - **Security Policy (Private Reporting):** [`SECURITY.md`](./SECURITY.md)
 - **Changelog:** [`CHANGELOG.md`](./CHANGELOG.md)

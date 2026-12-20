@@ -5,28 +5,40 @@
 <h1 align="center">🦀 RustyDroid</h1>
 
 <p align="center">
-  <strong>Rust-native Android runtime — run real APKs on Linux.<br/>No VM. No KVM. No guest kernel.</strong><br/><br/>
+  <strong>Rust 原生 Android 运行时：在 Linux 上以普通用户身份运行真实 APK。</strong><br/>
+  无需宿主 root、整机虚拟机、KVM 或客户机内核。默认无界面，为 AI Agent 提供专用 MCP 模式。<br/><br/>
+  <strong>Rust-native Android runtime for Linux · Rootless-first · Headless-first · MCP</strong><br/>
+  Run real APKs without host root, a system VM, KVM or a guest kernel. Use the dedicated MCP mode for AI agents.<br/><br/>
   <em>Runtime Android em Rust — executa APKs reais no Linux.<br/>Sem VM. Sem KVM. Sem kernel convidado.</em>
 </p>
 
 <p align="center">
-  <a href="https://github.com/nadabgfccvd/RustyDroid/actions/workflows/ci.yml"><img src="https://github.com/nadabgfccvd/RustyDroid/actions/workflows/ci.yml/badge.svg" alt="CI"/></a>
-  <img src="https://img.shields.io/badge/license-MIT%20OR%20Apache--2.0-blue" alt="License: MIT OR Apache-2.0"/>
+  <a href="https://github.com/navy2016/RustyDroid/actions/workflows/ci.yml"><img src="https://github.com/navy2016/RustyDroid/actions/workflows/ci.yml/badge.svg" alt="CI"/></a>
   <img src="https://img.shields.io/badge/spec-v2.1-8A2BE2" alt="Spec v2.1"/>
-  <img src="https://img.shields.io/badge/platform-Linux%20x86__64-lightgrey" alt="Platform: Linux x86_64"/>
-  <img src="https://img.shields.io/badge/API-9%20%E2%86%92%2036-brightgreen" alt="Android API 9→36"/>
+  <img src="https://img.shields.io/badge/floor-Motorola%20Moto%20E5-informational" alt="硬件基线 / Hardware floor: Motorola Moto E5"/>
   <img src="https://img.shields.io/badge/built%20with-AI%20assistance-FF6F00" alt="Built with AI assistance"/>
 </p>
 
 ---
-## Under development, Mostly incomplete
-## ✨ What is RustyDroid?
 
-RustyDroid is a **"Wine for Android"**: instead of emulating an entire Android OS
-(QEMU-style, slow without KVM), it parses APKs directly and executes them natively:
+## 产品目标 / Product goal
+
+RustyDroid 的目标是成为 Linux x86_64 和 Alpine Linux musl ARM64 上可靠的 Android 开发、自动化和验收工具。项目以 Moto E5（2 GB 内存）为硬件基线，重点验证 SDK 26–37。开发者和 AI Agent 可以通过 `rd mcp` 安装、启动和操作 APK，断言结果，并导出同一会话的界面帧和诊断记录。支持范围和验收标准见[路线图](docs/ROADMAP.md)。
+
+RustyDroid aims to be a reliable Android development, automation and validation tool for Linux x86_64 and Alpine Linux musl ARM64. The Moto E5 (2 GB RAM) is the hardware floor, with validation focused on SDKs 26–37. Developers and AI agents can use `rd mcp` to install, launch and interact with APKs, assert outcomes and export frames and diagnostics from the same session. See the [roadmap](docs/ROADMAP.md) for scope and acceptance criteria.
+
+**普通用户运行优先（Rootless-first）**：受支持的无界面场景应允许普通用户运行 `rd mcp` 和可选的 JNI worker，无需 `sudo`、特权容器或 `/dev/kvm`。构建和安装依赖所需的权限另计。完整权限验收尚未完成，详见[当前 CI 验证范围](docs/m9.md)。
+
+**Rootless-first** means an ordinary user should be able to run `rd mcp` and the optional JNI worker in supported headless scenarios without `sudo`, a privileged container or `/dev/kvm`. Build and dependency installation privileges are separate. Full privilege checks are pending; see [current CI coverage](docs/m9.md).
+
+## 运行原理与支持范围 / How it works and what it supports
+
+RustyDroid 直接解析 APK，用 Rust 实现的 Dalvik VM 执行字节码。启用 `native` 后，隔离的 Unicorn 进程模拟目标 CPU，执行受支持的 JNI 原生库。项目仍在开发中，兼容性以[已验证的具体场景](docs/m9.md)为准。
+
+RustyDroid parses APKs directly and runs bytecode in a Rust Dalvik VM. With `native` enabled, an isolated Unicorn worker emulates the target CPU to execute supported JNI libraries. Development is ongoing; compatibility claims apply to the [specific scenarios tested](docs/m9.md).
 
 - 📦 **Parses** the APK (ZIP, binary `AndroidManifest.xml`, `resources.arsc`, `classes.dex`)
-- ⚙️ **Executes** Dalvik bytecode in a **Rust VM** (interpreter → Cranelift JIT later)
+- **字节码执行**：默认使用解释器，可选实验性 Cranelift JIT。<br>**Bytecode execution:** The interpreter is the default; the experimental Cranelift JIT is optional.
 - 🧩 **Implements** `android.*` framework APIs natively in Rust
 - 🎨 **Renders** the UI in software: headless PNG via `tiny-skia` (anti-aliased paths) with `rustybuzz` text shaping over the bundled DejaVu Sans; bidi/RTL visual reordering (UAX #9) on both the snapshot and VM canvas paths (`drawText`/`drawTextRun`); no contextual shaping (Arabic forms) yet, not Android-fidelity (see [ADR 019](docs/adr/019-renderer-tiny-skia-pendente.md))
 - 🤖 **Drives everything through MCP** — built for AI agents from day one
@@ -38,7 +50,7 @@ RustyDroid is a **"Wine for Android"**: instead of emulating an entire Android O
 | Needs KVM/VMX | ✅ required for speed | ❌ never |
 | Guest OS in RAM | 2–4 GB | **0** (no guest OS) |
 | Boot time | minutes | **seconds** (no boot at all) |
-| Runs in a plain container | rarely | ✅ designed for it |
+| 容器运行 / Container execution | 取决于配置 / Varies by setup | 普通用户，无需特权模式 / Rootless-first, no privileged mode |
 | AI-agent control plane | adb, screen scraping | **MCP + 52 structured tools** + subscribable screen resources + live viewer (JSON-RPC próprio — ADR 001) |
 | Perf baseline | modern desktop | **Motorola Moto E5 (2 GB RAM)** floor |
 
@@ -99,27 +111,36 @@ See [the automation guide](docs/mcp-automation.md) for structured host-view sele
 | Phase | Delivers |
 |---|---|
 | **M0** | ✅ **DONE** — workspace + CI + APK inspector + permission engine (full Android permission matrix as data) |
-| **M1** | ✅ **DONE** — DEX parser 100% + disassembler (validated against baksmali 2.5.2, fuzzed) |
+| **M1** | **部分完成**：DEX 反汇编已与 baksmali 2.5.2 对比，24 小时模糊测试待完成。<br>**Partial:** DEX disassembly checked against baksmali 2.5.2; the 24-hour fuzz run is pending. |
 | **M2** | ✅ **DONE** — minimal Dalvik interpreter: **150/150 golden vectors PASS vs real JVM execution** + real APK pure methods verified |
 | **M3** | ✅ **DONE** — Essential framework: Activity lifecycle, Handler/Looper, LayoutInflater, Resources |
-| **M4** | ✅ **DONE** — software rendering determinístico + UI dump uiautomator-compatible |
+| **M4** | **部分完成**：支持软件渲染和 UI 树导出，至少 5 款真实 APK 的 Android 参考帧对比待完成。<br>**Partial:** Software rendering and UI tree export work; comparison against Android reference frames for at least five real APKs is pending. |
 | **M5** | ✅ **DONE** — MCP agent v1 (`rd mcp`, JSON-RPC stdio, **30 tools** (hoje 52): pacote (install/list/remove/clear/launch), input (tap/swipe/type/key), observação (ui_tree/screenshot/logs), wait/wait_for + asserts, permissões, runtime_health, compat_gaps, batch idempotente, sandbox+caps de segurança, `--describe-tools` + docs geradas; the live catalog has since grown to **52 tools**) |
 | **M6** | ✅ **DONE** — test executor: `rd test suite.json` (cenários JSON, exit codes, **JUnit XML**), compat matrix gerada do roadmap + suítes |
 | **M7** | 🟡 **IN PROGRESS** — `rd perf` mede startup cold/warm + RSS no perfil moto-e5 com gate de CI sobre o app trivial (números emulados por fator de CPU); budgets da golden suite, medição em device real e gate de release ainda pendentes |
 | **M8** | ✅ **DONE (v0.9.0)** — Real-world compat: RecyclerView (DEX adapter populate), Fragments (legacy+androidx), Dialogs, OkHttp shim (offline deterministic), SQLite/Room (in-memory), Services/broadcasts/deep links, WorkManager, stateful SharedPreferences — `crates/rd-vm/src/m8.rs`, ADR 003 |
-| **M9** | ✅ **DONE (review pending)** — widgets (RemoteViews/AppWidgetProvider), IME (InputConnection/InputMethodService), accessibility, full notifications, shortcuts + NDK: ELF loader (x86_64/AArch64/ARM) and JNI bridge running `.so` code in an isolated Unicorn worker (feature `native`). 5 real F-Droid APKs make JNI method calls from their real DEX, each with a checked result, on x86_64, arm64-v8a and armeabi-v7a (15/15 runs), e.g. zxing-cpp renders a QR code that zbar decodes — [docs/m9.md](docs/m9.md), ADR 004 |
+| **M9** | **已实现限定范围**：支持小组件、输入法、无障碍、通知、快捷方式及隔离的 ELF/JNI 执行。[三 ABI 检查](docs/m9.md)验证特定调用，不代表通用 NDK 兼容。<br>**Implemented within scope:** Widgets, IME, accessibility, notifications, shortcuts and isolated ELF/JNI execution. The [three-ABI checks](docs/m9.md) verify specific calls, not general NDK compatibility. |
 | **M10** | ✅ **DONE** — virtual devices programmable by the agent: camera, GPS, sensors, biometrics and the other M10 surfaces ([docs/m10.md](docs/m10.md), [ADR 011](docs/adr/011-m10-virtual-devices.md), #201) |
-| **M11** | 🟡 **IN PROGRESS** — Engines, in the order accepted by [ADR 013](docs/adr/013-m11-engine-execution-strategy.md): **WASM slice S1 landed** (`rd-engine-wasm`, `wasm-engine`/`wasm-execution`, [docs/m11-wasm.md](docs/m11-wasm.md)) → React Native → Mono → Flutter (one real app each in a golden flow; detection alone never counts) |
-| **M12** | Full GitHub ecosystem: docs site, live compat matrix, releases → **v1.0** |
+| **M11** | **进行中**：Binary Eye 编码与 NewPipe 对话框分别通过 [ARM64 原包验收](docs/m9.md)，NetGuard 默认启动仍受阻。WASM 仅支持子集，Boa 仅验证自有示例。<br>**In progress:** Binary Eye encoding and the NewPipe dialog passed separate [ARM64 APK scenarios](docs/m9.md). NetGuard’s default launch remains blocked. WASM support is bounded; Boa was verified only with the project demo. |
+| **M12** | **进行中**：统一验收记录与生成矩阵，完善自动发布、产物保留策略和 v1.0 验收条件。<br>**In progress:** Align validation records with generated matrices, automate releases, define artifact retention and complete the v1.0 checks. |
 
-**Compatibility floor:** `minSdkVersion 9` for execution ([ADR 016](docs/adr/016-api-floor-9.md); API 9–25 is the best-effort tier T0, 26–36 the full API-surface tiers). Target behavior switches cover 26–37 (Android 17); API 37 runtime support remains partial. The hardware floor (Moto E5, factory API 26) is unchanged.
-APKs below the floor are inspected fine and every execution surface (`rd app run` and MCP) answers with a structured `BELOW_FLOOR` — never a crash.
+### 执行门槛与验证范围 / Execution floor and validation scope
+
+**APK 执行门槛**：通用路径要求 `minSdkVersion 9`，9–25 为尽力支持。低于 9 的 APK 仍可用 `rd inspect` 检查，`rd app run` 和 MCP `install` 则返回 `BELOW_FLOOR`。`rd-engine-registry` 的原生适配器另要求 `minSdkVersion ≥ 26`（[ADR 016](docs/adr/016-api-floor-9.md)）。
+
+**APK execution floor:** The general path requires `minSdkVersion 9`, with best-effort support for 9–25. Below 9, `rd inspect` still works, but `rd app run` and MCP `install` return `BELOW_FLOOR`. Native adapters in `rd-engine-registry` separately require `minSdkVersion ≥ 26` ([ADR 016](docs/adr/016-api-floor-9.md)).
+
+**验证范围**：Moto E5 出厂系统为 API 26。公开 API 目录覆盖 26–36，`targetSdk` 行为开关和重点运行测试覆盖 26–37。API 37 仅部分实现；自有 APK 的 SDK 矩阵不代表每个第三方 APK 都通过了全部版本。
+
+**Validation scope:** The Moto E5 shipped with API 26. The public API inventory spans 26–36. `targetSdk` behavior switches and selected runtime tests span 26–37. API 37 support is partial; the project’s own APK matrix does not establish third-party compatibility at every SDK level.
 
 ---
 
-## 🚧 Status — M0→M6, M8→M10 landed · M7 & M11 (WASM S1) in progress
+## 工具与验证示例 / Tools and validation examples
 
-The foundation is **real, tested code** — verified end-to-end against the F-Droid client APK (973 zip entries, 36 components, 31 permissions):
+下方 `rd inspect` 示例使用 F-Droid 客户端 APK，展示的是静态检查结果。实际运行和交互需要单独验证。
+
+The `rd inspect` example below shows static inspection of the F-Droid client APK. Execution and interaction require separate validation.
 
 - ✅ `rd inspect <apk>` — full manifest decode: identity, SDKs + **API-floor check** (`BELOW_FLOOR`), features, all 4 component types + intent filters, resolved labels (chained resource refs), signing schemes v1/v2/v3, dex/native/asset inventory
 - ✅ **Permission engine** over versioned data: **175 permissions** (12 dangerous groups, 15 special-access, 36 signature…), install → grant/deny/revoke state machine + static audit (`exported` without guard, debuggable, cleartext…)
@@ -129,7 +150,7 @@ The foundation is **real, tested code** — verified end-to-end against the F-Dr
 - ✅ **`rd dex` (M1)** — 100% DEX parser (header/map/MUTF-8 strings/types/protos/fields/methods/classes/code/debug/annotations/call-sites/method-handles) + **smali disassembler validated against baksmali 2.5.2: 24.913 classes across 3 golden APKs, 100% identical instruction sequences** + fuzz targets for every binary parser (ZIP/AXML/ARSC/DEX)
 - ✅ **`rd vm` (M2)** — minimal Dalvik interpreter over rd-dex: core opcodes with exact Java semantics (wrapping, saturating casts, NaN/Infinity, `MIN/-1` wrapping div), exceptions (try/catch on any instruction, platform exceptions materialized), strings/StringBuilder intrinsics, static fields + `<clinit>`, virtual dispatch through superclass chains, **heap arena capped at the moto-e5 floor (256 MB, typed `VM_OOM`)**, fuel + call-depth guards. **Golden harness `golden/vm/`: 150/150 vectors byte-identical to real JVM execution** (javac→D8→`rd vm exec --json` vs reflection runner). Real APK pure methods executed and hand-verified against smali (androidx ContainerHelpers/IntIntPair/ScatterMap)
 - ✅ **`rd test` (M6)** — test executor: JSON suite de cenários → resumo humano + **JUnit XML** (`--junit`) + `--json`; contrato de saída `0` tudo passou · `1` houve falha · `64` suíte inválida/IO; cada cenário roda numa sessão de agente nova (isolamento). A compat-matrix (`docs/compat-matrix.md`) é gerada por `cargo xtask compat-report` a partir do ROADMAP + suítes em `tests/suites/` (formato: [`docs/suite-format.md`](docs/suite-format.md))
-- 🟡 **`rd perf` (M7, primeiro passo)** — gate de performance no perfil `moto-e5`: startup cold/warm (`launch → primeiro frame`), CPU por thread (`schedstat`), RSS de pico (`VmHWM`) e heap do app (marca d'água da arena da VM, `heap_peak_bytes`); orçamentos startup < 2 s emulados, RSS ≤ 512 MB e heap ≤ 256 MB (fail-closed). Gate de CI exige `pass: true` sobre o app trivial — **estimativa por fator de CPU** (host ≠ Moto E5); golden suite e device real pendentes
+- **`rd perf`（M7）**：从启动到首帧测量冷、热启动，记录 CPU、峰值 RSS 和应用堆。`moto-e5` 配置在简单应用上要求估算冷启动时间低于 1,500 ms、RSS ≤ 1,024 MB、堆 ≤ 256 MB。宿主估算不能替代 Moto E5 实测。<br>**`rd perf` (M7):** Measures cold and warm starts through the first frame, CPU, peak RSS and app heap. On the trivial app, the `moto-e5` profile requires estimated cold startup below 1,500 ms, RSS ≤ 1,024 MB and heap ≤ 256 MB. Host estimates are not Moto E5 measurements.
 
 ```console
 $ rd inspect golden-apks/org.fdroid.fdroid.apk
@@ -211,15 +232,8 @@ the merged Rounds 1–10 checkpoints and what still blocks promoting any
 AndroidX/Jetpack libraries and Google Play Services/Firebase are versioned data
 too ([ADR 012](docs/adr/012-appendix-d-e-registries.md)):
 
-- [`data/jetpack.toml`](data/jetpack.toml): **46 libraries** in 6 categories, each
-  with a strategy (`dex-passthrough`, `host-shim`, `host-native`) and an honest
-  status — currently 18 partial, 2 stub, 26 not implemented. Libraries travel
-  in the APK and their DEX runs on the VM; stateful host shims (lifecycle,
-  LiveData, ViewModel, collections, DataStore values, WorkManager `Data`,
-  navigation, startup, biometric, futures) intercept only the listed methods.
-- [`data/gms.toml`](data/gms.toml): **21 Play Services/Firebase services**, all
-  `not_implemented` — an explicit **"no GMS" mode**: calls fail typed
-  (`NOT_IMPLEMENTED`/`NOT_FOUND`) instead of faking success.
+- **Jetpack**：[目录](data/jetpack.toml)按库记录 DEX 直通、宿主拦截或原生实现。宿主只拦截已列出的方法，包内存在某个库并不证明其功能完整。<br>**Jetpack:** The [catalog](data/jetpack.toml) records `dex-passthrough`, `host-shim` or `host-native` per library. Host shims intercept only listed methods; a bundled library is not proof of full support.
+- **Play Services / Firebase**：[目录](data/gms.toml)中的 `partial` 仅表示可编程的本地模拟行为。`no-gms-honest` 模式不连接 Google 后端。<br>**Play Services / Firebase:** In the [catalog](data/gms.toml), `partial` refers only to programmable local shims. The `no-gms-honest` mode does not contact Google backends.
 
 ```sh
 rd jetpack list --json
@@ -286,10 +300,6 @@ PRs and issues are welcome! Start with [`CONTRIBUTING.md`](./CONTRIBUTING.md).
 
 See [`SECURITY.md`](./SECURITY.md).
 
-## ⚖️ License
-
-Dual-licensed under [`MIT`](./LICENSE-MIT) OR [`Apache-2.0`](./LICENSE-APACHE) — your choice.
-
 ---
 
 <details>
@@ -317,3 +327,9 @@ software e um **modo dedicado a agentes de IA (MCP)** com 52 ferramentas estrutu
 <p align="center">
   <sub>🦀 RustyDroid — Android without Android. Made with 🤖 AI assistance + ☕ human review.</sub>
 </p>
+
+## 项目来源、产权与许可 / Origin, rights and licensing
+
+[navy2016/RustyDroid](https://github.com/navy2016/RustyDroid) 由 `navy2016` 维护，派生自 [nadabgfccvd/RustyDroid](https://github.com/nadabgfccvd/RustyDroid)。Fork 不转移上游代码和历史贡献的版权。新增贡献的版权归各自作者。项目沿用 [MIT](./LICENSE-MIT) 或 [Apache-2.0](./LICENSE-APACHE) 双许可，使用者可任选其一。第三方 APK、依赖及商标的权利归各自权利人。
+
+`navy2016` maintains [navy2016/RustyDroid](https://github.com/navy2016/RustyDroid), a fork of [nadabgfccvd/RustyDroid](https://github.com/nadabgfccvd/RustyDroid). The fork does not transfer copyright in upstream code or past contributions. Authors retain copyright in their new contributions. The project remains dual-licensed under your choice of [MIT](./LICENSE-MIT) or [Apache-2.0](./LICENSE-APACHE). Rights in third-party APKs, dependencies and trademarks remain with their respective holders.

@@ -9,9 +9,26 @@
 > **Piso de hardware:** Motorola Moto E5 (Snapdragon 425, Adreno 308, 2 GB RAM) — **todos os budgets de performance são calibrados nele, não em emuladores modernos.**
 
 **Versão do documento:** 2.2 (piso API 9, ADR 016 + piso hardware Moto E5) · **Data:** 2026-10 · **Licença alvo:** MIT OR Apache-2.0
-**Repositório alvo:** `github.com/nadabgfccvd/RustyDroid` (workspace Cargo monorepo)
+
+**目标仓库 / Target repository:** `github.com/navy2016/RustyDroid` (Cargo workspace)
 
 ---
+
+## 普通用户、无界面与智能体模式 / Rootless-first · Headless-first · MCP
+
+默认无界面运行路径应允许普通 Linux 用户从读取 APK 到完成 MCP 交互、执行 JNI 和导出结果，全程无需宿主 root、额外的 Linux capabilities 或 `/dev/kvm`。Android 应用权限只在运行时内生效，不授予宿主特权。宿主拒绝访问时，应返回结构化错误，不自动提权。
+
+The default headless path must let an ordinary Linux user read an APK, interact through MCP, execute JNI and export results without host root, additional Linux capabilities or `/dev/kvm`. Android app permissions apply inside the runtime and grant no host privileges. Denied host access must produce a structured error rather than trigger privilege escalation.
+
+## 产品路线 / Product roadmap
+
+RustyDroid 面向 Linux x86_64 和 Alpine Linux musl ARM64，以 Moto E5 为硬件基线，重点验证 SDK 26–37。目标是让开发者和 AI Agent 可重复地运行真实 APK、操作界面并诊断失败。当前进度见[路线图](docs/ROADMAP.md)和[原包验收记录](docs/m9.md)。
+
+RustyDroid targets Linux x86_64 and Alpine Linux musl ARM64, with the Moto E5 as the hardware floor and SDKs 26–37 as the validation focus. Developers and AI agents should be able to run real APKs, interact with their UI and diagnose failures reproducibly. See the [roadmap](docs/ROADMAP.md) and [original APK results](docs/m9.md) for current progress.
+
+P0 要求验收记录可复现。M0–M6 稳定 VM、框架、渲染和 MCP 接口；M7 在 Moto E5 上实测性能；M8–M10 验证真实应用兼容性、受限 ELF/JNI 执行和可编程虚拟设备。M11 分开验收第三方 ARM64 APK 与语言引擎；M12 在 CLI/MCP 接口和发布流程稳定后评估 v1.0。每阶段都要固定输入摘要，保留正反回归、已知限制和回退路径。应用交互记录必须来自同一会话。
+
+P0 requires reproducible evidence. M0–M6 stabilize the VM, framework, rendering and MCP interfaces. M7 measures performance on a physical Moto E5. M8–M10 validate real-app compatibility, bounded ELF/JNI execution and programmable virtual devices. M11 evaluates third-party ARM64 APKs separately from language engines. M12 assesses v1.0 readiness once CLI/MCP interfaces and releases are stable. Each phase requires pinned input digests, positive and negative regressions, known limits and a rollback path. App interactions must be recorded within a single session.
 
 ## 📖 Como usar este documento
 

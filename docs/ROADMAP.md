@@ -3,7 +3,27 @@
 > Espelho executável da PARTE 4 da spec (`RustyDroid.md`). Status real, não aspiração.
 > **Regra:** cada fase termina com código funcional + testes verdes + docs atualizadas.
 
+## 验收依据 / Validation criteria
+
+第三方 ARM64 APK 的每个验收场景都要固定原包 SHA-256、提交和 CI 运行。在一次冷启动、同一个 `rd mcp` 进程和会话中，记录非纯色首帧、真实交互、ARM64 Guest 指令正增量、执行库和交互结果。累计计数只取差值；未采样不等于零。不能拼接不同入口、启动或工作流的结果，也不能用静态检测或独立 JNI 探针代替应用执行。
+
+Pin the original APK’s SHA-256, commit and CI run for each third-party ARM64 scenario. In one cold launch, one `rd mcp` process and one session, record a non-solid first frame, real interaction, a positive ARM64 guest instruction delta, the executing library and the outcome. Take differences between cumulative counters; a missing sample is not zero. Do not combine entry points, launches or workflows, or substitute static detection or a standalone JNI probe for app execution.
+
+### 普通用户运行验收 / Rootless-first acceptance criteria
+
+**P0 至 v1.0 的必验项**：在 Linux x86_64 和 Alpine Linux musl ARM64 上分别记录 `rd mcp` 与 JNI worker 的有效 UID 和 Linux capabilities。要求有效 UID 非零、有效 capabilities 为空，且不提供 `/dev/kvm`。以普通用户完成冷启动、首帧、交互、结果断言和证据导出。临时目录及输出目录必须可由该用户写入。
+
+**Required from P0 through v1.0:** On Linux x86_64 and Alpine Linux musl ARM64, record the effective UID and Linux capabilities of both `rd mcp` and the JNI worker. Require a nonzero effective UID, no effective capabilities and no `/dev/kvm`. Complete cold launch, first frame, interaction, result assertions and evidence export as that user, with writable temporary and output directories.
+
+**反例**：指定不可写的输出目录，验证操作明确失败，不自动提权或改写其他目录。缺少权限记录的场景不得标为已通过 Rootless 验收。当前 CI 的验证范围见 [M9](m9.md)。
+
+**Negative case:** Use an unwritable output directory and verify that the operation fails explicitly without escalating privileges or writing elsewhere. A scenario without privilege records cannot count as a Rootless pass. See [M9](m9.md) for current CI coverage.
+
 ## Status atual
+
+下表记录各里程碑按原定范围交付的内容，[兼容矩阵](compat-matrix.md)从中生成阶段摘要。M9 的三 ABI 检查验证特定 JNI 调用；第三方应用的完整交互另见 [ARM64 场景记录](m9.md)。
+
+The table tracks each milestone against its original scope and supplies the phase summary in the [compatibility matrix](compat-matrix.md). M9 checks specific JNI calls across three ABIs. See the separate [ARM64 scenarios](m9.md) for end-to-end interactions in third-party apps.
 
 **Regra de status:** "concluído" só quando o DoD é reproduzível a partir do repositório e executado no CI ou em uma campanha documentada. Código presente, benchmark local não repetível ou uma nota no worklog não bastam, isoladamente. Fase com código presente mas DoD incompleto = ⚠️ **parcial**, com a lacuna explícita.
 
@@ -22,6 +42,22 @@
 | M10 | Dispositivos virtuais | câmera/GPS/biometria programáveis pelo agente | ✅ **implementado (2026-10-25)** — [docs/m10.md](m10.md), [ADR 011](adr/011-m10-virtual-devices.md), PR #201. Viewport em paisagem: `Engine::viewport_px()` é a fonte única para layout, decor da janela, screenshots e `ScreenModel` (#252, PR #456) |
 | M11 | Engines | WASM → RN → Mono → Flutter (ordem do [ADR 013](adr/013-m11-engine-execution-strategy.md)): 1 app de cada em golden flow | 🟡 **parcial (S1 núcleo + S1b bridge em VM + S1c registro/CLI `rd engine run wasm`, 2026-11)** — interpretador i32/i64 + validador + limites + fuzz em `rd-engine-wasm` ([docs/m11-wasm.md](m11-wasm.md)) + bridge `io.rustydroid.wasm.WasmBridge` atrás da feature `wasm-engine` de `rd-vm`, com golden de VM (ciclo de vida de `Activity`) e APK de demonstração em `golden/engines/wasm/` (o `TextView` mostra `add(2, 3) = 5` via bridge, `wasm_demo_golden`). suíte `rd test golden/engines/wasm/suite.json` PASS no CI. S1c: adaptador `wasm` no registro atrás da feature `wasm-execution` (`partial_wasm`; `rd engine check wasm` = AVAILABLE_BOUNDED, `rd engine run wasm <apk>` executa o APK de demonstração e mostra `5`). Pendente: S2 React Native completo. Fatia parcial option-A (Boa 0.22 atrás de worker Linux `timeout` + `/bin/sh` `ulimit`, feature `react-native-engine`, DEX bridge e demo source-JS + JNI AArch64) passou o gate de APK/Unicorn/MCP no CI run `48599901214` (commit `87cd3aa`, 2026-12-10): worker/Clippy/supply-chain, build do APK, bridge Boa→DEX→JNI→UI, matrices MCP e negativos de bundle/ABI. O gate verifica apenas a APK própria e bundle byte-identical; não inclui reconciler RN, Expo/TurboModules/Fabric nem Hermes HBC, e não prova compatibilidade geral de APKs. Ver [ADR 020](adr/020-m11-s2-react-native.md) e [ADR 039](adr/039-m11-s2-boa-spike.md). Não há medição Moto E5. S2 React Native completo, S3 Mono e S4 Flutter (golden flow de 1 app real de cada) continuam pendentes. |
 | M12 | Ecossistema GH | docs site, compat-matrix viva, releases; v1.0 | 🟡 **parcial (2026-11-10)** — site mdBook publicado em <https://nadabgfccvd.github.io/RustyDroid/> (Pages legacy sobre `gh-pages`, preservando `dev/bench`), índice de ADRs gerado e com gate de sincronia, **compat-matrix viva publicada** (`docs/compat-live.md` + badge, do artefato da última run noturna); faltam releases automáticas no gh-pages e v1.0 |
+
+## 当前实测与后续路线 / Current results and next steps
+
+在 `ba0f93b` 的 Alpine Linux musl ARM64 作业中，Binary Eye 编码和 NewPipe 对话框分别通过独立场景，累计执行 5,568,962 和 5,111,939 条 ARM64 Guest 指令。NetGuard 默认启动仍缺少系统资源 `0x0104000a`。下列目标不代表已通过验收。
+
+In the Alpine Linux musl ARM64 job at `ba0f93b`, Binary Eye encoding and the NewPipe dialog passed separate scenarios with 5,568,962 and 5,111,939 ARM64 guest instructions respectively. NetGuard’s default launch still failed on system resource `0x0104000a`. The following items are goals, not completed checks.
+
+| 阶段 / Phase | 验收目标 / Acceptance criteria |
+|---|---|
+| P0 | 把每项结论关联到提交、CI 运行、APK 摘要和可回放的请求、响应及帧。<br>Link each claim to a commit, CI run, APK digest and replayable requests, responses and frames. |
+| M7 | 分开报告 CI 估算和 Moto E5 实测。重复测量启动时间、RSS、堆、GC 和原生指令消耗，取得实机数据后再判断是否达标。<br>Report CI estimates separately from Moto E5 measurements. Repeat startup, RSS, heap, GC and native instruction measurements on hardware before claiming compliance. |
+| M8 | 优先补齐 `resources.arsc` 与系统资源、矢量图、主题与颜色、Room/SQLite 驱动，以及 Activity、Fragment、Window 和服务生命周期。每项修复都要有原包或最小复现样例和负例。<br>Prioritize `resources.arsc` and system resources, vector drawables, themes and colors, Room/SQLite drivers, and Activity, Fragment, Window and service lifecycles. Require a real APK or minimal reproducer plus negative coverage for each fix. |
+| M9 | 保持单次 JNI 默认 5,000,000 条指令，仅在独立编码步骤显式设置 `RD_NATIVE_CALL_FUEL=6000000`。核验 VM 剩余预算、超时、内存、W^X、SVC 拒绝和缺失导入。<br>Keep the default at 5,000,000 instructions per JNI call. Set `RD_NATIVE_CALL_FUEL=6000000` only in the separate encoding step. Check remaining VM fuel, timeouts, memory, W^X, SVC rejection and missing imports. |
+| M10 | 每种虚拟设备都要有明确的输入协议、确定性状态转换、正反测试，以及在同一会话中验证的快照与恢复。<br>Require an input protocol, deterministic state transitions, positive and negative tests, and same-session snapshot and restore checks for each virtual device. |
+| M11 | 将 Binary Eye 和 NewPipe 纳入 ARM64 核心回归集，持续跟踪 NetGuard。语言引擎单独用真实开源 APK 验收；WASM 子集和 Boa 自有示例不能证明通用 React Native/Hermes、Mono 或 Flutter 兼容。<br>Keep Binary Eye and NewPipe in the Tier-1 ARM64 suite and track NetGuard regressions. Validate each language engine separately with a real open-source APK. The WASM subset and project-owned Boa demo do not establish general React Native/Hermes, Mono or Flutter support. |
+| M12 | v1.0 前稳定 CLI 退出码和 MCP 工具结构，版本化兼容配置，统一证据导出与生成矩阵，完善自动发布、变更记录和产物保留策略。要求 Tier-1 场景通过、明确 Moto E5 实测结论，并确保失败可诊断。<br>Before v1.0, stabilize CLI exit codes and MCP tool schemas, version compatibility profiles, align exported evidence with generated matrices, and finalize automated releases, changelogs and artifact retention. Require passing Tier-1 scenarios, a Moto E5 hardware verdict and diagnosable failures. |
 
 ## ✅ Apêndice G — registro e detecção completos (2026-10-14)
 
