@@ -4899,3 +4899,393 @@ fn on_back_animation_callback_is_an_on_back_invoked_callback() {
         "Landroid/window/OnBackAnimationCallback;"
     ));
 }
+
+#[test]
+fn elided_observable_subclass_constructor_initializes_mobservers_and_isolates_instances() {
+    use rd_dex::fields::ACC_FINAL;
+    const OBS: &str = "Landroid/database/Observable;";
+    const DATA_OBS: &str = "Landroid/database/DataSetObservable;";
+    const LIST: &str = "Ljava/util/ArrayList;";
+    const SUB: &str = "Lwidget/AdapterObs;";
+    const DATA_SUB: &str = "Lwidget/DataObs;";
+    const OBSERVER: &str = "Lwidget/TestObserver;";
+    const HOLDER: &str = "Lwidget/Holder;";
+
+    let mut b = DexBuilder::new();
+    let sub = b.class(SUB, OBS);
+    b.set_access(sub, ACC_FINAL);
+    let data_sub = b.class(DATA_SUB, DATA_OBS);
+    b.set_access(data_sub, ACC_FINAL);
+    let observer_cls = b.class(OBSERVER, "Landroid/database/DataSetObserver;");
+    let holder = b.class(HOLDER, "Ljava/lang/Object;");
+
+    let m_observers = b.field_idx(OBS, LIST, "mObservers");
+    let z_proto = b.proto_idx("Z", vec![]);
+    let i_proto = b.proto_idx("I", vec![]);
+    let get_proto = b.proto_idx("Ljava/lang/Object;", vec!["I".into()]);
+    let is_empty_m = b.method_idx(LIST, z_proto, "isEmpty");
+    let size_m = b.method_idx(LIST, i_proto, "size");
+    let get_m = b.method_idx(LIST, get_proto, "get");
+
+    let mut code = op22c(0x54, 0, 1, m_observers);
+    code.extend(op35c(0x6e, 1, is_empty_m, [0, 0, 0, 0, 0]));
+    code.extend(op11x(0x0a, 0));
+    code.extend(op11x(0x0f, 0));
+    let body = b.code(2, 1, 1, code);
+    b.r#virtual(sub, "isEmpty", "Z", vec![], ACC_PUBLIC, Some(body));
+
+    let mut code = op22c(0x54, 0, 1, m_observers);
+    code.extend(op35c(0x6e, 1, size_m, [0, 0, 0, 0, 0]));
+    code.extend(op11x(0x0a, 0));
+    code.extend(op11x(0x0f, 0));
+    let body = b.code(2, 1, 1, code);
+    b.r#virtual(sub, "count", "I", vec![], ACC_PUBLIC, Some(body));
+
+    let mut code = op22c(0x54, 0, 2, m_observers);
+    code.extend(op11n(0x12, 1, 0));
+    code.extend(op35c(0x6e, 2, get_m, [0, 1, 0, 0, 0]));
+    code.extend(op11x(0x0c, 0));
+    code.extend(op11x(0x11, 0));
+    b.r#virtual(
+        sub,
+        "first",
+        "Ljava/lang/Object;",
+        vec![],
+        ACC_PUBLIC,
+        Some(b.code(3, 1, 2, code)),
+    );
+
+    b.r#virtual(
+        observer_cls,
+        "onChanged",
+        "V",
+        vec![],
+        ACC_PUBLIC,
+        Some(b.code(1, 1, 0, op10x(0x0e))),
+    );
+
+    let sub_init = b.method_idx(SUB, 0, "<init>");
+    let sub_ty = b.type_idx(SUB);
+    let mut make = op21c(0x22, 0, sub_ty);
+    make.extend(op35c(0x70, 1, sub_init, [0, 0, 0, 0, 0]));
+    make.extend(op11x(0x11, 0));
+    b.direct(
+        holder,
+        "make",
+        SUB,
+        vec![],
+        ACC_PUBLIC | ACC_STATIC,
+        Some(b.code(1, 0, 1, make)),
+    );
+
+    let data_init = b.method_idx(DATA_SUB, 0, "<init>");
+    let data_ty = b.type_idx(DATA_SUB);
+    let mut make_data = op21c(0x22, 0, data_ty);
+    make_data.extend(op35c(0x70, 1, data_init, [0, 0, 0, 0, 0]));
+    make_data.extend(op11x(0x11, 0));
+    b.direct(
+        holder,
+        "makeData",
+        DATA_SUB,
+        vec![],
+        ACC_PUBLIC | ACC_STATIC,
+        Some(b.code(1, 0, 1, make_data)),
+    );
+
+    let mut vm = engine_of(&b);
+    let first = vm
+        .invoke_static(HOLDER, "make", &format!("(){SUB}"), &[])
+        .unwrap()
+        .as_ref()
+        .unwrap()
+        .unwrap();
+    let second = vm
+        .invoke_static(HOLDER, "make", &format!("(){SUB}"), &[])
+        .unwrap()
+        .as_ref()
+        .unwrap()
+        .unwrap();
+    assert!(vm.cp.find_own_method(SUB, "<init>", "()V").is_none());
+    let first_list = vm.heap.get_field(first, "mObservers").unwrap();
+    let second_list = vm.heap.get_field(second, "mObservers").unwrap();
+    assert!(matches!(first_list, Value::Obj(_)));
+    assert!(matches!(second_list, Value::Obj(_)));
+    assert_ne!(first_list, second_list);
+
+    let call = |vm: &mut rd_vm::Engine, r, m, s| vm.invoke_instance(r, m, s, &[]).unwrap();
+    assert_eq!(call(&mut vm, first, "isEmpty", "()Z"), Value::Int(1));
+    assert_eq!(call(&mut vm, first, "count", "()I"), Value::Int(0));
+    assert_eq!(call(&mut vm, second, "isEmpty", "()Z"), Value::Int(1));
+
+    let observer = vm.heap.alloc_instance(OBSERVER.into(), vec![]).unwrap();
+    vm.invoke_instance(
+        first,
+        "registerObserver",
+        "(Ljava/lang/Object;)V",
+        &[Value::Obj(observer)],
+    )
+    .unwrap();
+    assert_eq!(call(&mut vm, first, "isEmpty", "()Z"), Value::Int(0));
+    assert_eq!(call(&mut vm, first, "count", "()I"), Value::Int(1));
+    assert_eq!(
+        call(&mut vm, first, "first", "()Ljava/lang/Object;"),
+        Value::Obj(observer)
+    );
+    assert_eq!(call(&mut vm, second, "isEmpty", "()Z"), Value::Int(1));
+    assert_eq!(call(&mut vm, second, "count", "()I"), Value::Int(0));
+
+    vm.invoke_instance(
+        first,
+        "unregisterObserver",
+        "(Ljava/lang/Object;)V",
+        &[Value::Obj(observer)],
+    )
+    .unwrap();
+    assert_eq!(call(&mut vm, first, "isEmpty", "()Z"), Value::Int(1));
+    assert_eq!(call(&mut vm, first, "count", "()I"), Value::Int(0));
+
+    let data = vm
+        .invoke_static(HOLDER, "makeData", &format!("(){DATA_SUB}"), &[])
+        .unwrap()
+        .as_ref()
+        .unwrap()
+        .unwrap();
+    assert!(vm.cp.is_subtype(DATA_SUB, OBS));
+    vm.invoke_instance(
+        data,
+        "registerObserver",
+        "(Landroid/database/DataSetObserver;)V",
+        &[Value::Obj(observer)],
+    )
+    .unwrap();
+    call(&mut vm, data, "notifyChanged", "()V");
+    assert!(vm
+        .executed_labels()
+        .iter()
+        .any(|label| label == "Lwidget/TestObserver;->onChanged()V"));
+}
+
+#[test]
+fn elided_observable_super_constructor_runs_from_subclass_and_preserves_declared_ctor() {
+    use rd_dex::fields::ACC_ABSTRACT;
+    const OBS: &str = "Landroid/database/Observable;";
+    const MID: &str = "Lwidget/AbstractObs;";
+    const SUB: &str = "Lwidget/SubObs;";
+    const DECLARED: &str = "Lwidget/DeclaredObs;";
+    const HOLDER: &str = "Lwidget/ObsRunner;";
+
+    let mut b = DexBuilder::new();
+    let mid = b.class(MID, OBS);
+    b.set_access(mid, ACC_PUBLIC | ACC_ABSTRACT);
+    let sub = b.class(SUB, MID);
+    let mid_init = b.method_idx(MID, 0, "<init>");
+    let mut sub_ctor = op35c(0x70, 1, mid_init, [0, 0, 0, 0, 0]);
+    sub_ctor.extend(op10x(0x0e));
+    b.direct(
+        sub,
+        "<init>",
+        "V",
+        vec![],
+        ACC_PUBLIC | ACC_CONSTRUCTOR,
+        Some(b.code(1, 1, 1, sub_ctor)),
+    );
+
+    let declared = b.class(DECLARED, OBS);
+    b.instance_field(declared, "ready", "I");
+    let ready = b.field_idx(DECLARED, "I", "ready");
+    let obs_init = b.method_idx(OBS, 0, "<init>");
+    let mut decl_ctor = op35c(0x70, 1, obs_init, [1, 0, 0, 0, 0]);
+    decl_ctor.extend(op11n(0x12, 0, 7));
+    decl_ctor.extend(op22c(0x59, 0, 1, ready));
+    decl_ctor.extend(op10x(0x0e));
+    b.direct(
+        declared,
+        "<init>",
+        "V",
+        vec![],
+        ACC_PUBLIC | ACC_CONSTRUCTOR,
+        Some(b.code(2, 1, 1, decl_ctor)),
+    );
+
+    let holder = b.class(HOLDER, "Ljava/lang/Object;");
+    let sub_init = b.method_idx(SUB, 0, "<init>");
+    let sub_ty = b.type_idx(SUB);
+    let mut make_sub = op21c(0x22, 0, sub_ty);
+    make_sub.extend(op35c(0x70, 1, sub_init, [0, 0, 0, 0, 0]));
+    make_sub.extend(op11x(0x11, 0));
+    b.direct(
+        holder,
+        "makeSub",
+        SUB,
+        vec![],
+        ACC_PUBLIC | ACC_STATIC,
+        Some(b.code(1, 0, 1, make_sub)),
+    );
+
+    let decl_init = b.method_idx(DECLARED, 0, "<init>");
+    let decl_ty = b.type_idx(DECLARED);
+    let mut make_decl = op21c(0x22, 0, decl_ty);
+    make_decl.extend(op35c(0x70, 1, decl_init, [0, 0, 0, 0, 0]));
+    make_decl.extend(op11x(0x11, 0));
+    b.direct(
+        holder,
+        "makeDeclared",
+        DECLARED,
+        vec![],
+        ACC_PUBLIC | ACC_STATIC,
+        Some(b.code(1, 0, 1, make_decl)),
+    );
+
+    let mut vm = engine_of(&b);
+    let sub_obj = vm
+        .invoke_static(HOLDER, "makeSub", &format!("(){SUB}"), &[])
+        .unwrap()
+        .as_ref()
+        .unwrap()
+        .unwrap();
+    let Value::Obj(list) = vm.heap.get_field(sub_obj, "mObservers").unwrap() else {
+        panic!("expected mObservers list on SubObs");
+    };
+    let host_list = vm.fw.objects.get(&list);
+    assert!(matches!(
+        host_list,
+        Some(HostObj::List { elems }) if elems.is_empty()
+    ));
+
+    let decl_obj = vm
+        .invoke_static(HOLDER, "makeDeclared", &format!("(){DECLARED}"), &[])
+        .unwrap()
+        .as_ref()
+        .unwrap()
+        .unwrap();
+    let ready_val = vm.heap.get_field(decl_obj, "ready").unwrap();
+    assert_eq!(ready_val, Value::Int(7));
+    let decl_list = vm.heap.get_field(decl_obj, "mObservers");
+    assert!(matches!(decl_list, Ok(Value::Obj(_))));
+    assert!(vm
+        .executed_labels()
+        .iter()
+        .any(|label| label == "Lwidget/DeclaredObs;-><init>()V"));
+}
+
+#[test]
+fn elided_observable_constructor_rejects_unsupported_shapes() {
+    use rd_dex::fields::{ACC_ABSTRACT, ACC_FINAL};
+    const OBS: &str = "Landroid/database/Observable;";
+    const TARGET: &str = "Lwidget/TargetObs;";
+    const CHILD: &str = "Lwidget/ChildObs;";
+    const HOLDER: &str = "Lwidget/NegativeObs;";
+
+    for case in [
+        "other_ctor",
+        "final_field",
+        "abstract_direct",
+        "final_super",
+        "non_ctor_super",
+        "with_arg",
+        "other_platform_base",
+    ] {
+        let mut b = DexBuilder::new();
+        let super_cls = if case == "other_platform_base" {
+            "Landroid/view/View;"
+        } else {
+            OBS
+        };
+        let target = b.class(TARGET, super_cls);
+        match case {
+            "other_ctor" => {
+                b.direct(
+                    target,
+                    "<init>",
+                    "V",
+                    vec!["I"],
+                    ACC_PUBLIC | ACC_CONSTRUCTOR,
+                    Some(b.code(2, 2, 0, op10x(0x0e))),
+                );
+            }
+            "final_field" => {
+                b.instance_field(target, "tag", "I");
+                b.field_idx(TARGET, "I", "tag");
+            }
+            "abstract_direct" => b.set_access(target, ACC_PUBLIC | ACC_ABSTRACT),
+            "final_super" => b.set_access(target, ACC_PUBLIC | ACC_FINAL),
+            _ => {}
+        }
+
+        let holder = b.class(HOLDER, "Ljava/lang/Object;");
+        let mut code = Vec::new();
+        let (regs, outs) = match case {
+            "final_super" => {
+                let child = b.class(CHILD, TARGET);
+                let target_init = b.method_idx(TARGET, 0, "<init>");
+                let mut child_ctor = op35c(0x70, 1, target_init, [0, 0, 0, 0, 0]);
+                child_ctor.extend(op10x(0x0e));
+                b.direct(
+                    child,
+                    "<init>",
+                    "V",
+                    vec![],
+                    ACC_PUBLIC | ACC_CONSTRUCTOR,
+                    Some(b.code(1, 1, 1, child_ctor)),
+                );
+                let child_init = b.method_idx(CHILD, 0, "<init>");
+                let child_ty = b.type_idx(CHILD);
+                code.extend(op21c(0x22, 0, child_ty));
+                code.extend(op35c(0x70, 1, child_init, [0, 0, 0, 0, 0]));
+                (1, 1)
+            }
+            "non_ctor_super" => {
+                b.class(CHILD, TARGET);
+                let target_init = b.method_idx(TARGET, 0, "<init>");
+                let child_ty = b.type_idx(CHILD);
+                code.extend(op21c(0x22, 0, child_ty));
+                code.extend(op35c(0x70, 1, target_init, [0, 0, 0, 0, 0]));
+                (1, 1)
+            }
+            "with_arg" => {
+                let proto = b.proto_idx("V", vec!["I".into()]);
+                let target_init = b.method_idx(TARGET, proto, "<init>");
+                let target_ty = b.type_idx(TARGET);
+                code.extend(op21c(0x22, 0, target_ty));
+                code.extend(op11n(0x12, 1, 3));
+                code.extend(op35c(0x70, 2, target_init, [0, 1, 0, 0, 0]));
+                (2, 2)
+            }
+            _ => {
+                let target_init = b.method_idx(TARGET, 0, "<init>");
+                let target_ty = b.type_idx(TARGET);
+                code.extend(op21c(0x22, 0, target_ty));
+                code.extend(op35c(0x70, 1, target_init, [0, 0, 0, 0, 0]));
+                (1, 1)
+            }
+        };
+        code.extend(op10x(0x0e));
+        b.direct(
+            holder,
+            "run",
+            "V",
+            vec![],
+            ACC_PUBLIC | ACC_STATIC,
+            Some(b.code(regs, 0, outs, code)),
+        );
+
+        let mut dex = rd_dex::Dex::parse(b.finish()).unwrap();
+        if case == "final_field" {
+            // DexBuilder 生成的实例字段默认标志为 0；首字段索引与标志各占 1 字节。
+            let data = dex.class_data(&dex.class_defs[target]).unwrap().unwrap();
+            let offset = data.instance_fields[0].offset;
+            assert_eq!(&dex.data[offset..offset + 2], &[0, 0]);
+            dex.data[offset + 1] = ACC_FINAL as u8;
+            let checksum = adler32(&dex.data[12..]);
+            dex.data[8..12].copy_from_slice(&checksum.to_le_bytes());
+            dex = rd_dex::Dex::parse(dex.data).unwrap();
+        }
+
+        let mut vm = rd_vm::Engine::new(vec![dex], Default::default());
+        let err = vm.invoke_static(HOLDER, "run", "()V", &[]).unwrap_err();
+        assert!(
+            matches!(err, VmExit::Error(e) if e.code == "NOT_FOUND"),
+            "{case}: expected NOT_FOUND"
+        );
+    }
+}

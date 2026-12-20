@@ -10,8 +10,8 @@ use crate::framework::HostObj;
 use crate::heap::ObjRef;
 use crate::value::Value;
 
-const OBSERVABLE: &str = "Landroid/database/Observable;";
-const DATA_SET_OBSERVABLE: &str = "Landroid/database/DataSetObservable;";
+pub(crate) const OBSERVABLE: &str = "Landroid/database/Observable;";
+pub(crate) const DATA_SET_OBSERVABLE: &str = "Landroid/database/DataSetObservable;";
 const OBSERVER_ARG_SIG: &str = "(Landroid/database/DataSetObserver;)V";
 const OBSERVER_ERASED_SIG: &str = "(Ljava/lang/Object;)V";
 

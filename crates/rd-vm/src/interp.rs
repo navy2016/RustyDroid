@@ -2372,8 +2372,16 @@ fn resolve_or_run_host_invoke(
             if cp.uses_object_constructor(&start_class, &recv_class, owner)? {
                 return Ok(InvokeTarget::Value(Value::Null));
             }
+            if let Some(base) = cp.elided_observable_super(&start_class, &recv_class, owner)? {
+                if let Some(v) = crate::android_observable::instance_intrinsic(
+                    vm, base, "<init>", "()V", recv, &[],
+                )? {
+                    return Ok(InvokeTarget::Value(v));
+                }
+            }
             if let (Some(field), Some(caller)) = (store, frame.initializer) {
                 let class = start_class.as_str();
+                let cp = &mut vm.cp;
                 if class == recv_class.as_ref()
                     && cp.stateless_singleton_init(dex_idx, caller, field, class)?
                 {
@@ -2544,6 +2552,11 @@ pub(crate) fn inherited_android_host(
             }
             if let Some(value) =
                 crate::view_attach::instance_intrinsic(vm, &ancestor, name, sig, recv, args)?
+            {
+                return Ok(Some(value));
+            }
+            if let Some(value) =
+                crate::android_observable::instance_intrinsic(vm, &ancestor, name, sig, recv, args)?
             {
                 return Ok(Some(value));
             }

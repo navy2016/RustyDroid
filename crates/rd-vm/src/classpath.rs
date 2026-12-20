@@ -788,6 +788,55 @@ impl Classpath {
         Ok(required.is_empty())
     }
 
+    // 优化后的 DEX 可能省略 Observable/DataSetObservable 子类的平凡无参构造器。
+    // 仅在直接调用路径返回宿主基类以执行 mObservers 初始化，反射仍只看到 DEX 实际声明。
+    pub(crate) fn elided_observable_super(
+        &mut self,
+        class: &str,
+        receiver: &str,
+        super_caller: Option<&str>,
+    ) -> RdResult<Option<&'static str>> {
+        use crate::android_observable::{DATA_SET_OBSERVABLE, OBSERVABLE};
+        use rd_dex::fields::{ACC_ABSTRACT, ACC_FINAL, ACC_INTERFACE};
+        let on_this = super_caller.is_some_and(|owner| self.is_subtype(receiver, owner));
+        if receiver != class && !on_this {
+            return Ok(None);
+        }
+        let Some((dex, def)) = self.find_class(class) else {
+            return Ok(None);
+        };
+        let def = *def;
+        if def.access_flags & ACC_INTERFACE != 0 {
+            return Ok(None);
+        }
+        if class == receiver && def.access_flags & ACC_ABSTRACT != 0 {
+            return Ok(None);
+        }
+        if class != receiver && def.access_flags & ACC_FINAL != 0 {
+            return Ok(None);
+        }
+        let base = match self.dexes[dex].type_str(def.superclass_idx) {
+            OBSERVABLE => OBSERVABLE,
+            DATA_SET_OBSERVABLE => DATA_SET_OBSERVABLE,
+            _ => return Ok(None),
+        };
+        let Some(data) = self.class_data(dex, &def)? else {
+            return Ok(Some(base));
+        };
+        let has_ctor = |m: &rd_dex::methods::EncodedMethod| {
+            self.method_name(dex, m.method_idx)
+                .is_none_or(|name| name == "<init>")
+        };
+        if data.direct_methods.iter().any(has_ctor) {
+            return Ok(None);
+        }
+        let has_final = |f: &rd_dex::fields::EncodedField| f.access_flags & ACC_FINAL != 0;
+        if data.instance_fields.iter().any(has_final) {
+            return Ok(None);
+        }
+        Ok(Some(base))
+    }
+
     // 优化后的 DEX 可能只保留空叶类的构造引用。只有同包的 <clinit> 初始化
     // 自身的 static final 字段，且父类也没有实例状态或构造器时，才可归约为 Object()。
     pub(crate) fn stateless_singleton_init(
@@ -1882,6 +1931,10 @@ pub(crate) fn builtin_hierarchy(class: &str) -> Option<&'static [&'static str]> 
             Some(&["Ljava/io/OutputStream;", "Ljava/lang/Object;"])
         }
         "Ljava/io/ByteArrayInputStream;" => Some(&["Ljava/io/InputStream;", "Ljava/lang/Object;"]),
+        "Landroid/database/Observable;" => Some(OBJECT),
+        "Landroid/database/DataSetObservable;" => {
+            Some(&["Landroid/database/Observable;", "Ljava/lang/Object;"])
+        }
         // jsqlite: programs, cursors and the cursor driver.
         "Landroid/database/sqlite/SQLiteClosable;"
         | "Landroid/database/sqlite/SQLiteDirectCursorDriver;"
