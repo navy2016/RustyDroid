@@ -1294,12 +1294,7 @@ fn dialog_text(vm: &Engine, sig: &str, args: &[Value]) -> Result<Option<String>,
     if !sig.starts_with("(I") {
         return sarg(vm, args, 0);
     }
-    let text = match iarg(args, 0) {
-        0x0104_000a => "OK".to_string(),
-        0x0104_0000 => "Cancel".to_string(),
-        id => vm.resolve_string(id as u32)?,
-    };
-    Ok(Some(text))
+    Ok(Some(vm.resolve_string(iarg(args, 0) as u32)?))
 }
 
 fn dialog(

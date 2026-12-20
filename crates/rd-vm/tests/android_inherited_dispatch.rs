@@ -1166,7 +1166,11 @@ fn omitted_abstract_super_requires_a_concrete_direct_implementation_on_this() {
     ] {
         let mut b = DexBuilder::new();
         let base = b.class(BASE, OBJECT);
-        let flags = if case == "interface" { ACC_INTERFACE } else { 0 };
+        let flags = if case == "interface" {
+            ACC_INTERFACE
+        } else {
+            0
+        };
         b.set_access(base, ACC_ABSTRACT | flags);
         for method in ["clear", "reset"] {
             let access = ACC_PROTECTED | ACC_ABSTRACT;

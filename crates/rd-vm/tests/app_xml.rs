@@ -621,6 +621,31 @@ fn checked_textview_shorthand_inflates_as_a_host_textview() {
 }
 
 #[test]
+fn layout_text_resolves_public_android_strings_and_rejects_unknown_ids() {
+    let button = |resid| AxNode::new("Button", vec![a(true, "text", AxVal::Ref(resid))], vec![]);
+    let bytes = build_fixture(vec![
+        ("main", button(0x0104_000a)),
+        ("unknown_text", button(0x0104_ffff)),
+    ]);
+    let mut vm = engine_of(&DexBuilder::new());
+    vm.set_resources(rd_apk::Apk::from_bytes(bytes).unwrap());
+    let view = rd_vm::inflate::inflate_resource(&mut vm, LAYOUT_MAIN as u32).unwrap();
+    assert!(matches!(vm.fw.get(view), Some(HostObj::View { text, .. }) if text == "OK"));
+
+    let cancel = [Value::Int(0x0104_0000)];
+    vm.invoke_instance(view, "setText", "(I)V", &cancel).unwrap();
+    assert!(matches!(vm.fw.get(view), Some(HostObj::View { text, .. }) if text == "Cancel"));
+
+    let error = rd_vm::inflate::inflate_resource(&mut vm, LAYOUT_BAD as u32).unwrap_err();
+    let VmExit::Error(error) = error else {
+        panic!("expected an unresolved resource error, got {error:?}");
+    };
+    assert_eq!(error.code, "RESOURCE_NOT_FOUND");
+    assert!(error.cause.contains("0x0104ffff"));
+    assert_eq!(vm.resolve_string(S_HELLO as u32).unwrap(), "Olá do XML");
+}
+
+#[test]
 fn alert_create_resolves_resource_labels_and_reuses_buttons_after_dismiss() {
     const BUILDER: &str = "Landroid/app/AlertDialog$Builder;";
     const GET: &str = "(I)Landroid/widget/Button;";

@@ -1472,6 +1472,20 @@ impl Engine {
     /// String de recurso com fallback para o nome qualificado (mesmo padrão do
     /// manifest.resolve_label: valor do arsc → "@type/key" como último recurso).
     pub fn resolve_string(&self, resid: u32) -> Result<String, VmExit> {
+        if resid >> 24 == 0x01 {
+            return crate::android_res::framework_string(resid)
+                .map(str::to_owned)
+                .ok_or_else(|| {
+                    crate::err::with_suggestion(
+                        crate::err::vm_error(
+                            "RESOURCE_NOT_FOUND",
+                            format!("string de framework 0x{resid:08x} não modelada"),
+                        ),
+                        "use um recurso android.R.string implementado ou um R.string do APK",
+                    )
+                    .into()
+                });
+        }
         let dev = self.resource_device_config();
         let apk = self.resources()?;
         let arsc = apk

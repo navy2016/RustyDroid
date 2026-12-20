@@ -457,6 +457,15 @@ pub(crate) fn not_found(id: i32) -> VmExit {
     )
 }
 
+// APK 的 ARSC 不包含 android.R.string；此处仅提供已核实的 AOSP 默认文本。
+pub(crate) fn framework_string(id: u32) -> Option<&'static str> {
+    match id {
+        0x0104_0000 => Some("Cancel"),
+        0x0104_000a => Some("OK"),
+        _ => None,
+    }
+}
+
 /// Framework colors (`android.R.color.*`, package `0x01`). The APK's
 /// `resources.arsc` never contains them, and an unknown id is a
 /// `NotFoundException`. Values are the AOSP constants (developer.android.com,
@@ -770,13 +779,19 @@ fn dimension_px(vm: &Engine, v: &ResolvedValue, id: i32) -> Result<f32, VmExit> 
 }
 
 pub(crate) fn string_res(vm: &Engine, id: i32) -> Result<String, VmExit> {
+    let resid = id as u32;
+    if resid >> 24 == 0x01 {
+        return framework_string(resid)
+            .map(str::to_owned)
+            .ok_or_else(|| not_found(id));
+    }
     let dev = vm.resource_device_config();
     match vm
         .fw
         .resources
         .as_ref()
         .and_then(|a| a.arsc.as_ref())
-        .and_then(|a| a.resolve_string_for(id as u32, &dev))
+        .and_then(|a| a.resolve_string_for(resid, &dev))
     {
         Some(t) => Ok(t),
         None => Err(not_found(id)),
@@ -1723,6 +1738,36 @@ pub(crate) fn instance_intrinsic(
 mod tests {
     use super::{parse_tag, Engine, Value};
     use rd_testsupport::apkfix::{build_apk, ArscFix};
+
+    #[test]
+    fn resource_getters_resolve_framework_strings_without_an_apk() {
+        let mut vm = Engine::new(vec![], Default::default());
+        let res = vm
+            .heap
+            .alloc_instance(super::RESOURCES.into(), vec![])
+            .unwrap();
+        for (id, name, sig, expected) in [
+            (0x0104_000a, "getString", "(I)Ljava/lang/String;", "OK"),
+            (0x0104_0000, "getText", "(I)Ljava/lang/CharSequence;", "Cancel"),
+        ] {
+            let value = vm.invoke_instance(res, name, sig, &[Value::Int(id)]).unwrap();
+            let text = value.as_ref().unwrap().unwrap();
+            assert_eq!(vm.heap.as_str(text).unwrap(), expected);
+        }
+        let sig = "(I)Ljava/lang/String;";
+        for id in [0x0104_ffff, 0x0106_000a, 0x7f04_000a] {
+            let error = vm
+                .invoke_instance(res, "getString", sig, &[Value::Int(id)])
+                .unwrap_err();
+            let crate::VmExit::Exception(exception) = error else {
+                panic!("expected Resources.NotFoundException, got {error:?}");
+            };
+            assert_eq!(
+                exception.class,
+                "Landroid/content/res/Resources$NotFoundException;"
+            );
+        }
+    }
 
     fn indexed_png() -> Vec<u8> {
         let mut png = b"\x89PNG\r\n\x1a\n".to_vec();
