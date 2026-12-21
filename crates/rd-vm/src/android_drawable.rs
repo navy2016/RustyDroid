@@ -26,8 +26,10 @@ use crate::value::Value;
 
 pub(crate) const CSL: &str = "Landroid/content/res/ColorStateList;";
 pub(crate) const BITMAP_DRAWABLE: &str = "Landroid/graphics/drawable/BitmapDrawable;";
+pub(crate) const INSET_DRAWABLE: &str = "Landroid/graphics/drawable/InsetDrawable;";
 const PKG: &str = "Landroid/graphics/drawable/";
 const STATE_LIST: &str = "Landroid/graphics/drawable/StateListDrawable;";
+const DRAWABLE_WRAPPER: &str = "Landroid/graphics/drawable/DrawableWrapper;";
 
 fn put(vm: &mut Engine, r: ObjRef, f: &str, v: Value) -> Result<(), VmExit> {
     crate::err::put_field_result(vm.heap.put_field(r, f, v))
@@ -565,6 +567,14 @@ pub fn instance_intrinsic(
             return Ok(Some(v));
         }
     }
+    if mref_class == DRAWABLE_WRAPPER
+        || mref_class == INSET_DRAWABLE
+        || vm.cp.is_subtype(recv_class, DRAWABLE_WRAPPER)
+    {
+        if let Some(v) = drawable_wrapper(vm, kind, name, sig, recv, args)? {
+            return Ok(Some(v));
+        }
+    }
     Ok(Some(match (name, sig) {
         ("<init>", _) => {
             put(vm, recv, "rd_alpha", Value::Int(255))?;
@@ -1097,6 +1107,210 @@ fn gradient_gap(vm: &mut Engine, recv: ObjRef) -> Result<(), VmExit> {
     )
     .map_err(|_| crate::err::vm_error("OOM", "string de gap"))?;
     put(vm, recv, "rd_ggaps", Value::Obj(s))
+}
+
+// DrawableWrapper / InsetDrawable：将 bounds、绘制、可见性、透明度、状态、固有尺寸与 padding 委托给子 Drawable。
+fn drawable_wrapper(
+    vm: &mut Engine,
+    kind: &str,
+    name: &str,
+    sig: &str,
+    recv: ObjRef,
+    args: &[Value],
+) -> Result<Option<Value>, VmExit> {
+    let is_inset = kind == INSET_DRAWABLE;
+    let wrapped = vm
+        .heap
+        .get_field(recv, "rd_wrapped")
+        .ok()
+        .and_then(|v| v.as_ref().ok().flatten());
+    let insets = if is_inset {
+        [
+            geti(vm, recv, "rd_inset_l", 0),
+            geti(vm, recv, "rd_inset_t", 0),
+            geti(vm, recv, "rd_inset_r", 0),
+            geti(vm, recv, "rd_inset_b", 0),
+        ]
+    } else {
+        [0; 4]
+    };
+    let set_child_bounds = |vm: &mut Engine, child: ObjRef, b: [i32; 4]| -> Result<(), VmExit> {
+        let inner = [
+            b[0].saturating_add(insets[0]),
+            b[1].saturating_add(insets[1]),
+            b[2].saturating_sub(insets[2]),
+            b[3].saturating_sub(insets[3]),
+        ];
+        vm.invoke_instance(child, "setBounds", "(IIII)V", &inner.map(Value::Int))?;
+        Ok(())
+    };
+    match (name, sig) {
+        ("<init>", _) => {
+            put(vm, recv, "rd_alpha", Value::Int(255))?;
+            put(vm, recv, "rd_visible", Value::Int(1))?;
+            let child = args.first().cloned().unwrap_or(Value::Null);
+            put(vm, recv, "rd_wrapped", child)?;
+            if is_inset {
+                let vals = if args.len() >= 5 {
+                    [int(args, 1), int(args, 2), int(args, 3), int(args, 4)]
+                } else if args.len() >= 2 {
+                    [int(args, 1); 4]
+                } else {
+                    [0; 4]
+                };
+                let fields = ["rd_inset_l", "rd_inset_t", "rd_inset_r", "rd_inset_b"];
+                for (f, v) in fields.iter().zip(vals) {
+                    put(vm, recv, f, Value::Int(v))?;
+                }
+            }
+            Ok(Some(Value::Null))
+        }
+        ("getDrawable", "()Landroid/graphics/drawable/Drawable;") => {
+            Ok(Some(wrapped.map_or(Value::Null, Value::Obj)))
+        }
+        ("setDrawable", "(Landroid/graphics/drawable/Drawable;)V") => {
+            let next = args.first().cloned().unwrap_or(Value::Null);
+            put(vm, recv, "rd_wrapped", next)?;
+            if let Some(Value::Obj(child)) = args.first() {
+                set_child_bounds(vm, *child, bounds(vm, recv))?;
+            }
+            Ok(Some(Value::Null))
+        }
+        ("setBounds", "(IIII)V") | ("setBounds", "(Landroid/graphics/Rect;)V") => {
+            let b = if sig == "(IIII)V" {
+                [int(args, 0), int(args, 1), int(args, 2), int(args, 3)]
+            } else if let Some(Value::Obj(rect)) = args.first() {
+                read_rect(vm, *rect)
+            } else {
+                return Err(VmExit::Exception(crate::err::Throwable::new(
+                    "Ljava/lang/NullPointerException;",
+                    "DrawableWrapper.setBounds bounds is null",
+                )));
+            };
+            set_bounds(vm, recv, b)?;
+            if let Some(child) = wrapped {
+                set_child_bounds(vm, child, b)?;
+            }
+            Ok(Some(Value::Null))
+        }
+        ("draw", "(Landroid/graphics/Canvas;)V") => {
+            if geti(vm, recv, "rd_visible", 1) != 0 {
+                if let Some(child) = wrapped {
+                    set_child_bounds(vm, child, bounds(vm, recv))?;
+                    vm.invoke_instance(child, "draw", sig, args)?;
+                }
+            }
+            Ok(Some(Value::Null))
+        }
+        ("getIntrinsicWidth", "()I") => {
+            let Some(child) = wrapped else {
+                return Ok(Some(Value::Int(-1)));
+            };
+            let w = vm
+                .invoke_instance(child, name, sig, &[])?
+                .as_int()
+                .unwrap_or(-1);
+            let total = if w < 0 {
+                -1
+            } else {
+                w.saturating_add(insets[0]).saturating_add(insets[2])
+            };
+            Ok(Some(Value::Int(total)))
+        }
+        ("getIntrinsicHeight", "()I") => {
+            let Some(child) = wrapped else {
+                return Ok(Some(Value::Int(-1)));
+            };
+            let h = vm
+                .invoke_instance(child, name, sig, &[])?
+                .as_int()
+                .unwrap_or(-1);
+            let total = if h < 0 {
+                -1
+            } else {
+                h.saturating_add(insets[1]).saturating_add(insets[3])
+            };
+            Ok(Some(Value::Int(total)))
+        }
+        ("getOpacity", "()I") => {
+            if insets.iter().any(|&v| v > 0) {
+                return Ok(Some(Value::Int(-3)));
+            }
+            let Some(child) = wrapped else {
+                return Ok(Some(Value::Int(-3)));
+            };
+            Ok(Some(vm.invoke_instance(child, name, sig, &[])?))
+        }
+        ("getPadding", "(Landroid/graphics/Rect;)Z") => {
+            let Some(Value::Obj(rect)) = args.first() else {
+                return Ok(Some(Value::Int(0)));
+            };
+            let mut pad = [0; 4];
+            let mut has = false;
+            if let Some(child) = wrapped {
+                let child_has = vm
+                    .invoke_instance(child, name, sig, args)?
+                    .as_int()
+                    .unwrap_or(0);
+                if child_has != 0 {
+                    pad = read_rect(vm, *rect);
+                    has = true;
+                }
+            }
+            for (slot, &inset) in pad.iter_mut().zip(&insets) {
+                *slot = slot.saturating_add(inset);
+                if inset != 0 {
+                    has = true;
+                }
+            }
+            write_rect(vm, *rect, pad)?;
+            Ok(Some(Value::Int(i32::from(has))))
+        }
+        ("setAlpha", "(I)V") => {
+            put(vm, recv, "rd_alpha", Value::Int(int(args, 0) & 0xFF))?;
+            if let Some(child) = wrapped {
+                vm.invoke_instance(child, name, sig, args)?;
+            }
+            Ok(Some(Value::Null))
+        }
+        ("setVisible", "(ZZ)Z") => {
+            let visible = int(args, 0);
+            let was = geti(vm, recv, "rd_visible", 1);
+            put(vm, recv, "rd_visible", Value::Int(visible))?;
+            let child_changed = if let Some(child) = wrapped {
+                vm.invoke_instance(child, name, sig, args)?
+                    .as_int()
+                    .unwrap_or(0)
+                    != 0
+            } else {
+                false
+            };
+            Ok(Some(Value::Int(i32::from(was != visible || child_changed))))
+        }
+        ("setState", "([I)Z") => {
+            put(
+                vm,
+                recv,
+                "rd_state",
+                args.first().cloned().unwrap_or(Value::Null),
+            )?;
+            let changed = if let Some(child) = wrapped {
+                vm.invoke_instance(child, name, sig, args)?
+                    .as_int()
+                    .unwrap_or(0)
+            } else {
+                0
+            };
+            Ok(Some(Value::Int(changed)))
+        }
+        ("isStateful", "()Z") => {
+            let Some(child) = wrapped else {
+                return Ok(Some(Value::Int(0)));
+            };
+            Ok(Some(vm.invoke_instance(child, name, sig, &[])?))
+        }
+        _ => Ok(None),
+    }
 }
 
 /// Fill then stroke, as AOSP `GradientDrawable.draw`: with a stroke, the shape

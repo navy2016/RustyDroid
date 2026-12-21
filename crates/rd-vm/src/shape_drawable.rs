@@ -47,6 +47,14 @@ const OVAL_STEPS: usize = 48;
 pub enum RawDim {
     Lit(f32, ComplexUnit),
     Ref(u32),
+    Attr(u32),
+}
+
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct RawInset {
+    pub insets: [Option<RawDim>; 4],
+    pub drawable_ref: Option<u32>,
+    pub child_shape: Option<RawShape>,
 }
 
 #[derive(Clone, Debug, Default, PartialEq)]
@@ -67,7 +75,43 @@ pub struct RawShape {
 /// `<shape>`.
 pub fn parse_shape(bytes: &[u8]) -> Option<RawShape> {
     let doc = axml::parse(bytes).ok()?;
+    parse_shape_element(&doc.root)
+}
+
+// 解析 `<inset>` XML：仅在直接引用 `android:drawable` 或包裹单个 `<shape>` 子元素时返回。
+pub fn parse_inset(bytes: &[u8]) -> Option<RawInset> {
+    let doc = axml::parse(bytes).ok()?;
     let root = &doc.root;
+    if root.name != "inset" {
+        return None;
+    }
+    let all = dim_attr(root, "inset");
+    let insets = [
+        dim_attr(root, "insetLeft").or(all),
+        dim_attr(root, "insetTop").or(all),
+        dim_attr(root, "insetRight").or(all),
+        dim_attr(root, "insetBottom").or(all),
+    ];
+    let drawable_ref = match root.android_attr("drawable").map(|a| &a.value) {
+        Some(AttrValue::Reference(id)) => Some(*id),
+        _ => None,
+    };
+    let child_shape = if drawable_ref.is_none() && root.children.len() == 1 {
+        parse_shape_element(&root.children[0])
+    } else {
+        None
+    };
+    if drawable_ref.is_none() && child_shape.is_none() {
+        return None;
+    }
+    Some(RawInset {
+        insets,
+        drawable_ref,
+        child_shape,
+    })
+}
+
+fn parse_shape_element(root: &XmlElement) -> Option<RawShape> {
     if root.name != "shape" {
         return None;
     }
@@ -150,6 +194,7 @@ fn dim_attr(el: &XmlElement, name: &str) -> Option<RawDim> {
         AttrValue::Float(f) => Some(RawDim::Lit(*f, ComplexUnit::Px)),
         AttrValue::Int(i) => Some(RawDim::Lit(*i as f32, ComplexUnit::Px)),
         AttrValue::Reference(r) => Some(RawDim::Ref(*r)),
+        AttrValue::Attribute(r) => Some(RawDim::Attr(*r)),
         _ => None,
     }
 }

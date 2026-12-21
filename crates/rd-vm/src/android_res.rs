@@ -600,32 +600,60 @@ fn vector_drawable_for(vm: &mut Engine, path: &str) -> Result<Option<Value>, VmE
     alloc_vector(vm, spec, path)
 }
 
-/// `<shape>` → `GradientDrawable` (ver `shape_drawable.rs`). `Ok(None)` quando
-/// o arquivo não é um `<shape>`.
-fn shape_drawable_for(vm: &mut Engine, path: &str) -> Result<Option<Value>, VmExit> {
-    use crate::shape_drawable::{self, RawDim};
-    use crate::vector_drawable::RawColor;
-
-    if path.split('/').any(|seg| seg == ".." || seg.is_empty()) {
-        return Ok(None);
+fn raw_dim_px(
+    vm: &Engine,
+    dim: Option<crate::shape_drawable::RawDim>,
+    theme: Option<u32>,
+    gaps: &mut Vec<String>,
+) -> Option<f32> {
+    use crate::shape_drawable::RawDim;
+    let v = match dim? {
+        RawDim::Lit(value, unit) => ResolvedValue::Dimension { value, unit },
+        RawDim::Ref(id) => match value_of(vm, id as i32) {
+            Ok(v) => v,
+            Err(_) => {
+                gaps.push(format!("dimensão 0x{id:08x} não resolvida"));
+                return None;
+            }
+        },
+        RawDim::Attr(attr) => {
+            let resolved = theme
+                .and_then(|style| style_attribute(vm, style, attr))
+                .and_then(|val| match val {
+                    ResolvedValue::Reference(id) => value_of(vm, id as i32).ok(),
+                    other => Some(other),
+                });
+            match resolved {
+                Some(v) => v,
+                None => {
+                    gaps.push(format!("atributo de dimensão ?0x{attr:08x} não resolvido"));
+                    return None;
+                }
+            }
+        }
+    };
+    match dimension_px(vm, &v, 0) {
+        Ok(f) => Some(f.max(0.0)),
+        Err(_) => {
+            gaps.push("dimensão do <shape> em unidade não suportada".into());
+            None
+        }
     }
-    let Ok(bytes) = vm.resources().and_then(|apk| {
-        apk.zip
-            .read(path)
-            .map_err(|e| crate::err::vm_error("NOT_FOUND", format!("{path}: {e}")).into())
-    }) else {
-        return Ok(None);
-    };
-    let Some(raw) = shape_drawable::parse_shape(&bytes) else {
-        return Ok(None);
-    };
+}
+
+fn build_shape_drawable(
+    vm: &mut Engine,
+    raw: crate::shape_drawable::RawShape,
+    theme: Option<u32>,
+) -> Result<Value, VmExit> {
+    use crate::vector_drawable::RawColor;
     let mut gaps = raw.gaps;
     let color = |c: Option<RawColor>, what: &str, gaps: &mut Vec<String>| -> i32 {
         match c {
             None => 0,
             Some(RawColor::Literal(v)) => v as i32,
             Some(RawColor::Ref(id)) => match value_of(vm, id as i32) {
-                Ok(ResolvedValue::Integer(v)) => v,
+                Ok(ResolvedValue::Integer(v) | ResolvedValue::Color(v)) => v,
                 _ => {
                     gaps.push(format!("{what} 0x{id:08x} não resolve para cor"));
                     0
@@ -638,30 +666,13 @@ fn shape_drawable_for(vm: &mut Engine, path: &str) -> Result<Option<Value>, VmEx
         Some((c, w)) => (color(Some(c), "cor do <stroke>", &mut gaps), Some(w)),
         None => (0, None),
     };
-    let px = |d: Option<RawDim>, gaps: &mut Vec<String>| -> Option<f32> {
-        let v = match d? {
-            RawDim::Lit(value, unit) => ResolvedValue::Dimension { value, unit },
-            RawDim::Ref(id) => match value_of(vm, id as i32) {
-                Ok(v) => v,
-                Err(_) => {
-                    gaps.push(format!("dimensão 0x{id:08x} não resolvida"));
-                    return None;
-                }
-            },
-        };
-        match dimension_px(vm, &v, 0) {
-            Ok(f) => Some(f.max(0.0)),
-            Err(_) => {
-                gaps.push("dimensão do <shape> em unidade não suportada".into());
-                None
-            }
-        }
-    };
-    let radius = px(raw.radius, &mut gaps).unwrap_or(0.0);
-    let corners = raw.corners.map(|c| px(c, &mut gaps).unwrap_or(radius));
-    let stroke_px = px(stroke_width, &mut gaps).unwrap_or(0.0);
-    let iw = px(raw.size.0, &mut gaps).map_or(-1, |v| v.round() as i32);
-    let ih = px(raw.size.1, &mut gaps).map_or(-1, |v| v.round() as i32);
+    let radius = raw_dim_px(vm, raw.radius, theme, &mut gaps).unwrap_or(0.0);
+    let corners = raw
+        .corners
+        .map(|c| raw_dim_px(vm, c, theme, &mut gaps).unwrap_or(radius));
+    let stroke_px = raw_dim_px(vm, stroke_width, theme, &mut gaps).unwrap_or(0.0);
+    let iw = raw_dim_px(vm, raw.size.0, theme, &mut gaps).map_or(-1, |v| v.round() as i32);
+    let ih = raw_dim_px(vm, raw.size.1, theme, &mut gaps).map_or(-1, |v| v.round() as i32);
 
     let d = vm
         .heap
@@ -690,6 +701,84 @@ fn shape_drawable_for(vm: &mut Engine, path: &str) -> Result<Option<Value>, VmEx
         let sref = crate::intrinsics::alloc_string(vm, gaps.join("; "))
             .map_err(|_| crate::err::vm_error("OOM", "string de gap"))?;
         put(vm, d, "rd_ggaps", Value::Obj(sref))?;
+    }
+    Ok(Value::Obj(d))
+}
+
+/// `<shape>` → `GradientDrawable` (ver `shape_drawable.rs`). `Ok(None)` quando
+/// o arquivo não é um `<shape>`.
+fn shape_drawable_for(
+    vm: &mut Engine,
+    path: &str,
+    theme: Option<u32>,
+) -> Result<Option<Value>, VmExit> {
+    if path.split('/').any(|seg| seg == ".." || seg.is_empty()) {
+        return Ok(None);
+    }
+    let Ok(bytes) = vm.resources().and_then(|apk| {
+        apk.zip
+            .read(path)
+            .map_err(|e| crate::err::vm_error("NOT_FOUND", format!("{path}: {e}")).into())
+    }) else {
+        return Ok(None);
+    };
+    let Some(raw) = crate::shape_drawable::parse_shape(&bytes) else {
+        return Ok(None);
+    };
+    Ok(Some(build_shape_drawable(vm, raw, theme)?))
+}
+
+// `<inset>` → `InsetDrawable`：仅在子 Drawable 本身可实例化（`<shape>` 或已建模资源引用）时返回。
+fn inset_drawable_for(
+    vm: &mut Engine,
+    path: &str,
+    theme: Option<u32>,
+    depth: u8,
+) -> Result<Option<Value>, VmExit> {
+    if depth >= 4 || path.split('/').any(|seg| seg == ".." || seg.is_empty()) {
+        return Ok(None);
+    }
+    let Ok(bytes) = vm.resources().and_then(|apk| {
+        apk.zip
+            .read(path)
+            .map_err(|e| crate::err::vm_error("NOT_FOUND", format!("{path}: {e}")).into())
+    }) else {
+        return Ok(None);
+    };
+    let Some(raw) = crate::shape_drawable::parse_inset(&bytes) else {
+        return Ok(None);
+    };
+    let child = if let Some(ref_id) = raw.drawable_ref {
+        match drawable_of_resid_inner(vm, ref_id as i32, theme, depth + 1) {
+            Ok(v @ Value::Obj(_)) => v,
+            _ => return Ok(None),
+        }
+    } else if let Some(shape) = raw.child_shape {
+        build_shape_drawable(vm, shape, theme)?
+    } else {
+        return Ok(None);
+    };
+    let mut gaps = Vec::new();
+    let insets = raw.insets.map(|dim| {
+        raw_dim_px(vm, dim, theme, &mut gaps)
+            .unwrap_or(0.0)
+            .round() as i32
+    });
+    let cls = crate::android_drawable::INSET_DRAWABLE.to_string();
+    let d = vm
+        .heap
+        .alloc_instance(cls, Vec::new())
+        .map_err(crate::err::oom_throwable)?;
+    for (field, value) in [
+        ("rd_visible", Value::Int(1)),
+        ("rd_alpha", Value::Int(255)),
+        ("rd_wrapped", child),
+        ("rd_inset_l", Value::Int(insets[0])),
+        ("rd_inset_t", Value::Int(insets[1])),
+        ("rd_inset_r", Value::Int(insets[2])),
+        ("rd_inset_b", Value::Int(insets[3])),
+    ] {
+        put(vm, d, field, value)?;
     }
     Ok(Some(Value::Obj(d)))
 }
@@ -1168,7 +1257,11 @@ pub(crate) fn instance_intrinsic(
                     "(ILandroid/content/res/Resources$Theme;)Landroid/graphics/drawable/Drawable;",
                 ) => {
                     let id = args.first().and_then(|v| v.as_int().ok()).unwrap_or(0);
-                    drawable_of_resid(vm, id)?
+                    let theme = args
+                        .get(1)
+                        .and_then(|v| v.as_ref().ok().flatten())
+                        .and_then(|t| theme_style_id(vm, t));
+                    drawable_of_resid_with_theme(vm, id, theme)?
                 }
                 ("getDisplayMetrics", _) => Value::Obj(metrics(vm)?),
                 ("getConfiguration", _) => Value::Obj(configuration(vm)?),
@@ -1725,7 +1818,8 @@ pub(crate) fn instance_intrinsic(
                     return Err(crate::err::vm_error("INVALID_ARG", "getDrawable sem resid").into())
                 }
             };
-            drawable_of_resid(vm, id)?
+            let theme = theme_id_for_context(vm, recv);
+            drawable_of_resid_with_theme(vm, id, theme)?
         }
 
         ("getTheme", _) => {
@@ -2061,16 +2155,20 @@ pub(crate) fn theme_attribute_drawable(
         return Ok(None);
     };
     match style_attribute(vm, style, attr_id) {
-        Some(ResolvedValue::Reference(res)) => match drawable_of_resid(vm, res as i32) {
-            Ok(d @ Value::Obj(_)) => Ok(Some(d)),
-            Ok(_) => Ok(None),
-            Err(e) => {
-                if std::env::var("RD_FW_DEBUG").is_ok() {
-                    eprintln!("[theme] ?attr 0x{attr_id:08x} -> 0x{res:08x} sem drawable: {e:?}");
+        Some(ResolvedValue::Reference(res)) => {
+            match drawable_of_resid_with_theme(vm, res as i32, Some(style)) {
+                Ok(d @ Value::Obj(_)) => Ok(Some(d)),
+                Ok(_) => Ok(None),
+                Err(e) => {
+                    if std::env::var("RD_FW_DEBUG").is_ok() {
+                        eprintln!(
+                            "[theme] ?attr 0x{attr_id:08x} -> 0x{res:08x} sem drawable: {e:?}"
+                        );
+                    }
+                    Ok(None)
                 }
-                Ok(None)
             }
-        },
+        }
         Some(ResolvedValue::Integer(argb)) => color_drawable(vm, argb).map(Some),
         _ => Ok(None),
     }
@@ -2110,6 +2208,29 @@ pub(crate) fn bitmap_drawable(
 }
 
 pub(crate) fn drawable_of_resid(vm: &mut Engine, id: i32) -> Result<Value, VmExit> {
+    drawable_of_resid_inner(vm, id, None, 0)
+}
+
+fn drawable_of_resid_with_theme(
+    vm: &mut Engine,
+    id: i32,
+    theme: Option<u32>,
+) -> Result<Value, VmExit> {
+    drawable_of_resid_inner(vm, id, theme, 0)
+}
+
+fn drawable_of_resid_inner(
+    vm: &mut Engine,
+    id: i32,
+    theme: Option<u32>,
+    depth: u8,
+) -> Result<Value, VmExit> {
+    let theme = theme.or_else(|| {
+        vm.fw
+            .resources
+            .as_ref()
+            .and_then(|apk| apk.manifest.application.theme_res)
+    });
     let value: Value = {
         let value = value_of(vm, id)?;
         match value {
@@ -2125,7 +2246,10 @@ pub(crate) fn drawable_of_resid(vm: &mut Engine, id: i32) -> Result<Value, VmExi
                 // vetor é parseado de verdade (ver `vector_drawable.rs`).
                 let drawable = match vector_drawable_for(vm, &path)? {
                     Some(d) => Some(d),
-                    None => shape_drawable_for(vm, &path)?,
+                    None => match shape_drawable_for(vm, &path, theme)? {
+                        Some(d) => Some(d),
+                        None => inset_drawable_for(vm, &path, theme, depth)?,
+                    },
                 };
                 match drawable {
                     Some(d) => d,
@@ -2134,16 +2258,18 @@ pub(crate) fn drawable_of_resid(vm: &mut Engine, id: i32) -> Result<Value, VmExi
                             crate::err::vm_error(
                                 "NOT_IMPLEMENTED",
                                 format!(
-                                    "drawable 0x{id:08x} ({path}) não é rasterizado: nem <vector>, nem <shape>, nem PNG/bitmap modelados para este arquivo"
+                                    "drawable 0x{id:08x} ({path}) não é rasterizado: nem <vector>, nem <shape>, nem <inset>, nem PNG/bitmap modelados para este arquivo"
                                 ),
                             ),
-                            "supported drawable resources include static PNG, <vector> and <shape>",
+                            "supported drawable resources include static PNG, <vector>, <shape> and <inset>",
                         )
                         .into())
                     }
                 }
             }
-            ResolvedValue::Integer(color) => color_drawable(vm, color)?,
+            ResolvedValue::Integer(color) | ResolvedValue::Color(color) => {
+                color_drawable(vm, color)?
+            }
             _ => Value::Null,
         }
     };
