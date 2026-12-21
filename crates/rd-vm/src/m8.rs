@@ -1317,8 +1317,26 @@ fn dialog(
     match name {
         "<init>" => {
             if let Some(ctx) = oarg(args, 0) {
+                let theme_res = if !is_builder && args.len() >= 2 {
+                    iarg(args, 1)
+                } else {
+                    0
+                };
+                let dlg_ctx = if theme_res != 0 {
+                    // AOSP Dialog(Context, int themeResId) 以 ContextThemeWrapper 叠加对话框主题。
+                    let wrapped = alloc(vm, "Landroid/view/ContextThemeWrapper;")?;
+                    vm.view_props
+                        .insert((wrapped, "ctx:mBase".to_string()), Value::Obj(ctx));
+                    vm.view_props.insert(
+                        (wrapped, "rd_theme_override".to_string()),
+                        Value::Int(theme_res),
+                    );
+                    wrapped
+                } else {
+                    ctx
+                };
                 vm.view_props
-                    .insert((recv, "dlg:context".to_string()), Value::Obj(ctx));
+                    .insert((recv, "dlg:context".to_string()), Value::Obj(dlg_ctx));
             }
             Ok(Some(Value::Null))
         }

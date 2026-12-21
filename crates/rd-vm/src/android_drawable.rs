@@ -1466,4 +1466,47 @@ mod tests {
         assert!(state_matches(&[], &[]));
         assert_eq!(csl_default(&[vec![pressed], vec![]], &[1, 2]), 2);
     }
+
+    #[test]
+    fn inset_drawable_draws_child_inside_inset_bounds() {
+        use crate::VmConfig;
+
+        let mut vm = crate::engine::Engine::new(vec![], VmConfig::default());
+        let child = vm
+            .heap
+            .alloc_instance("Landroid/graphics/drawable/ColorDrawable;".into(), vec![])
+            .unwrap();
+        let white = 0xffff_ffffu32 as i32;
+        vm.invoke_instance(child, "<init>", "(I)V", &[Value::Int(white)])
+            .unwrap();
+        let inset = vm
+            .heap
+            .alloc_instance(INSET_DRAWABLE.into(), vec![])
+            .unwrap();
+        let init_sig = "(Landroid/graphics/drawable/Drawable;IIII)V";
+        let init_args = [
+            Value::Obj(child),
+            Value::Int(10),
+            Value::Int(6),
+            Value::Int(10),
+            Value::Int(6),
+        ];
+        vm.invoke_instance(inset, "<init>", init_sig, &init_args)
+            .unwrap();
+        let bounds = [0, 0, 100, 60].map(Value::Int);
+        vm.invoke_instance(inset, "setBounds", "(IIII)V", &bounds)
+            .unwrap();
+        let canvas = vm.begin_frame_canvas(100, 60).unwrap();
+        let draw_sig = "(Landroid/graphics/Canvas;)V";
+        vm.invoke_instance(inset, "draw", draw_sig, &[Value::Obj(canvas)])
+            .unwrap();
+        vm.end_frame();
+        let mut rgb = vec![0u8; 100 * 60 * 3];
+        vm.rasterize_frame(&mut rgb, 100, 60);
+        // 内缩留白边缘保持背景黑，内部中心填充白色。
+        let edge = (2 * 100 + 2) * 3;
+        let center = (30 * 100 + 50) * 3;
+        assert_eq!(&rgb[edge..edge + 3], &[0, 0, 0]);
+        assert_eq!(&rgb[center..center + 3], &[255, 255, 255]);
+    }
 }

@@ -603,7 +603,7 @@ fn vector_drawable_for(vm: &mut Engine, path: &str) -> Result<Option<Value>, VmE
 fn raw_dim_px(
     vm: &Engine,
     dim: Option<crate::shape_drawable::RawDim>,
-    theme: Option<u32>,
+    theme: &[u32],
     gaps: &mut Vec<String>,
 ) -> Option<f32> {
     use crate::shape_drawable::RawDim;
@@ -617,12 +617,10 @@ fn raw_dim_px(
             }
         },
         RawDim::Attr(attr) => {
-            let resolved = theme
-                .and_then(|style| style_attribute(vm, style, attr))
-                .and_then(|val| match val {
-                    ResolvedValue::Reference(id) => value_of(vm, id as i32).ok(),
-                    other => Some(other),
-                });
+            let resolved = style_attribute_in(vm, theme, attr).and_then(|val| match val {
+                ResolvedValue::Reference(id) => value_of(vm, id as i32).ok(),
+                other => Some(other),
+            });
             match resolved {
                 Some(v) => v,
                 None => {
@@ -644,7 +642,7 @@ fn raw_dim_px(
 fn build_shape_drawable(
     vm: &mut Engine,
     raw: crate::shape_drawable::RawShape,
-    theme: Option<u32>,
+    theme: &[u32],
 ) -> Result<Value, VmExit> {
     use crate::vector_drawable::RawColor;
     let mut gaps = raw.gaps;
@@ -710,7 +708,7 @@ fn build_shape_drawable(
 fn shape_drawable_for(
     vm: &mut Engine,
     path: &str,
-    theme: Option<u32>,
+    theme: &[u32],
 ) -> Result<Option<Value>, VmExit> {
     if path.split('/').any(|seg| seg == ".." || seg.is_empty()) {
         return Ok(None);
@@ -732,7 +730,7 @@ fn shape_drawable_for(
 fn inset_drawable_for(
     vm: &mut Engine,
     path: &str,
-    theme: Option<u32>,
+    theme: &[u32],
     depth: u8,
 ) -> Result<Option<Value>, VmExit> {
     if depth >= 4 || path.split('/').any(|seg| seg == ".." || seg.is_empty()) {
@@ -759,11 +757,9 @@ fn inset_drawable_for(
         return Ok(None);
     };
     let mut gaps = Vec::new();
-    let insets = raw.insets.map(|dim| {
-        raw_dim_px(vm, dim, theme, &mut gaps)
-            .unwrap_or(0.0)
-            .round() as i32
-    });
+    let insets = raw
+        .insets
+        .map(|dim| raw_dim_px(vm, dim, theme, &mut gaps).unwrap_or(0.0).round() as i32);
     let cls = crate::android_drawable::INSET_DRAWABLE.to_string();
     let d = vm
         .heap
@@ -1051,62 +1047,147 @@ fn parse_theme_id(raw: &str) -> Option<u32> {
     }
 }
 
-fn theme_id_for_context(vm: &Engine, context: ObjRef) -> Option<u32> {
-    // A wrapper (ContextThemeWrapper, TintContextWrapper, ...) answers with its
-    // own non-zero theme override. `themeResId == 0` (or no override) means
-    // "inherit": the theme of the context it wraps, up to the Activity (AOSP
-    // ContextThemeWrapper.initializeTheme).
+// 沿 ContextWrapper 链收集由高到低的主题叠加栈，保证 ThemeOverlay 未覆盖的属性可回退到基主题。
+fn theme_ids_for_context(vm: &Engine, context: ObjRef) -> Vec<u32> {
+    let mut ids = Vec::new();
+    let mut push_unique = |id: u32| {
+        if id != 0 && !ids.contains(&id) {
+            ids.push(id);
+        }
+    };
     let mut context = context;
     for _ in 0..16 {
         if let Some(Value::Int(id)) = vm
             .view_props
             .get(&(context, "rd_theme_override".to_string()))
         {
-            if *id != 0 {
-                return Some(*id as u32);
-            }
+            push_unique(*id as u32);
         }
         match vm.view_props.get(&(context, "ctx:mBase".to_string())) {
             Some(Value::Obj(base)) if *base != context => context = *base,
             _ => break,
         }
     }
-    let apk = vm.fw.resources.as_ref()?;
-    let class = vm.heap.class_of(context).ok()?;
-    if vm.cp.is_subtype(class, "Landroid/app/Activity;") {
-        let name = class
-            .trim_start_matches('L')
-            .trim_end_matches(';')
-            .replace('/', ".");
-        if let Some(id) = apk
-            .manifest
-            .application
-            .components
-            .iter()
-            .find(|component| component.class_name == name)
-            .and_then(|component| component.theme.as_deref())
-            .and_then(parse_theme_id)
-        {
-            return Some(id);
+    let Some(apk) = vm.fw.resources.as_ref() else {
+        return ids;
+    };
+    if let Ok(class) = vm.heap.class_of(context) {
+        if vm.cp.is_subtype(class, "Landroid/app/Activity;") {
+            let name = class
+                .trim_start_matches('L')
+                .trim_end_matches(';')
+                .replace('/', ".");
+            if let Some(id) = apk
+                .manifest
+                .application
+                .components
+                .iter()
+                .find(|component| component.class_name == name)
+                .and_then(|component| component.theme.as_deref())
+                .and_then(parse_theme_id)
+            {
+                push_unique(id);
+            }
         }
     }
-    apk.manifest.application.theme_res
-}
-
-fn theme_style_id(vm: &Engine, theme: ObjRef) -> Option<u32> {
-    match vm.heap.get_field(theme, "rd_theme_id") {
-        Ok(Value::Int(id)) if id != 0 => Some(id as u32),
-        _ => None,
+    if let Some(id) = apk.manifest.application.theme_res {
+        push_unique(id);
     }
+    ids
 }
 
-fn style_attribute(vm: &Engine, style_id: u32, attr_id: u32) -> Option<ResolvedValue> {
-    vm.fw
-        .resources
-        .as_ref()?
-        .arsc
-        .as_ref()?
-        .resolve_style_attribute(style_id, attr_id)
+fn theme_style_ids(vm: &Engine, theme: ObjRef) -> Vec<u32> {
+    let mut ids = Vec::new();
+    if let Ok(Value::Obj(arr)) = vm.heap.get_field(theme, "rd_theme_stack") {
+        if let Ok((elems, _)) = vm.heap.as_array_elems(arr) {
+            for elem in elems {
+                if let Ok(id) = elem.as_int() {
+                    let id = id as u32;
+                    if id != 0 && !ids.contains(&id) {
+                        ids.push(id);
+                    }
+                }
+            }
+        }
+    }
+    if ids.is_empty() {
+        if let Ok(Value::Int(id)) = vm.heap.get_field(theme, "rd_theme_id") {
+            if id != 0 {
+                ids.push(id as u32);
+            }
+        }
+    }
+    ids
+}
+
+fn write_theme_style_ids(vm: &mut Engine, theme: ObjRef, ids: &[u32]) -> Result<(), VmExit> {
+    let top = ids.first().copied().unwrap_or(0) as i32;
+    put(vm, theme, "rd_theme_id", Value::Int(top))?;
+    let arr = vm.heap.alloc_array(ElemKind::Int, ids.len(), "[I")?;
+    let elems: Vec<Value> = ids.iter().map(|&id| Value::Int(id as i32)).collect();
+    *vm.heap.array_elems_mut(arr)? = elems;
+    put(vm, theme, "rd_theme_stack", Value::Obj(arr))
+}
+
+fn style_attribute_in(vm: &Engine, styles: &[u32], attr_id: u32) -> Option<ResolvedValue> {
+    let arsc = vm.fw.resources.as_ref()?.arsc.as_ref()?;
+    for &style_id in styles {
+        if let Some(value) = arsc.resolve_style_attribute(style_id, attr_id) {
+            return Some(value);
+        }
+    }
+    None
+}
+
+// 按 AOSP 优先级填充 TypedArray：主题栈 → defStyleRes → defStyleAttr 解析样式 → 显式 resid → AttributeSet。
+fn obtain_styled_attributes(
+    vm: &mut Engine,
+    styles: &[u32],
+    sig: &str,
+    args: &[Value],
+) -> Result<Value, VmExit> {
+    let (set, attrs, explicit_style, def_style_attr, def_style_res) = match sig {
+        "([I)Landroid/content/res/TypedArray;" => (None, args.first(), 0u32, 0u32, 0u32),
+        "(I[I)Landroid/content/res/TypedArray;" => {
+            let res_id = args.first().and_then(|v| v.as_int().ok()).unwrap_or(0) as u32;
+            (None, args.get(1), res_id, 0u32, 0u32)
+        }
+        "(Landroid/util/AttributeSet;[I)Landroid/content/res/TypedArray;" => {
+            (args.first(), args.get(1), 0u32, 0u32, 0u32)
+        }
+        "(Landroid/util/AttributeSet;[III)Landroid/content/res/TypedArray;" => {
+            let def_attr = args.get(2).and_then(|v| v.as_int().ok()).unwrap_or(0) as u32;
+            let def_res = args.get(3).and_then(|v| v.as_int().ok()).unwrap_or(0) as u32;
+            (args.first(), args.get(1), 0u32, def_attr, def_res)
+        }
+        _ => {
+            let attrs = args
+                .iter()
+                .find(|v| matches!(v, Value::Obj(a) if vm.heap.as_array_elems(*a).is_ok()));
+            (args.first(), attrs, 0u32, 0u32, 0u32)
+        }
+    };
+    let ta = typed_array(vm, attrs)?;
+    if let Value::Obj(t) = ta {
+        for &style in styles.iter().rev() {
+            crate::xml_res::fill_theme_typed_array(vm, t, attrs, style);
+        }
+        if def_style_res != 0 {
+            crate::xml_res::fill_theme_typed_array(vm, t, attrs, def_style_res);
+        }
+        if def_style_attr != 0 {
+            if let Some(ResolvedValue::Reference(style)) =
+                style_attribute_in(vm, styles, def_style_attr)
+            {
+                crate::xml_res::fill_theme_typed_array(vm, t, attrs, style);
+            }
+        }
+        if explicit_style != 0 {
+            crate::xml_res::fill_theme_typed_array(vm, t, attrs, explicit_style);
+        }
+        crate::xml_res::fill_typed_array(vm, t, set, attrs);
+    }
+    Ok(ta)
 }
 
 fn format_string(vm: &mut Engine, fmt: String, arr: &Value) -> Result<Value, VmExit> {
@@ -1260,8 +1341,9 @@ pub(crate) fn instance_intrinsic(
                     let theme = args
                         .get(1)
                         .and_then(|v| v.as_ref().ok().flatten())
-                        .and_then(|t| theme_style_id(vm, t));
-                    drawable_of_resid_with_theme(vm, id, theme)?
+                        .map(|t| theme_style_ids(vm, t))
+                        .unwrap_or_default();
+                    drawable_of_resid_with_theme(vm, id, &theme)?
                 }
                 ("getDisplayMetrics", _) => Value::Obj(metrics(vm)?),
                 ("getConfiguration", _) => Value::Obj(configuration(vm)?),
@@ -1401,10 +1483,9 @@ pub(crate) fn instance_intrinsic(
         THEME => {
             return Ok(Some(match name {
                 "resolveAttribute" => {
-                    let style_id = theme_style_id(vm, recv);
+                    let styles = theme_style_ids(vm, recv);
                     let attr_id = args.first().and_then(|v| v.as_int().ok()).unwrap_or(0) as u32;
-                    let value = style_id.and_then(|style| style_attribute(vm, style, attr_id));
-                    let Some(mut value) = value else {
+                    let Some(mut value) = style_attribute_in(vm, &styles, attr_id) else {
                         return Ok(Some(Value::Int(0)));
                     };
                     let Some(Value::Obj(out)) = args.get(1) else {
@@ -1433,31 +1514,28 @@ pub(crate) fn instance_intrinsic(
                     Value::Int(1)
                 }
                 "obtainStyledAttributes" => {
-                    let attrs = args
-                        .iter()
-                        .find(|v| matches!(v, Value::Obj(a) if vm.heap.as_array_elems(*a).is_ok()))
-                        .cloned();
-                    let ta = typed_array(vm, attrs.as_ref())?;
-                    if let Value::Obj(t) = ta {
-                        if let Some(style) = theme_style_id(vm, recv) {
-                            crate::xml_res::fill_theme_typed_array(vm, t, attrs.as_ref(), style);
-                        }
-                        crate::xml_res::fill_typed_array(vm, t, args.first(), attrs.as_ref());
-                    }
-                    ta
+                    let styles = theme_style_ids(vm, recv);
+                    obtain_styled_attributes(vm, &styles, sig, args)?
                 }
                 "applyStyle" => {
-                    let style = args.first().and_then(|v| v.as_int().ok()).unwrap_or(0);
+                    let style = args.first().and_then(|v| v.as_int().ok()).unwrap_or(0) as u32;
                     let force = args.get(1).and_then(|v| v.as_int().ok()).unwrap_or(0) != 0;
-                    if style != 0 && (force || theme_style_id(vm, recv).is_none()) {
-                        put(vm, recv, "rd_theme_id", Value::Int(style))?;
+                    if style != 0 {
+                        let mut ids = theme_style_ids(vm, recv);
+                        if force {
+                            ids.retain(|&id| id != style);
+                            ids.insert(0, style);
+                        } else if !ids.contains(&style) {
+                            ids.push(style);
+                        }
+                        write_theme_style_ids(vm, recv, &ids)?;
                     }
                     Value::Null
                 }
                 "setTo" => {
                     if let Some(Value::Obj(source)) = args.first() {
-                        let style = get(vm, *source, "rd_theme_id");
-                        put(vm, recv, "rd_theme_id", style)?;
+                        let ids = theme_style_ids(vm, *source);
+                        write_theme_style_ids(vm, recv, &ids)?;
                     }
                     Value::Null
                 }
@@ -1818,47 +1896,38 @@ pub(crate) fn instance_intrinsic(
                     return Err(crate::err::vm_error("INVALID_ARG", "getDrawable sem resid").into())
                 }
             };
-            let theme = theme_id_for_context(vm, recv);
-            drawable_of_resid_with_theme(vm, id, theme)?
+            let theme = theme_ids_for_context(vm, recv);
+            drawable_of_resid_with_theme(vm, id, &theme)?
         }
 
         ("getTheme", _) => {
-            let k = ("Lrd/Resources;".to_string(), "theme".to_string());
-            let theme = match vm.statics.get(&k) {
+            let key = (recv, "ctx:theme".to_string());
+            let theme = match vm.view_props.get(&key) {
                 Some(Value::Obj(t)) => *t,
                 _ => {
                     let t = vm.heap.alloc_instance(THEME.to_string(), Vec::new())?;
-                    vm.statics.insert(k, Value::Obj(t));
+                    vm.view_props.insert(key, Value::Obj(t));
+                    let ids = theme_ids_for_context(vm, recv);
+                    write_theme_style_ids(vm, t, &ids)?;
                     t
                 }
             };
-            let style = theme_id_for_context(vm, recv).unwrap_or(0);
-            put(vm, theme, "rd_theme_id", Value::Int(style as i32))?;
             Value::Obj(theme)
         }
         ("setTheme", _) => {
             let style = args.first().and_then(|v| v.as_int().ok()).unwrap_or(0);
             vm.view_props
                 .insert((recv, "rd_theme_override".to_string()), Value::Int(style));
-            let k = ("Lrd/Resources;".to_string(), "theme".to_string());
-            if let Some(Value::Obj(theme)) = vm.statics.get(&k).cloned() {
-                put(vm, theme, "rd_theme_id", Value::Int(style))?;
+            let key = (recv, "ctx:theme".to_string());
+            if let Some(Value::Obj(theme)) = vm.view_props.get(&key).cloned() {
+                let ids = theme_ids_for_context(vm, recv);
+                write_theme_style_ids(vm, theme, &ids)?;
             }
             Value::Null
         }
         ("obtainStyledAttributes", _) => {
-            let attrs = args
-                .iter()
-                .find(|v| matches!(v, Value::Obj(a) if vm.heap.as_array_elems(*a).is_ok()))
-                .cloned();
-            let ta = typed_array(vm, attrs.as_ref())?;
-            if let Value::Obj(t) = ta {
-                if let Some(style) = theme_id_for_context(vm, recv) {
-                    crate::xml_res::fill_theme_typed_array(vm, t, attrs.as_ref(), style);
-                }
-                crate::xml_res::fill_typed_array(vm, t, args.first(), attrs.as_ref());
-            }
-            ta
+            let styles = theme_ids_for_context(vm, recv);
+            obtain_styled_attributes(vm, &styles, sig, args)?
         }
         ("getMainLooper", _) => Value::Obj(vm.main_looper_obj()?),
         ("getAssets", _) => Value::Obj(asset_manager(vm)?),
@@ -2151,12 +2220,13 @@ pub(crate) fn theme_attribute_drawable(
     let Some(ctx) = context else {
         return Ok(None);
     };
-    let Some(style) = theme_id_for_context(vm, ctx) else {
+    let styles = theme_ids_for_context(vm, ctx);
+    if styles.is_empty() {
         return Ok(None);
-    };
-    match style_attribute(vm, style, attr_id) {
+    }
+    match style_attribute_in(vm, &styles, attr_id) {
         Some(ResolvedValue::Reference(res)) => {
-            match drawable_of_resid_with_theme(vm, res as i32, Some(style)) {
+            match drawable_of_resid_with_theme(vm, res as i32, &styles) {
                 Ok(d @ Value::Obj(_)) => Ok(Some(d)),
                 Ok(_) => Ok(None),
                 Err(e) => {
@@ -2208,13 +2278,13 @@ pub(crate) fn bitmap_drawable(
 }
 
 pub(crate) fn drawable_of_resid(vm: &mut Engine, id: i32) -> Result<Value, VmExit> {
-    drawable_of_resid_inner(vm, id, None, 0)
+    drawable_of_resid_inner(vm, id, &[], 0)
 }
 
 fn drawable_of_resid_with_theme(
     vm: &mut Engine,
     id: i32,
-    theme: Option<u32>,
+    theme: &[u32],
 ) -> Result<Value, VmExit> {
     drawable_of_resid_inner(vm, id, theme, 0)
 }
@@ -2222,15 +2292,23 @@ fn drawable_of_resid_with_theme(
 fn drawable_of_resid_inner(
     vm: &mut Engine,
     id: i32,
-    theme: Option<u32>,
+    theme: &[u32],
     depth: u8,
 ) -> Result<Value, VmExit> {
-    let theme = theme.or_else(|| {
-        vm.fw
+    let mut fallback_theme = Vec::new();
+    let theme = if theme.is_empty() {
+        if let Some(id) = vm
+            .fw
             .resources
             .as_ref()
             .and_then(|apk| apk.manifest.application.theme_res)
-    });
+        {
+            fallback_theme.push(id);
+        }
+        fallback_theme.as_slice()
+    } else {
+        theme
+    };
     let value: Value = {
         let value = value_of(vm, id)?;
         match value {

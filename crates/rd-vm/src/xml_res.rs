@@ -386,7 +386,20 @@ pub(crate) fn fill_theme_typed_array(
                 })
             })
             .collect();
-    vm.fw.xml.arrays.insert(ta, values);
+    // 合并覆盖已有槽位，保证多层主题/defStyleRes/defStyleAttr 按优先级叠加时不清空低层已解析项。
+    let arrays = &mut vm.fw.xml.arrays;
+    if let Some(existing) = arrays.get(&ta) {
+        let mut merged = existing.clone();
+        merged.resize(values.len(), None);
+        for (slot, value) in merged.iter_mut().zip(values) {
+            if value.is_some() {
+                *slot = value;
+            }
+        }
+        arrays.insert(ta, merged);
+    } else {
+        arrays.insert(ta, values);
+    }
 }
 
 fn str_val(vm: &mut Engine, s: String) -> Result<Value, VmExit> {
