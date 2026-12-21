@@ -385,7 +385,7 @@ pub(crate) fn fill_theme_typed_array(
                     res_id: Some(attr_id),
                 })
             })
-            .collect();
+            .collect::<Vec<_>>();
     // 合并覆盖已有槽位，保证多层主题/defStyleRes/defStyleAttr 按优先级叠加时不清空低层已解析项。
     let arrays = &mut vm.fw.xml.arrays;
     if let Some(existing) = arrays.get(&ta) {

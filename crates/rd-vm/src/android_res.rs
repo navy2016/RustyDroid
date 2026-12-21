@@ -705,11 +705,7 @@ fn build_shape_drawable(
 
 /// `<shape>` → `GradientDrawable` (ver `shape_drawable.rs`). `Ok(None)` quando
 /// o arquivo não é um `<shape>`.
-fn shape_drawable_for(
-    vm: &mut Engine,
-    path: &str,
-    theme: &[u32],
-) -> Result<Option<Value>, VmExit> {
+fn shape_drawable_for(vm: &mut Engine, path: &str, theme: &[u32]) -> Result<Option<Value>, VmExit> {
     if path.split('/').any(|seg| seg == ".." || seg.is_empty()) {
         return Ok(None);
     }
@@ -1047,7 +1043,7 @@ fn parse_theme_id(raw: &str) -> Option<u32> {
     }
 }
 
-// 沿 ContextWrapper 链收集由高到低的主题叠加栈，保证 ThemeOverlay 未覆盖的属性可回退到基主题。
+// 沿 ContextWrapper 链收集由高到低的主题叠加栈，保证 ThemeOverlay 与 applyStyle 未覆盖的属性可回退到基主题。
 fn theme_ids_for_context(vm: &Engine, context: ObjRef) -> Vec<u32> {
     let mut ids = Vec::new();
     let mut push_unique = |id: u32| {
@@ -1057,7 +1053,11 @@ fn theme_ids_for_context(vm: &Engine, context: ObjRef) -> Vec<u32> {
     };
     let mut context = context;
     for _ in 0..16 {
-        if let Some(Value::Int(id)) = vm
+        if let Some(Value::Obj(theme)) = vm.view_props.get(&(context, "ctx:theme".to_string())) {
+            for id in theme_style_ids(vm, *theme) {
+                push_unique(id);
+            }
+        } else if let Some(Value::Int(id)) = vm
             .view_props
             .get(&(context, "rd_theme_override".to_string()))
         {
@@ -1172,15 +1172,19 @@ fn obtain_styled_attributes(
         for &style in styles.iter().rev() {
             crate::xml_res::fill_theme_typed_array(vm, t, attrs, style);
         }
-        if def_style_res != 0 {
-            crate::xml_res::fill_theme_typed_array(vm, t, attrs, def_style_res);
-        }
-        if def_style_attr != 0 {
-            if let Some(ResolvedValue::Reference(style)) =
-                style_attribute_in(vm, styles, def_style_attr)
-            {
-                crate::xml_res::fill_theme_typed_array(vm, t, attrs, style);
+        // AOSP 约定：仅当 defStyleAttr 为 0 或在主题中未解析到样式时，才回退使用 defStyleRes。
+        let resolved_def = if def_style_attr != 0 {
+            match style_attribute_in(vm, styles, def_style_attr) {
+                Some(ResolvedValue::Reference(style)) if style != 0 => Some(style),
+                _ => None,
             }
+        } else {
+            None
+        };
+        if let Some(style) = resolved_def {
+            crate::xml_res::fill_theme_typed_array(vm, t, attrs, style);
+        } else if def_style_res != 0 {
+            crate::xml_res::fill_theme_typed_array(vm, t, attrs, def_style_res);
         }
         if explicit_style != 0 {
             crate::xml_res::fill_theme_typed_array(vm, t, attrs, explicit_style);
@@ -1919,8 +1923,9 @@ pub(crate) fn instance_intrinsic(
             vm.view_props
                 .insert((recv, "rd_theme_override".to_string()), Value::Int(style));
             let key = (recv, "ctx:theme".to_string());
-            if let Some(Value::Obj(theme)) = vm.view_props.get(&key).cloned() {
+            if let Some(Value::Obj(theme)) = vm.view_props.remove(&key) {
                 let ids = theme_ids_for_context(vm, recv);
+                vm.view_props.insert(key, Value::Obj(theme));
                 write_theme_style_ids(vm, theme, &ids)?;
             }
             Value::Null
@@ -2281,11 +2286,7 @@ pub(crate) fn drawable_of_resid(vm: &mut Engine, id: i32) -> Result<Value, VmExi
     drawable_of_resid_inner(vm, id, &[], 0)
 }
 
-fn drawable_of_resid_with_theme(
-    vm: &mut Engine,
-    id: i32,
-    theme: &[u32],
-) -> Result<Value, VmExit> {
+fn drawable_of_resid_with_theme(vm: &mut Engine, id: i32, theme: &[u32]) -> Result<Value, VmExit> {
     drawable_of_resid_inner(vm, id, theme, 0)
 }
 

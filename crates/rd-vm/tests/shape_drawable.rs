@@ -310,6 +310,7 @@ fn theme_overlay_and_def_style_attr_resolve_styled_attributes_and_dialog_context
     let layout_attr = 0x0101_00f2_u32;
     let alert_style_attr = arsc.add_attr("alertDialogStyle");
     let overlay_flag_attr = arsc.add_attr("overlayFlag");
+    let fallback_only_attr = arsc.add_attr("fallbackOnly");
     let dialog_layout = arsc.add_layout_file("alert_dialog_material");
     let fallback_layout = arsc.add_layout_file("fallback_dialog");
     let alert_style = arsc.add_style(
@@ -320,7 +321,10 @@ fn theme_overlay_and_def_style_attr_resolve_styled_attributes_and_dialog_context
     let fallback_style = arsc.add_style(
         "FallbackDialogStyle",
         0,
-        vec![(layout_attr, ArscVal::Ref(fallback_layout))],
+        vec![
+            (layout_attr, ArscVal::Ref(fallback_layout)),
+            (fallback_only_attr, ArscVal::Int(9)),
+        ],
     );
     let base_theme = arsc.add_style(
         "AppBaseTheme",
@@ -366,10 +370,11 @@ fn theme_overlay_and_def_style_attr_resolve_styled_attributes_and_dialog_context
         panic!("expected dialog context");
     };
 
-    let attrs = vm.heap.alloc_array(ElemKind::Int, 2, "[I").unwrap();
+    let attrs = vm.heap.alloc_array(ElemKind::Int, 3, "[I").unwrap();
     *vm.heap.array_elems_mut(attrs).unwrap() = vec![
         Value::Int(layout_attr as i32),
         Value::Int(overlay_flag_attr as i32),
+        Value::Int(fallback_only_attr as i32),
     ];
     let obtain_sig = "(Landroid/util/AttributeSet;[III)Landroid/content/res/TypedArray;";
     let obtain_args = [
@@ -395,6 +400,12 @@ fn theme_overlay_and_def_style_attr_resolve_styled_attributes_and_dialog_context
         .invoke_instance(ta, "getInt", get_res, &flag_args)
         .unwrap();
     assert_eq!(resolved_flag, Value::Int(2));
+    // defStyleAttr 命中时不得泄漏 defStyleRes 中的属性。
+    let fb_only_args = [Value::Int(2), Value::Int(-1)];
+    let no_leak = vm
+        .invoke_instance(ta, "getInt", get_res, &fb_only_args)
+        .unwrap();
+    assert_eq!(no_leak, Value::Int(-1));
 
     let fb_args = [
         Value::Null,
@@ -448,4 +459,14 @@ fn theme_overlay_and_def_style_attr_resolve_styled_attributes_and_dialog_context
         .invoke_instance(t_ta2_obj, "getInt", get_res, &flag_args)
         .unwrap();
     assert_eq!(flag_force, Value::Int(2));
+    let ctx_ta = vm
+        .invoke_instance(activity, "obtainStyledAttributes", obtain_sig, &fb_args)
+        .unwrap();
+    let Value::Obj(ctx_ta_obj) = ctx_ta else {
+        panic!("expected Context TypedArray after applyStyle");
+    };
+    let ctx_flag = vm
+        .invoke_instance(ctx_ta_obj, "getInt", get_res, &flag_args)
+        .unwrap();
+    assert_eq!(ctx_flag, Value::Int(2));
 }
