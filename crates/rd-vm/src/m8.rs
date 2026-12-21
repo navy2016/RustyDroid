@@ -1680,6 +1680,9 @@ pub(crate) fn dialog_window(vm: &mut Engine, dialog: ObjRef) -> Result<ObjRef, V
     vm.fw
         .objects
         .insert(w, crate::framework::HostObj::Window { content: None });
+    // 只在创建窗口时绑定 Dialog，避免覆盖后续安装的回调或显式清空的值。
+    vm.view_props
+        .insert((w, "win:callback".to_string()), Value::Obj(dialog));
     vm.view_props.insert(key, Value::Obj(w));
     // floating (dialog) windows are WRAP_CONTENT × WRAP_CONTENT
     let a = crate::window::window_attributes(vm, w)?;

@@ -39,6 +39,7 @@ import re
 import sys
 import urllib.error
 import urllib.request
+from http.client import RemoteDisconnected
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parent.parent
@@ -79,13 +80,18 @@ def _get(url: str) -> tuple[int, object]:
     token = __import__("os").environ.get("GITHUB_TOKEN")
     if token:
         req.add_header("Authorization", f"Bearer {token}")
-    try:
-        with urllib.request.urlopen(req, timeout=20) as r:
-            return r.status, json.loads(r.read().decode())
-    except urllib.error.HTTPError as e:
-        return e.code, None
-    except (urllib.error.URLError, TimeoutError):
-        return 0, None
+    # 共享 runner 上 GitHub 偶发主动断开；重试一次，仍失败则与其他网络故障同样视为无法核验。
+    for _ in range(2):
+        try:
+            with urllib.request.urlopen(req, timeout=20) as r:
+                return r.status, json.loads(r.read().decode())
+        except RemoteDisconnected:
+            continue
+        except urllib.error.HTTPError as e:
+            return e.code, None
+        except (urllib.error.URLError, TimeoutError):
+            return 0, None
+    return 0, None
 
 
 def resolve(pin: dict[str, str]) -> tuple[str, str]:

@@ -828,12 +828,7 @@ fn identifier(vm: &Engine, name: &str, def_type: Option<&str>, def_pkg: Option<&
     0
 }
 
-fn apply_dimension_metrics(
-    vm: &Engine,
-    unit: i32,
-    value: f32,
-    metrics_ref: Option<ObjRef>,
-) -> f32 {
+fn apply_dimension_metrics(vm: &Engine, unit: i32, value: f32, metrics_ref: Option<ObjRef>) -> f32 {
     let metric = |field: &str| {
         metrics_ref
             .and_then(|metrics| vm.heap.get_field(metrics, field).ok())
@@ -860,12 +855,7 @@ fn apply_dimension_metrics(
 
 // AOSP TypedValue.complexToFloat：bits 8..31 为带符号尾数，bits 4..5 为小数位档位。
 fn complex_to_float(complex: i32) -> f32 {
-    const RADIX_MULTS: [f32; 4] = [
-        0.003_906_25,
-        3.051_758e-5,
-        1.192_092_9e-7,
-        4.656_613e-10,
-    ];
+    const RADIX_MULTS: [f32; 4] = [0.003_906_25, 3.051_758e-5, 1.192_092_9e-7, 4.656_613e-10];
     let mantissa = (complex as u32 & 0xFFFF_FF00) as i32;
     let radix = ((complex as u32 >> 4) & 0x3) as usize;
     mantissa as f32 * RADIX_MULTS[radix]
@@ -1069,20 +1059,12 @@ pub(crate) fn static_intrinsic(
             let metrics_ref = args.get(1).and_then(|v| v.as_ref().ok().flatten());
             Value::Float(complex_to_dimension(vm, data, metrics_ref))
         }
-        (
-            TYPED_VALUE,
-            "complexToDimensionPixelSize",
-            "(ILandroid/util/DisplayMetrics;)I",
-        ) => {
+        (TYPED_VALUE, "complexToDimensionPixelSize", "(ILandroid/util/DisplayMetrics;)I") => {
             let data = args.first().and_then(|v| v.as_int().ok()).unwrap_or(0);
             let metrics_ref = args.get(1).and_then(|v| v.as_ref().ok().flatten());
             Value::Int(complex_to_dimension_pixel_size(vm, data, metrics_ref))
         }
-        (
-            TYPED_VALUE,
-            "complexToDimensionPixelOffset",
-            "(ILandroid/util/DisplayMetrics;)I",
-        ) => {
+        (TYPED_VALUE, "complexToDimensionPixelOffset", "(ILandroid/util/DisplayMetrics;)I") => {
             let data = args.first().and_then(|v| v.as_int().ok()).unwrap_or(0);
             let metrics_ref = args.get(1).and_then(|v| v.as_ref().ok().flatten());
             Value::Int(complex_to_dimension(vm, data, metrics_ref) as i32)

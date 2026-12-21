@@ -3942,7 +3942,9 @@ fn builtin_interfaces(class: &str) -> Option<&'static [&'static str]> {
         | "Landroid/service/wallpaper/WallpaperService$Engine$1;" => {
             Some(&["Landroid/view/SurfaceHolder;"])
         }
-        "Landroid/service/dreams/DreamService;" => Some(&["Landroid/view/Window$Callback;"]),
+        "Landroid/app/Dialog;"
+        | "Landroid/app/AlertDialog;"
+        | "Landroid/service/dreams/DreamService;" => Some(&["Landroid/view/Window$Callback;"]),
         "Landroid/service/chooser/ChooserTargetService$IChooserTargetServiceWrapper;"
         | "Landroid/service/chooser/IChooserTargetService$Stub;" => Some(&[
             "Landroid/service/chooser/IChooserTargetService;",

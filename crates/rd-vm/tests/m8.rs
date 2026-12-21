@@ -405,6 +405,53 @@ fn m8_okhttp_execute_and_enqueue() {
 
 // ── Dialogs: builder -> show -> botão ────────────────────────────────────
 #[test]
+fn m8_dialog_window_callback_belongs_to_the_dialog_until_replaced_or_cleared() {
+    const CHILD: &str = "Ltest/Prompt;";
+    const CALLBACK: &str = "Landroid/view/Window$Callback;";
+    const SET: &str = "(Landroid/view/Window$Callback;)V";
+
+    fn window(e: &mut Engine, dialog: u32) -> u32 {
+        let sig = "()Landroid/view/Window;";
+        let value = e.invoke_instance(dialog, "getWindow", sig, &[]).unwrap();
+        value.as_ref().unwrap().unwrap()
+    }
+
+    fn callback(e: &mut Engine, dialog: u32) -> Value {
+        let w = window(e, dialog);
+        let sig = "()Landroid/view/Window$Callback;";
+        e.invoke_instance(w, "getCallback", sig, &[]).unwrap()
+    }
+
+    let mut b = DexBuilder::new();
+    b.class(CHILD, DIALOG);
+    let mut e = engine_of(&b);
+    let dialog = obj(&mut e, CHILD);
+    let context = obj(&mut e, "Landroid/app/Activity;");
+    let args = [Value::Obj(context), Value::Int(0)];
+    let init = "(Landroid/content/Context;I)V";
+    call_m8_instance(&mut e, DIALOG, "<init>", init, dialog, &args).unwrap();
+    assert_eq!(callback(&mut e, dialog), Value::Obj(dialog));
+    assert!(e.cp.is_subtype(CHILD, CALLBACK));
+    assert!(e.cp.is_subtype(ALERT_DIALOG, CALLBACK));
+    assert!(!e.cp.is_subtype(ALERT_BUILDER, CALLBACK));
+
+    let builder = obj(&mut e, ALERT_BUILDER);
+    let create = "()Landroid/app/AlertDialog;";
+    let alert = e.invoke_instance(builder, "create", create, &[]).unwrap();
+    let other = alert.as_ref().unwrap().unwrap();
+    assert_eq!(callback(&mut e, other), alert);
+    let w = window(&mut e, dialog);
+    assert_ne!(window(&mut e, other), w);
+    for value in [alert, Value::Null] {
+        let args = std::slice::from_ref(&value);
+        e.invoke_instance(w, "setCallback", SET, args).unwrap();
+        assert_eq!(window(&mut e, dialog), w);
+        assert_eq!(callback(&mut e, dialog), value);
+        assert_eq!(callback(&mut e, other), Value::Obj(other));
+    }
+}
+
+#[test]
 fn m8_alert_dialog_builder_show() {
     let mut e = engine();
     let b = obj(&mut e, ALERT_BUILDER);
