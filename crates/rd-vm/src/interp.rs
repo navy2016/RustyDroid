@@ -2374,7 +2374,12 @@ fn resolve_or_run_host_invoke(
             }
             if let Some(base) = cp.elided_observable_super(&start_class, &recv_class, owner)? {
                 if let Some(v) = crate::android_observable::instance_intrinsic(
-                    vm, base, "<init>", "()V", recv, &[],
+                    vm,
+                    base,
+                    "<init>",
+                    "()V",
+                    recv,
+                    &[],
                 )? {
                     return Ok(InvokeTarget::Value(v));
                 }

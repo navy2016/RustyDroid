@@ -828,6 +828,99 @@ fn identifier(vm: &Engine, name: &str, def_type: Option<&str>, def_pkg: Option<&
     0
 }
 
+fn apply_dimension_metrics(
+    vm: &Engine,
+    unit: i32,
+    value: f32,
+    metrics_ref: Option<ObjRef>,
+) -> f32 {
+    let metric = |field: &str| {
+        metrics_ref
+            .and_then(|metrics| vm.heap.get_field(metrics, field).ok())
+            .and_then(|value| match value {
+                Value::Float(number) => Some(number),
+                Value::Double(number) => Some(number as f32),
+                _ => None,
+            })
+            .unwrap_or_else(|| match field {
+                "xdpi" | "ydpi" => device().dpi as f32,
+                _ => device().dpi as f32 / 160.0,
+            })
+    };
+    match unit {
+        0 => value,                     // COMPLEX_UNIT_PX
+        1 => value * metric("density"), // COMPLEX_UNIT_DIP
+        2 => value * metric("scaledDensity"),
+        3 => value * metric("xdpi") / 72.0,
+        4 => value * metric("xdpi"),
+        5 => value * metric("xdpi") / 25.4,
+        _ => 0.0,
+    }
+}
+
+// AOSP TypedValue.complexToFloat：bits 8..31 为带符号尾数，bits 4..5 为小数位档位。
+fn complex_to_float(complex: i32) -> f32 {
+    const RADIX_MULTS: [f32; 4] = [
+        0.003_906_25,
+        3.051_758e-5,
+        1.192_092_9e-7,
+        4.656_613e-10,
+    ];
+    let mantissa = (complex as u32 & 0xFFFF_FF00) as i32;
+    let radix = ((complex as u32 >> 4) & 0x3) as usize;
+    mantissa as f32 * RADIX_MULTS[radix]
+}
+
+fn complex_to_dimension(vm: &Engine, data: i32, metrics_ref: Option<ObjRef>) -> f32 {
+    let unit = data & 0xF;
+    apply_dimension_metrics(vm, unit, complex_to_float(data), metrics_ref)
+}
+
+// AOSP TypedValue.complexToDimensionPixelSize：向远离零方向四舍五入，非零值至少保留 ±1px。
+fn complex_to_dimension_pixel_size(vm: &Engine, data: i32, metrics_ref: Option<ObjRef>) -> i32 {
+    let value = complex_to_dimension(vm, data, metrics_ref);
+    let f = if value < 0.0 {
+        value - 0.5
+    } else {
+        value + 0.5
+    };
+    let res = f as i32;
+    if res != 0 {
+        return res;
+    }
+    if value == 0.0 {
+        return 0;
+    }
+    if value > 0.0 {
+        1
+    } else {
+        -1
+    }
+}
+
+// 将解码后的标量尺寸编码回 Android complex 格式，供 TypedValue.complexTo* 与 getDimension 复用。
+fn encode_complex_dimension(value: f32, unit: ComplexUnit) -> i32 {
+    let unit_bits = match unit {
+        ComplexUnit::Px => 0u32,
+        ComplexUnit::Dip => 1,
+        ComplexUnit::Sp => 2,
+        ComplexUnit::Pt => 3,
+        ComplexUnit::In => 4,
+        ComplexUnit::Mm => 5,
+        _ => 0,
+    };
+    let i = (value.round() as i32).clamp(-8_388_608, 8_388_607);
+    let (radix, mantissa) = if (i as f32 - value).abs() < 1e-4 {
+        (0u32, i << 8)
+    } else if (value * 128.0).abs() <= 8_388_607.0 {
+        let m = (value * 128.0).round() as i32;
+        (1u32, m << 8)
+    } else {
+        (0u32, i << 8)
+    };
+    ((mantissa as u32 & 0xFFFF_FF00) | (radix << 4) | unit_bits) as i32
+}
+
 fn fill_typed_value(vm: &mut Engine, tv: ObjRef, id: i32, v: &ResolvedValue) -> Result<(), VmExit> {
     // TypedValue.TYPE_*: STRING 3, FLOAT 4, DIMENSION 5, INT_DEC 16, BOOLEAN 18, INT_COLOR_ARGB8 28
     let (ty, data, string) = match v {
@@ -835,7 +928,9 @@ fn fill_typed_value(vm: &mut Engine, tv: ObjRef, id: i32, v: &ResolvedValue) -> 
         ResolvedValue::Attribute(id) => (2, *id as i32, None),
         ResolvedValue::Str(t) => (3, 0, Some(t.clone())),
         ResolvedValue::Float(f) => (4, f.to_bits() as i32, None),
-        ResolvedValue::Dimension { .. } => (5, dimension_px(vm, v, id)?.round() as i32, None),
+        ResolvedValue::Dimension { value, unit } => {
+            (5, encode_complex_dimension(*value, *unit), None)
+        }
         ResolvedValue::Integer(i) => (16, *i, None),
         // TYPE_INT_COLOR_ARGB8 (TypedValue.TYPE_FIRST_COLOR_INT)
         ResolvedValue::Color(i) => (28, *i, None),
@@ -963,26 +1058,34 @@ pub(crate) fn static_intrinsic(
                 .and_then(|value| value.as_float().ok())
                 .unwrap_or(0.0);
             let metrics_ref = args.get(2).and_then(|value| value.as_ref().ok().flatten());
-            let metric = |field: &str| {
-                metrics_ref
-                    .and_then(|metrics| vm.heap.get_field(metrics, field).ok())
-                    .and_then(|value| match value {
-                        Value::Float(number) => Some(number),
-                        Value::Double(number) => Some(number as f32),
-                        _ => None,
-                    })
-                    .unwrap_or_else(|| device().dpi as f32 / 160.0)
-            };
-            let pixels = match unit {
-                0 => value,                     // COMPLEX_UNIT_PX
-                1 => value * metric("density"), // COMPLEX_UNIT_DIP
-                2 => value * metric("scaledDensity"),
-                3 => value * metric("xdpi") / 72.0,
-                4 => value * metric("xdpi"),
-                5 => value * metric("xdpi") / 25.4,
-                _ => 0.0,
-            };
-            Value::Float(pixels)
+            Value::Float(apply_dimension_metrics(vm, unit, value, metrics_ref))
+        }
+        (TYPED_VALUE, "complexToFloat", "(I)F") => {
+            let data = args.first().and_then(|v| v.as_int().ok()).unwrap_or(0);
+            Value::Float(complex_to_float(data))
+        }
+        (TYPED_VALUE, "complexToDimension", "(ILandroid/util/DisplayMetrics;)F") => {
+            let data = args.first().and_then(|v| v.as_int().ok()).unwrap_or(0);
+            let metrics_ref = args.get(1).and_then(|v| v.as_ref().ok().flatten());
+            Value::Float(complex_to_dimension(vm, data, metrics_ref))
+        }
+        (
+            TYPED_VALUE,
+            "complexToDimensionPixelSize",
+            "(ILandroid/util/DisplayMetrics;)I",
+        ) => {
+            let data = args.first().and_then(|v| v.as_int().ok()).unwrap_or(0);
+            let metrics_ref = args.get(1).and_then(|v| v.as_ref().ok().flatten());
+            Value::Int(complex_to_dimension_pixel_size(vm, data, metrics_ref))
+        }
+        (
+            TYPED_VALUE,
+            "complexToDimensionPixelOffset",
+            "(ILandroid/util/DisplayMetrics;)I",
+        ) => {
+            let data = args.first().and_then(|v| v.as_int().ok()).unwrap_or(0);
+            let metrics_ref = args.get(1).and_then(|v| v.as_ref().ok().flatten());
+            Value::Int(complex_to_dimension(vm, data, metrics_ref) as i32)
         }
         (RESOURCES, "getSystem", _) => Value::Obj(resources(vm)?),
         (LOCALE, "getDefault", "()Ljava/util/Locale;") => Value::Obj(default_locale(vm)?),
@@ -1463,9 +1566,11 @@ pub(crate) fn instance_intrinsic(
         TYPED_VALUE => {
             return Ok(match (name, sig) {
                 ("<init>", "()V") => Some(Value::Null),
-                ("getDimension", "(Landroid/util/DisplayMetrics;)F") => Some(Value::Float(
-                    get(vm, recv, "data").as_int().unwrap_or(0) as f32,
-                )),
+                ("getDimension", "(Landroid/util/DisplayMetrics;)F") => {
+                    let data = get(vm, recv, "data").as_int().unwrap_or(0);
+                    let metrics_ref = args.first().and_then(|v| v.as_ref().ok().flatten());
+                    Some(Value::Float(complex_to_dimension(vm, data, metrics_ref)))
+                }
                 ("getFloat", "()F") => Some(Value::Float(f32::from_bits(
                     get(vm, recv, "data").as_int().unwrap_or(0) as u32,
                 ))),

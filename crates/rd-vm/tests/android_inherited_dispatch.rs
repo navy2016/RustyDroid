@@ -2148,6 +2148,96 @@ fn typed_value_apply_dimension_uses_display_metrics_units() {
 }
 
 #[test]
+fn typed_value_complex_dimension_methods_follow_aosp_rounding() {
+    let mut e = engine_of(&DexBuilder::new());
+    let metrics = e
+        .heap
+        .alloc_instance("Landroid/util/DisplayMetrics;".into(), vec![])
+        .unwrap();
+    for (field, value) in [("density", 2.0), ("scaledDensity", 1.5), ("xdpi", 320.0)] {
+        e.heap
+            .put_field(metrics, field, Value::Float(value))
+            .unwrap();
+    }
+    // 48dp (radix 0, unit 1): 0x0000_3001 -> 48.0 * 2.0 = 96.0
+    let dp48 = 0x0000_3001_i32;
+    let Value::Float(raw) = e
+        .invoke_static(
+            "Landroid/util/TypedValue;",
+            "complexToFloat",
+            "(I)F",
+            &[Value::Int(dp48)],
+        )
+        .unwrap()
+    else {
+        panic!("complexToFloat should return float");
+    };
+    assert!((raw - 48.0).abs() < 0.001);
+
+    let Value::Float(dim) = e
+        .invoke_static(
+            "Landroid/util/TypedValue;",
+            "complexToDimension",
+            "(ILandroid/util/DisplayMetrics;)F",
+            &[Value::Int(dp48), Value::Obj(metrics)],
+        )
+        .unwrap()
+    else {
+        panic!("complexToDimension should return float");
+    };
+    assert!((dim - 96.0).abs() < 0.001);
+
+    // 0.25px (radix 1: 32 * 2^-7 = 0.25, unit 0): PixelSize 非零至少返回 1，PixelOffset 截断为 0。
+    let tiny_pos = (32 << 8) | (1 << 4);
+    let tiny_neg = (-32 << 8) | (1 << 4);
+    let cases = [
+        (0, 0, 0),
+        (dp48, 96, 96),
+        (tiny_pos, 1, 0),
+        (tiny_neg, -1, 0),
+        ((-48 << 8) | 1, -96, -96),
+    ];
+    for (complex, expected_size, expected_offset) in cases {
+        let size = e
+            .invoke_static(
+                "Landroid/util/TypedValue;",
+                "complexToDimensionPixelSize",
+                "(ILandroid/util/DisplayMetrics;)I",
+                &[Value::Int(complex), Value::Obj(metrics)],
+            )
+            .unwrap();
+        assert_eq!(size, Value::Int(expected_size));
+        let offset = e
+            .invoke_static(
+                "Landroid/util/TypedValue;",
+                "complexToDimensionPixelOffset",
+                "(ILandroid/util/DisplayMetrics;)I",
+                &[Value::Int(complex), Value::Obj(metrics)],
+            )
+            .unwrap();
+        assert_eq!(offset, Value::Int(expected_offset));
+    }
+
+    let tv = e
+        .heap
+        .alloc_instance("Landroid/util/TypedValue;".into(), vec![])
+        .unwrap();
+    e.heap.put_field(tv, "data", Value::Int(dp48)).unwrap();
+    let Value::Float(inst_dim) = e
+        .invoke_instance(
+            tv,
+            "getDimension",
+            "(Landroid/util/DisplayMetrics;)F",
+            &[Value::Obj(metrics)],
+        )
+        .unwrap()
+    else {
+        panic!("getDimension should return float");
+    };
+    assert!((inst_dim - 96.0).abs() < 0.001);
+}
+
+#[test]
 fn gravity_get_absolute_gravity_resolves_start_and_end_for_layout_direction() {
     let mut e = engine_of(&DexBuilder::new());
     let cases = [
