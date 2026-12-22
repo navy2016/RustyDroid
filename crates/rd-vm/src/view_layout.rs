@@ -2208,66 +2208,132 @@ struct EditorTap {
     layers: Vec<ObjRef>,
 }
 
+fn find_editor_path(
+    vm: &Engine,
+    v: ObjRef,
+    editor: ObjRef,
+    x: i32,
+    y: i32,
+    depth: usize,
+    path: &mut Vec<ObjRef>,
+) -> bool {
+    if depth >= MAX_VIEW_DISPATCH_DEPTH {
+        return false;
+    }
+    let Some(HostObj::View {
+        x: vx,
+        y: vy,
+        w,
+        h,
+        vis,
+        enabled,
+        children,
+        ..
+    }) = vm.fw.get(v).cloned()
+    else {
+        return false;
+    };
+    if vis != crate::framework::Vis::Visible
+        || !enabled
+        || !crate::framework::point_in_view_bounds(x, y, (vx, vy, w, h))
+    {
+        return false;
+    }
+    path.push(v);
+    if v == editor {
+        return true;
+    }
+    for child in children {
+        if find_editor_path(vm, child, editor, x, y, depth + 1, path) {
+            return true;
+        }
+    }
+    path.pop();
+    false
+}
+
+fn validate_editor_layers(
+    vm: &Engine,
+    v: ObjRef,
+    path: &[ObjRef],
+    path_index: usize,
+    x: i32,
+    y: i32,
+    depth: usize,
+) -> bool {
+    if depth >= MAX_VIEW_DISPATCH_DEPTH {
+        return false;
+    }
+    let Some(HostObj::View {
+        x: vx,
+        y: vy,
+        w,
+        h,
+        vis,
+        enabled,
+        children,
+        ..
+    }) = vm.fw.get(v).cloned()
+    else {
+        return false;
+    };
+    if vis != crate::framework::Vis::Visible
+        || !enabled
+        || !crate::framework::point_in_view_bounds(x, y, (vx, vy, w, h))
+    {
+        return true;
+    }
+    let on_path = path.get(path_index).is_some_and(|node| *node == v);
+    if !on_path && !vm.passive_layer(v) {
+        return false;
+    }
+    let next_index = if on_path { path_index + 1 } else { path_index };
+    children.into_iter().all(|child| {
+        let child_on_path = path.get(next_index).is_some_and(|node| *node == child);
+        let child_contains = match vm.fw.get(child) {
+            Some(HostObj::View { x, y, w, h, .. }) => {
+                crate::framework::point_in_view_bounds(*x, *y, (*x, *y, *w, *h))
+            }
+            None => false,
+        };
+        child_on_path
+            || !child_contains
+            || validate_editor_layers(vm, child, path, next_index, x, y, depth + 1)
+    })
+}
+
 impl EditorTap {
-    fn route(vm: &mut Engine, editor: ObjRef, x: i32, y: i32) -> Option<Self> {
+    fn route(vm: &Engine, editor: ObjRef, x: i32, y: i32) -> Option<Self> {
         if vm.heap.class_of(editor).ok()? != "Landroid/widget/EditText;"
             || !crate::m8::showing_dialog_roots(vm).is_empty()
         {
             return None;
         }
         let root = vm.window_content_of(vm.fw.current_activity?)?;
-        let mut tap = Self {
-            point: (x, y),
-            path: Vec::new(),
-            layers: Vec::new(),
-        };
-        // 先核对完整前景，再允许任何 DEX 触摸回调运行。自定义分派无法预知接收者。
-        let mut pending = vec![(root, 0)];
-        while let Some((v, depth)) = pending.pop() {
-            if depth >= MAX_VIEW_DISPATCH_DEPTH {
-                return None;
-            }
-            let HostObj::View {
-                x: vx,
-                y: vy,
-                w,
-                h,
-                vis,
-                enabled,
-                children,
-                ..
-            } = vm.fw.get(v)?
-            else {
-                return None;
-            };
-            if *vis != crate::framework::Vis::Visible
-                || !crate::framework::point_in_view_bounds(x, y, (*vx, *vy, *w, *h))
-            {
-                continue;
-            }
-            let class = vm.heap.class_of(v).ok()?;
-            if !*enabled
-                || vm
-                    .cp
-                    .resolve_method(class, "dispatchTouchEvent", TOUCH_SIG)
-                    .is_some()
-            {
-                return None;
-            }
-            for layer in tap.path.drain(depth..) {
-                if !vm.passive_layer(layer) {
-                    return None;
-                }
-                tap.layers.push(layer);
-            }
-            tap.path.push(v);
-            if v == editor {
-                let plain = children.is_empty() && vm.has_no_tap_handler(v);
-                return (plain && !tap.layers.is_empty()).then_some(tap);
-            }
-            pending.extend(children.iter().map(|&child| (child, depth + 1)));
+        let mut path = Vec::new();
+        if !find_editor_path(vm, root, editor, x, y, 0, &mut path)
+            || path.len() < 2
+            || !vm.has_no_tap_handler(editor)
+            || !validate_editor_layers(vm, root, &path, 0, x, y, 0)
+        {
+            return None;
         }
-        None
+        if path.iter().any(|node| {
+            vm.heap
+                .class_of(*node)
+                .ok()
+                .is_some_and(|class| {
+                    vm.cp.resolve_method(class, "dispatchTouchEvent", TOUCH_SIG)
+                        .is_some()
+                })
+        }) {
+            return None;
+        }
+        Some(Self {
+            point: (x, y),
+            path,
+            layers: Vec::new(),
+        })
     }
 }
 
@@ -2280,7 +2346,6 @@ impl Engine {
         if prop(self, editor, "rd_pressed") == Some(1) {
             return Ok(false);
         }
-        let root = tap.path[0];
         let down = self.fw.clock() as i64;
         let result = (|| {
             for action in [ACTION_DOWN, ACTION_UP] {
@@ -2292,21 +2357,18 @@ impl Engine {
                         return Ok(false);
                     }
                 }
-                let Some((rx, ry, ..)) = bounds(self, root) else {
-                    return Ok(false);
-                };
                 let now = self.fw.clock() as i64;
                 let ev = new_event(
                     self,
                     action,
-                    x.saturating_sub(rx) as f32,
-                    y.saturating_sub(ry) as f32,
-                    rx as f32,
-                    ry as f32,
+                    x as f32,
+                    y as f32,
+                    0.0,
+                    0.0,
                     down,
                     now,
                 )?;
-                if dispatch_touch_inner(self, root, ev, Some(&tap))? != Some(editor)
+                if !view_on_touch_event_default(self, editor, ev)?
                     || (action == ACTION_DOWN && prop(self, editor, "rd_pressed") != Some(1))
                 {
                     return Ok(false);

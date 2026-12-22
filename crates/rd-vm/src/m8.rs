@@ -3061,6 +3061,7 @@ fn intent_m8(
             vm.fw.m8.intents.entry(recv).or_default().data = oarg(args, 0);
             Ok(Some(Value::Obj(recv)))
         }
+        "resolveActivity" => Ok(Some(Value::Null)),
         "addFlags" | "setFlags" | "addCategory" => Ok(Some(Value::Obj(recv))),
         "getDataString" => {
             match vm
