@@ -613,6 +613,9 @@ fn call_static_intrinsic_rooted(
     if let Some(v) = crate::android_anim::static_intrinsic(vm, class, name, sig, args)? {
         return Ok(Some(v));
     }
+    if let Some(v) = crate::android_async_task::static_intrinsic(vm, class, name, sig, args)? {
+        return Ok(Some(v));
+    }
     if let Some(v) = crate::android_stub_surfaces::static_intrinsic(vm, class, name, sig, args)? {
         return Ok(Some(v));
     }
@@ -6570,6 +6573,11 @@ fn instance_intrinsic_dispatch_full(
     if let Some(v) =
         crate::android_anim::instance_intrinsic(vm, recv_class, mref_class, name, sig, recv, args)?
     {
+        return Ok(Some(v));
+    }
+    if let Some(v) = crate::android_async_task::instance_intrinsic(
+        vm, recv_class, mref_class, name, sig, recv, args,
+    )? {
         return Ok(Some(v));
     }
     if let Some(v) = crate::android_stub_surfaces::instance_intrinsic(

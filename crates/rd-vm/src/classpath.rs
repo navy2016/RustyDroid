@@ -2564,7 +2564,9 @@ pub(crate) fn builtin_hierarchy(class: &str) -> Option<&'static [&'static str]> 
         | "Landroid/animation/AnimatorInflater;"
         | "Landroid/animation/AnimatorSet$Builder;"
         | "Landroid/animation/StateListAnimator;"
+        | "Landroid/os/AsyncTask;"
         | "Landroid/util/Property;" => Some(OBJECT),
+        "Landroid/os/AsyncTask$Status;" => Some(&["Ljava/lang/Enum;", "Ljava/lang/Object;"]),
         "Landroid/util/IntProperty;" | "Landroid/util/FloatProperty;" => {
             Some(&["Landroid/util/Property;", "Ljava/lang/Object;"])
         }

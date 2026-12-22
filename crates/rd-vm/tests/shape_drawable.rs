@@ -737,3 +737,107 @@ fn xml_selector_drawable_animator_inflater_and_space_widget_work() {
     let space = "Landroid/widget/Space;";
     assert!(vm.cp.is_subtype(space, "Landroid/view/View;"));
 }
+
+#[test]
+fn text_view_get_text_colors_and_async_task_lifecycle_work() {
+    use common::{op10x, op11n, op11x, op22c, op35c, DexBuilder, ACC_PUBLIC};
+    use rd_vm::heap::ElemKind;
+
+    let mut b = DexBuilder::new();
+    const TASK: &str = "Ltest/WorkerTask;";
+    const ASYNC: &str = "Landroid/os/AsyncTask;";
+    const OBJ: &str = "Ljava/lang/Object;";
+    let task_cls = b.class(TASK, ASYNC);
+    b.instance_field(task_cls, "phase", "I");
+    let phase = b.field_idx(TASK, "I", "phase");
+
+    let void_p = b.proto_idx("V", vec![]);
+    let super_init = b.method_idx(ASYNC, void_p, "<init>");
+    let mut ctor = op35c(0x70, 1, super_init, [0, 0, 0, 0, 0]);
+    ctor.extend(op10x(0x0E));
+    b.direct(
+        task_cls,
+        "<init>",
+        "V",
+        vec![],
+        ACC_PUBLIC | 0x1_0000,
+        Some(b.code(1, 1, 1, ctor)),
+    );
+
+    let mut pre = op11n(0x12, 0, 1);
+    pre.extend(op22c(0x59, 0, 1, phase));
+    pre.extend(op10x(0x0E));
+    b.r#virtual(
+        task_cls,
+        "onPreExecute",
+        "V",
+        vec![],
+        ACC_PUBLIC,
+        Some(b.code(2, 1, 0, pre)),
+    );
+
+    let mut bg = op11n(0x12, 0, 2);
+    bg.extend(op22c(0x59, 0, 1, phase));
+    bg.extend(op11x(0x11, 1));
+    b.r#virtual(
+        task_cls,
+        "doInBackground",
+        OBJ,
+        vec!["[Ljava/lang/Object;"],
+        ACC_PUBLIC,
+        Some(b.code(3, 2, 0, bg)),
+    );
+
+    let mut post = op11n(0x12, 0, 3);
+    post.extend(op22c(0x59, 0, 1, phase));
+    post.extend(op10x(0x0E));
+    b.r#virtual(
+        task_cls,
+        "onPostExecute",
+        "V",
+        vec![OBJ],
+        ACC_PUBLIC,
+        Some(b.code(3, 2, 0, post)),
+    );
+
+    let mut vm = common::engine_of(&b);
+
+    // 验证 SwitchCompat 经继承链调用 TextView.getTextColors / setTextColor。
+    let sw = vm
+        .heap
+        .alloc_instance("Landroidx/appcompat/widget/SwitchCompat;".into(), vec![])
+        .unwrap();
+    vm.attach_host_state("Landroidx/appcompat/widget/SwitchCompat;", sw)
+        .unwrap();
+    let green = 0xff00_aa55_u32 as i32;
+    vm.invoke_instance(sw, "setTextColor", "(I)V", &[Value::Int(green)])
+        .unwrap();
+    let csl_sig = "()Landroid/content/res/ColorStateList;";
+    let got_csl = vm
+        .invoke_instance(sw, "getTextColors", csl_sig, &[])
+        .unwrap();
+    let Value::Obj(csl) = got_csl else {
+        panic!("expected ColorStateList");
+    };
+    let def_col = vm
+        .invoke_instance(csl, "getDefaultColor", "()I", &[])
+        .unwrap();
+    assert_eq!(def_col, Value::Int(green));
+
+    // 验证 AsyncTask 构造、同步执行、结果获取与重复执行拒绝。
+    let task = vm.heap.alloc_instance(TASK.into(), vec![]).unwrap();
+    vm.invoke_instance(task, "<init>", "()V", &[]).unwrap();
+    let params = vm.heap.alloc_array(ElemKind::Obj, 0, OBJ).unwrap();
+    let exec_sig = "([Ljava/lang/Object;)Landroid/os/AsyncTask;";
+    let ret = vm
+        .invoke_instance(task, "execute", exec_sig, &[Value::Obj(params)])
+        .unwrap();
+    assert_eq!(ret, Value::Obj(task));
+    assert_eq!(vm.heap.get_field(task, "phase").unwrap(), Value::Int(3));
+    let got_res = vm
+        .invoke_instance(task, "get", "()Ljava/lang/Object;", &[])
+        .unwrap();
+    assert_eq!(got_res, Value::Obj(task));
+    let again = vm.invoke_instance(task, "execute", exec_sig, &[Value::Obj(params)]);
+    assert!(matches!(again, Err(rd_vm::VmExit::Exception(_))));
+}

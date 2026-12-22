@@ -5938,6 +5938,47 @@ fn call_host_instance_rooted(
                 .insert((recv, "textAppearance".to_string()), Value::Int(res_id));
             Ok(Some(Value::Null))
         }
+        (TEXTVIEW, "setTextColor") if is_view(vm) && sig == "(I)V" => {
+            let color = args.first().and_then(|v| v.as_int().ok()).unwrap_or(0);
+            vm.view_props
+                .insert((recv, "TextColor".to_string()), Value::Int(color));
+            vm.view_props.remove(&(recv, "TextColorList".to_string()));
+            Ok(Some(Value::Null))
+        }
+        (TEXTVIEW, "setTextColor")
+            if is_view(vm) && sig == "(Landroid/content/res/ColorStateList;)V" =>
+        {
+            if let Some(csl @ Value::Obj(csl_ref)) = args.first() {
+                vm.view_props
+                    .insert((recv, "TextColorList".to_string()), csl.clone());
+                let def = vm
+                    .invoke_instance(*csl_ref, "getDefaultColor", "()I", &[])
+                    .ok()
+                    .and_then(|v| v.as_int().ok())
+                    .unwrap_or(0xff00_0000_u32 as i32);
+                vm.view_props
+                    .insert((recv, "TextColor".to_string()), Value::Int(def));
+            }
+            Ok(Some(Value::Null))
+        }
+        (TEXTVIEW, "getTextColors")
+            if is_view(vm) && sig == "()Landroid/content/res/ColorStateList;" =>
+        {
+            if let Some(csl @ Value::Obj(_)) = vm
+                .view_props
+                .get(&(recv, "TextColorList".to_string()))
+                .cloned()
+            {
+                return Ok(Some(csl));
+            }
+            let color = vm
+                .view_props
+                .get(&(recv, "TextColor".to_string()))
+                .and_then(|v| v.as_int().ok())
+                .unwrap_or(0xff00_0000_u32 as i32);
+            let csl = crate::android_drawable::csl_new(vm, vec![vec![]], vec![color])?;
+            Ok(Some(Value::Obj(csl)))
+        }
         (TEXTVIEW, "getCurrentTextColor") if is_view(vm) && sig == "()I" => {
             let color = vm
                 .view_props

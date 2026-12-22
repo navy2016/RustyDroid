@@ -10,6 +10,7 @@ pub mod accessibility_node;
 pub(crate) mod activity_callbacks;
 pub(crate) mod activity_extras;
 pub(crate) mod android_anim;
+pub(crate) mod android_async_task;
 pub mod android_build;
 pub(crate) mod android_colorspace;
 pub(crate) mod android_display;
