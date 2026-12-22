@@ -6420,6 +6420,7 @@ fn instance_intrinsic_dispatch_full(
             && vm.cp.is_subtype(recv_class, "Landroid/content/Context;"))
         || recv_class == crate::android_pm::APM
         || recv_class == "Landroid/content/pm/PackageInfo;"
+        || recv_class == "Landroid/content/pm/ApplicationInfo;"
         || recv_class == "Landroid/content/pm/PackageInstaller;"
         || recv_class == "Landroid/content/pm/PackageInstaller$Session;"
         || recv_class == "Landroid/content/pm/PackageInstaller$SessionParams;"
