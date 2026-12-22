@@ -2285,7 +2285,7 @@ pub(crate) fn builtin_hierarchy(class: &str) -> Option<&'static [&'static str]> 
         "Landroid/widget/Spinner;" => Some(SPINNER),
         "Landroid/widget/AbsoluteLayout;" => Some(ABSOLUTE_LAYOUT),
         "Landroid/webkit/WebView;" => Some(WEB_VIEW),
-        "Landroid/view/ViewStub;" => Some(VIEW),
+        "Landroid/view/ViewStub;" | "Landroid/widget/Space;" => Some(VIEW),
         // issue #228: view state — DEX SavedState subclasses extend the
         // platform bases; AbsSavedState.getSuperState() and the
         // `super(Parcelable)` ctor chain need the hierarchy for the
@@ -2560,6 +2560,7 @@ pub(crate) fn builtin_hierarchy(class: &str) -> Option<&'static [&'static str]> 
         | "Landroid/animation/FloatEvaluator;"
         | "Landroid/animation/ArgbEvaluator;"
         | "Landroid/animation/AnimatorListenerAdapter;"
+        | "Landroid/animation/AnimatorInflater;"
         | "Landroid/animation/AnimatorSet$Builder;"
         | "Landroid/animation/StateListAnimator;"
         | "Landroid/util/Property;" => Some(OBJECT),

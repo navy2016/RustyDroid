@@ -866,6 +866,7 @@ fn view_desc_of(name: &str) -> Result<String, VmExit> {
         "FrameLayout" => framework::FRAMELAYOUT,
         "RelativeLayout" => framework::RELATIVE_LAYOUT,
         "ViewStub" => VIEW_STUB,
+        "Space" => "Landroid/widget/Space;",
         "Chronometer" => "Landroid/widget/Chronometer;",
         "ProgressBar" => framework::PROGRESS_BAR,
         "SeekBar" => framework::SEEK_BAR,

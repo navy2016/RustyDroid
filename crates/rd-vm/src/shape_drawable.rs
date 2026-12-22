@@ -57,6 +57,18 @@ pub struct RawInset {
     pub child_shape: Option<RawShape>,
 }
 
+#[derive(Clone, Debug, PartialEq)]
+pub struct RawSelectorItem {
+    pub state: Vec<i32>,
+    pub drawable_ref: Option<u32>,
+    pub child_shape: Option<RawShape>,
+}
+
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct RawSelector {
+    pub items: Vec<RawSelectorItem>,
+}
+
 #[derive(Clone, Debug, Default, PartialEq)]
 pub struct RawShape {
     pub shape: i32,
@@ -109,6 +121,51 @@ pub fn parse_inset(bytes: &[u8]) -> Option<RawInset> {
         drawable_ref,
         child_shape,
     })
+}
+
+// 解析 `<selector>` Drawable XML：每项必须为 `android:drawable` 引用或单个 `<shape>` 子元素。
+pub fn parse_drawable_selector(bytes: &[u8]) -> Option<RawSelector> {
+    let doc = axml::parse(bytes).ok()?;
+    let root = &doc.root;
+    if root.name != "selector" {
+        return None;
+    }
+    let mut items = Vec::new();
+    for item in root.children.iter().filter(|c| c.name == "item") {
+        let mut state = Vec::new();
+        for attr in item.attrs.iter().filter(|a| a.is_android()) {
+            if !attr.name.starts_with("state_") {
+                continue;
+            }
+            let id = i32::try_from(attr.res_id?).ok()?;
+            let AttrValue::Bool(on) = attr.value else {
+                return None;
+            };
+            state.push(if on { id } else { -id });
+        }
+        let drawable_ref = match item.android_attr("drawable").map(|a| &a.value) {
+            Some(AttrValue::Reference(id)) => Some(*id),
+            None => None,
+            _ => return None,
+        };
+        let child_shape = if drawable_ref.is_none() && item.children.len() == 1 {
+            parse_shape_element(&item.children[0])
+        } else {
+            None
+        };
+        if drawable_ref.is_none() && child_shape.is_none() {
+            return None;
+        }
+        items.push(RawSelectorItem {
+            state,
+            drawable_ref,
+            child_shape,
+        });
+    }
+    if items.is_empty() {
+        return None;
+    }
+    Some(RawSelector { items })
 }
 
 fn parse_shape_element(root: &XmlElement) -> Option<RawShape> {

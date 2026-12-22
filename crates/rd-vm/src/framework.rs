@@ -5938,6 +5938,14 @@ fn call_host_instance_rooted(
                 .insert((recv, "textAppearance".to_string()), Value::Int(res_id));
             Ok(Some(Value::Null))
         }
+        (TEXTVIEW, "getCurrentTextColor") if is_view(vm) && sig == "()I" => {
+            let color = vm
+                .view_props
+                .get(&(recv, "TextColor".to_string()))
+                .and_then(|v| v.as_int().ok())
+                .unwrap_or(0xff00_0000_u32 as i32);
+            Ok(Some(Value::Int(color)))
+        }
         (TEXTVIEW, "getTransformationMethod")
             if sig == "()Landroid/text/method/TransformationMethod;" && is_view(vm) =>
         {

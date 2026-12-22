@@ -775,6 +775,56 @@ fn inset_drawable_for(
     Ok(Some(Value::Obj(d)))
 }
 
+// `<selector>` → `StateListDrawable`：逐项实例化已建模子 Drawable 并注册状态匹配表。
+fn selector_drawable_for(
+    vm: &mut Engine,
+    path: &str,
+    theme: &[u32],
+    depth: u8,
+) -> Result<Option<Value>, VmExit> {
+    if depth >= 4 || path.split('/').any(|seg| seg == ".." || seg.is_empty()) {
+        return Ok(None);
+    }
+    let Ok(bytes) = vm.resources().and_then(|apk| {
+        apk.zip
+            .read(path)
+            .map_err(|e| crate::err::vm_error("NOT_FOUND", format!("{path}: {e}")).into())
+    }) else {
+        return Ok(None);
+    };
+    let Some(raw) = crate::shape_drawable::parse_drawable_selector(&bytes) else {
+        return Ok(None);
+    };
+    let mut children = Vec::with_capacity(raw.items.len());
+    for item in raw.items {
+        let child = if let Some(ref_id) = item.drawable_ref {
+            match drawable_of_resid_inner(vm, ref_id as i32, theme, depth + 1) {
+                Ok(v @ Value::Obj(_)) => v,
+                _ => return Ok(None),
+            }
+        } else if let Some(shape) = item.child_shape {
+            build_shape_drawable(vm, shape, theme)?
+        } else {
+            return Ok(None);
+        };
+        children.push((item.state, child));
+    }
+    let cls = "Landroid/graphics/drawable/StateListDrawable;".to_string();
+    let d = vm
+        .heap
+        .alloc_instance(cls, Vec::new())
+        .map_err(crate::err::oom_throwable)?;
+    vm.invoke_instance(d, "<init>", "()V", &[])?;
+    let add_sig = "([ILandroid/graphics/drawable/Drawable;)V";
+    for (state, child) in children {
+        let spec = vm.heap.alloc_array(ElemKind::Int, state.len(), "[I")?;
+        let elems: Vec<Value> = state.into_iter().map(Value::Int).collect();
+        *vm.heap.array_elems_mut(spec)? = elems;
+        vm.invoke_instance(d, "addState", add_sig, &[Value::Obj(spec), child])?;
+    }
+    Ok(Some(Value::Obj(d)))
+}
+
 fn apply_alpha(color: u32, alpha: f32) -> u32 {
     let a = ((color >> 24) & 0xFF) as f32 * alpha.clamp(0.0, 1.0);
     (color & 0x00FF_FFFF) | ((a as u32) << 24)
@@ -2331,7 +2381,10 @@ fn drawable_of_resid_inner(
                     Some(d) => Some(d),
                     None => match shape_drawable_for(vm, &path, theme)? {
                         Some(d) => Some(d),
-                        None => inset_drawable_for(vm, &path, theme, depth)?,
+                        None => match inset_drawable_for(vm, &path, theme, depth)? {
+                            Some(d) => Some(d),
+                            None => selector_drawable_for(vm, &path, theme, depth)?,
+                        },
                     },
                 };
                 match drawable {

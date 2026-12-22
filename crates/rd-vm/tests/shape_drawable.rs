@@ -515,13 +515,15 @@ fn text_view_set_text_appearance_applies_style_size_and_color() {
         .unwrap();
     let got_size = vm.invoke_instance(tv, "getTextSize", "()F", &[]).unwrap();
     assert_eq!(got_size, Value::Float(20.0));
-    let color_key = (tv, "TextColor".to_string());
-    assert_eq!(vm.view_props.get(&color_key), Some(&Value::Int(blue)));
+    let got_color = vm
+        .invoke_instance(tv, "getCurrentTextColor", "()I", &[])
+        .unwrap();
+    assert_eq!(got_color, Value::Int(blue));
 
     vm.invoke_instance(tv, "setTextAppearance", "(I)V", &[Value::Int(0)])
         .unwrap();
-    let app_key = (tv, "textAppearance".to_string());
-    assert_eq!(vm.view_props.get(&app_key), Some(&Value::Int(0)));
+    let kept_size = vm.invoke_instance(tv, "getTextSize", "()F", &[]).unwrap();
+    assert_eq!(kept_size, Value::Float(20.0));
 }
 
 #[test]
@@ -623,4 +625,115 @@ fn state_list_animator_animator_set_and_view_translation_z_property_work() {
         .invoke_instance(view, "getStateListAnimator", get_sla, &[])
         .unwrap();
     assert_eq!(got_sla, Value::Obj(sla));
+}
+
+#[test]
+fn xml_selector_drawable_animator_inflater_and_space_widget_work() {
+    let selector_xml = apkfix::build_axml(&AxNode::new(
+        "selector",
+        vec![],
+        vec![AxNode::new(
+            "item",
+            vec![],
+            vec![AxNode::new(
+                "shape",
+                vec![apkfix::a(true, "shape", AxVal::Int(0))],
+                vec![
+                    AxNode::new(
+                        "solid",
+                        vec![apkfix::a(true, "color", AxVal::Ref(0x0106_000b))],
+                        vec![],
+                    ),
+                    AxNode::new("size", vec![apkfix::a(true, "height", px(6))], vec![]),
+                ],
+            )],
+        )],
+    ));
+    let anim_xml = apkfix::build_axml(&AxNode::new(
+        "selector",
+        vec![],
+        vec![AxNode::new(
+            "item",
+            vec![],
+            vec![AxNode::new(
+                "objectAnimator",
+                vec![
+                    apkfix::a(true, "propertyName", AxVal::Str("translationZ".to_string())),
+                    apkfix::a(true, "duration", AxVal::Int(100)),
+                    apkfix::a(true, "valueTo", AxVal::Int(0)),
+                ],
+                vec![],
+            )],
+        )],
+    ));
+    let space_layout = apkfix::build_axml(&AxNode::new(
+        "LinearLayout",
+        vec![],
+        vec![AxNode::new("android.widget.Space", vec![], vec![])],
+    ));
+
+    let mut arsc = apkfix::ArscFix::new();
+    let sel_id = arsc.add_drawable_file("tab_indicator");
+    let anim_id = arsc.add_file("animator", "btn_state");
+    let layout_id = arsc.add_layout_file("with_space");
+    let mut zip = apkfix::ZipFix::new();
+    zip.add(
+        "AndroidManifest.xml",
+        apkfix::build_manifest_axml("com.test.combo", "Main"),
+    );
+    zip.add("resources.arsc", arsc.build());
+    zip.add("res/drawable/tab_indicator.xml", selector_xml);
+    zip.add("res/animator/btn_state.xml", anim_xml);
+    zip.add("res/layout/with_space.xml", space_layout);
+
+    let mut vm = Engine::new(vec![], VmConfig::default());
+    let apk = rd_apk::Apk::from_bytes(zip.build()).expect("APK sintético parseia");
+    vm.set_resources(apk);
+    let ctx = vm
+        .heap
+        .alloc_instance("Landroid/content/Context;".into(), vec![])
+        .unwrap();
+
+    let get_sig = "(I)Landroid/graphics/drawable/Drawable;";
+    let sel_val = vm
+        .invoke_instance(ctx, "getDrawable", get_sig, &[Value::Int(sel_id as i32)])
+        .unwrap();
+    let Value::Obj(sel) = sel_val else {
+        panic!("expected StateListDrawable");
+    };
+    assert_eq!(
+        vm.heap.class_of(sel).unwrap(),
+        "Landroid/graphics/drawable/StateListDrawable;"
+    );
+    let cnt = vm
+        .invoke_instance(sel, "getStateCount", "()I", &[])
+        .unwrap();
+    assert_eq!(cnt, Value::Int(1));
+
+    let inf_cls = "Landroid/animation/AnimatorInflater;";
+    let load_sig = "(Landroid/content/Context;I)Landroid/animation/StateListAnimator;";
+    let load_args = [Value::Obj(ctx), Value::Int(anim_id as i32)];
+    let sla_val = vm
+        .invoke_static(inf_cls, "loadStateListAnimator", load_sig, &load_args)
+        .unwrap();
+    let Value::Obj(sla) = sla_val else {
+        panic!("expected StateListAnimator");
+    };
+    assert_eq!(
+        vm.heap.class_of(sla).unwrap(),
+        "Landroid/animation/StateListAnimator;"
+    );
+    let missing_args = [Value::Obj(ctx), Value::Int(0)];
+    let err = vm
+        .invoke_static(inf_cls, "loadStateListAnimator", load_sig, &missing_args)
+        .unwrap_err();
+    assert!(matches!(err, rd_vm::VmExit::Exception(_)));
+
+    let root = rd_vm::inflate::inflate_resource(&mut vm, layout_id).unwrap();
+    assert_eq!(
+        vm.heap.class_of(root).unwrap(),
+        "Landroid/widget/LinearLayout;"
+    );
+    let space = "Landroid/widget/Space;";
+    assert!(vm.cp.is_subtype(space, "Landroid/view/View;"));
 }
