@@ -649,6 +649,9 @@ pub fn instance_intrinsic(
     ) {
         return installer_intrinsic(vm, recv_class, name, recv, args);
     }
+    if recv_class == PACKAGE_INFO && name == "<init>" {
+        return Ok(Some(Value::Null));
+    }
     if recv_class == PACKAGE_INFO && name == "getLongVersionCode" {
         return Ok(Some(match vm.heap.get_field(recv, "rd_long_version") {
             Ok(v @ Value::Long(_)) => v,

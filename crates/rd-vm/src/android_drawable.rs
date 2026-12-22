@@ -790,6 +790,9 @@ pub fn instance_intrinsic(
         }
         ("getIntrinsicWidth" | "getIntrinsicHeight", _) => Value::Int(-1),
         ("getMinimumWidth" | "getMinimumHeight", _) => Value::Int(0),
+        ("getOpticalInsets", "()Landroid/graphics/Insets;") => {
+            Value::Obj(crate::graphics::new_platform_insets(vm, [0; 4])?)
+        }
         ("getOpacity", _) => {
             if kind.ends_with("ColorDrawable;") {
                 if !matches!(

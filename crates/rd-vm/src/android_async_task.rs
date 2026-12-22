@@ -227,7 +227,13 @@ fn run_task(vm: &mut Engine, recv: ObjRef, params: Value) -> Result<Value, VmExi
             let _ = invoke_optional(vm, recv, "onCancelled", "()V", &[])?;
         }
     } else {
-        let _ = invoke_optional(vm, recv, "onPostExecute", "(Ljava/lang/Object;)V", &[result])?;
+        let _ = invoke_optional(
+            vm,
+            recv,
+            "onPostExecute",
+            "(Ljava/lang/Object;)V",
+            &[result],
+        )?;
     }
     Ok(Value::Obj(recv))
 }
