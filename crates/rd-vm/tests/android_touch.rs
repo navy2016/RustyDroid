@@ -294,6 +294,24 @@ fn layered_editor_rejects_dex_interception_or_consumption_without_up() {
 }
 
 #[test]
+fn layered_editor_probes_points_before_a_single_down() {
+    let points = [(16, 43), (71, 43), (90, 43)];
+    for (intercept, consume, calls) in [(false, false, 4), (true, false, 1), (false, true, 3)] {
+        let (mut e, editor, _, _) = layered_editor(intercept, consume);
+        let start = e.fw.clock();
+        let point = e.tap_layered_editor_at_points(editor, &points).unwrap();
+        let accepted = !intercept && !consume;
+        assert_eq!(point, accepted.then_some((71, 43)));
+        assert_eq!(clicks_of(&e), calls);
+        assert_eq!(e.fw.clock() - start, if accepted { 16 } else { 0 });
+        assert_eq!(
+            e.invoke_instance(editor, "isFocused", "()Z", &[]).unwrap(),
+            Value::Int(i32::from(accepted))
+        );
+    }
+}
+
+#[test]
 fn layered_editor_rejects_leaf_listener_and_background_before_dispatch() {
     let (mut e, editor, inner, label) = layered_editor(false, false);
     let start = e.fw.clock();

@@ -374,72 +374,53 @@ impl AgentSession {
         }
         let px = ((left + right) / 2) as i32;
         let py = ((top + bottom) / 2) as i32;
-        let mut tap_x = px;
-        let mut tap_y = py;
-        let mut actual = self.require_engine()?.view_at_point(tap_x, tap_y);
-        if !actual.as_ref().is_some_and(|hit| hit.view_ref == n.view_ref) {
-            // 中心点被工具栏等兄弟窗口覆盖时，仍可在目标剩余区域发送输入。
-            let x_left = left as i32;
-            let x_right = right.saturating_sub(1) as i32;
-            let y_bottom = bottom.saturating_sub(1) as i32;
-            for (candidate_x, candidate_y) in [
-                (tap_x, y_bottom),
-                (x_left, y_bottom),
-                (x_right, y_bottom),
-                (x_left, py),
-                (x_right, py),
-            ] {
-                if (candidate_x, candidate_y) == (px, py) {
-                    continue;
-                }
-                if let Some(hit) = self
-                    .require_engine()?
-                    .view_at_point(candidate_x, candidate_y)
-                {
-                    if hit.view_ref == n.view_ref {
-                        tap_x = candidate_x;
-                        tap_y = candidate_y;
-                        actual = Some(hit);
-                        break;
-                    }
-                }
-            }
-        }
-        let occluded = actual.as_ref().is_none_or(|hit| {
-            hit.view_ref != n.view_ref
-                || hit.enabled != n.enabled
-                || hit.clickable != n.clickable
-                || hit.checkable != n.checkable
-                || hit.checked != n.checked
-                || hit.visibility != n.visibility
-                || hit.resource_id != n.resource_id
-                || hit.class != n.class
-                || hit.bounds != n.bounds
-                || hit.text != n.text
+        let left = left as i32;
+        let right = (right - 1) as i32;
+        let bottom = (bottom - 1) as i32;
+        let points = [
+            (px, py),
+            (px, bottom),
+            (left, bottom),
+            (right, bottom),
+            (left, py),
+            (right, py),
+        ];
+        let vm = self.require_engine()?;
+        let direct = points.into_iter().find(|&(x, y)| {
+            vm.view_at_point(x, y).is_some_and(|hit| {
+                hit.view_ref == n.view_ref
+                    && hit.enabled == n.enabled
+                    && hit.clickable == n.clickable
+                    && hit.checkable == n.checkable
+                    && hit.checked == n.checked
+                    && hit.visibility == n.visibility
+                    && hit.resource_id == n.resource_id
+                    && hit.class == n.class
+                    && hit.bounds == n.bounds
+                    && hit.text == n.text
+            })
         });
-        let dispatched = if occluded {
-            if !actual.as_ref().is_some_and(|hit| hit.transparent_layout)
-                || !self
-                    .require_engine()?
-                    .tap_layered_editor(n.view_ref, tap_x, tap_y)
-                    .map_err(vm_exit_to_rd)?
-            {
+        let (tap_x, tap_y, dispatched) = if let Some((x, y)) = direct {
+            (x, y, vm.touch_app(x, y).map_err(vm_exit_to_rd)?)
+        } else {
+            let Some((x, y)) = vm
+                .tap_layered_editor_at_points(n.view_ref, &points)
+                .map_err(vm_exit_to_rd)?
+            else {
                 return Err(agent_error(
                     "TARGET_OCCLUDED",
-                    "target center resolves to another view/window",
+                    "no candidate point reaches the selected view",
                     Some("inspect the active dialog or select the foreground view"),
                 ));
-            }
+            };
             // 编辑框已通过 DOWN/UP 获得焦点，不代表执行了点击监听器。
-            false
-        } else {
-            self.require_engine()?
-                .touch_app(tap_x, tap_y)
-                .map_err(vm_exit_to_rd)?
+            (x, y, false)
         };
-        Ok(ToolResult::json(
-            &serde_json::json!({"tapped":[tap_x,tap_y],"target":node_json(n),"listener_acionado":dispatched}),
-        ))
+        Ok(ToolResult::json(&serde_json::json!({
+            "tapped": [tap_x, tap_y],
+            "target": node_json(n),
+            "listener_acionado": dispatched,
+        })))
     }
     fn tool_wait_for_view(
         &mut self,

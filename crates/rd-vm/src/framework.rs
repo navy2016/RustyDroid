@@ -7392,10 +7392,10 @@ impl Engine {
 
     pub(crate) fn passive_layer(&self, v: ObjRef) -> bool {
         self.transparent_layout(v)
-            && matches!(
-                self.heap.class_of(v),
-                Ok(FRAMELAYOUT | "Landroidx/coordinatorlayout/widget/CoordinatorLayout;")
-            )
+            && self.heap.class_of(v).is_ok_and(|class| {
+                self.cp.find_class(class).is_none()
+                    || property_int(self, v, "rd_layer_clear", 0) == 1
+            })
             && self.has_no_tap_handler(v)
             && property_int(self, v, "LongClickable", 0) == 0
     }

@@ -459,6 +459,136 @@ fn structured_editor_tap_checks_overlay_and_token_before_focusing() {
 }
 
 #[test]
+fn structured_editor_tap_checks_nested_foreground_before_using_the_exposed_strip() {
+    use rd_vm::framework::HostObj;
+    let _guard = SESSION_LOCK.lock().unwrap();
+    let mut s = AgentSession::new();
+    let mut e = Engine::new(vec![], VmConfig::default());
+    let mut alloc = |class: &str| {
+        let v = e.heap.alloc_instance(class.into(), vec![]).unwrap();
+        e.attach_host_state(class, v).unwrap();
+        v
+    };
+    let activity = alloc("Landroid/app/Activity;");
+    let root = alloc("Landroid/widget/FrameLayout;");
+    let stack = alloc("Landroid/widget/FrameLayout;");
+    let background = alloc("Landroid/widget/TextView;");
+    let editor = alloc("Landroid/widget/EditText;");
+    let outer = alloc("Landroidx/coordinatorlayout/widget/CoordinatorLayout;");
+    let bar = alloc("Landroid/widget/TextView;");
+    let inner = alloc("Landroidx/coordinatorlayout/widget/CoordinatorLayout;");
+    let button = alloc("Landroid/widget/CheckBox;");
+    e.fw.current_activity = Some(activity);
+    for (parent, child) in [
+        (root, stack),
+        (stack, background),
+        (stack, editor),
+        (stack, outer),
+        (outer, bar),
+        (outer, inner),
+        (inner, button),
+    ] {
+        rd_vm::framework::attach_child_public(&mut e, parent, child).unwrap();
+    }
+    e.invoke_instance(
+        activity,
+        "setContentView",
+        "(Landroid/view/View;)V",
+        &[Value::Obj(root)],
+    )
+    .unwrap();
+    for (v, top, width, height) in [
+        (root, 0, 720, 1440),
+        (stack, 0, 720, 1440),
+        (background, 0, 720, 1440),
+        (editor, 64, 720, 48),
+        (outer, 0, 720, 1440),
+        (bar, 0, 720, 112),
+        (inner, 0, 720, 1440),
+        (button, 0, 98, 98),
+    ] {
+        let Some(HostObj::View { x, y, w, h, .. }) = e.fw.objects.get_mut(&v) else {
+            panic!("expected view");
+        };
+        (*x, *y, *w, *h) = (0, top, width, height);
+    }
+    let start = e.fw.clock();
+    s.running.engine = Some(e);
+    let query = serde_json::json!({"class":"android.widget.EditText"});
+    let (blocked, err) = call(&mut s, "tap_view", query.clone());
+    assert!(err, "{blocked}");
+    assert_eq!(blocked["code"], "TARGET_OCCLUDED");
+    let e = s.running.engine.as_mut().unwrap();
+    assert_eq!(e.fw.clock(), start);
+    assert_eq!(
+        e.invoke_instance(editor, "isFocused", "()Z", &[]).unwrap(),
+        Value::Int(0)
+    );
+    if let Some(HostObj::View { h, .. }) = e.fw.objects.get_mut(&bar) {
+        *h = 98;
+    }
+    // 中心和底部的最上层命中相同，只有底部避开了第二层的工具栏。
+    for y in [88, 111] {
+        assert_eq!(e.view_at_point(360, y).unwrap().view_ref, inner);
+    }
+    let (tap, err) = call(&mut s, "tap_view", query);
+    assert!(!err, "{tap}");
+    assert_eq!(tap["tapped"], serde_json::json!([360, 111]));
+    assert_eq!(tap["listener_acionado"], false);
+    let e = s.running.engine.as_mut().unwrap();
+    assert_eq!(e.fw.clock() - start, 16);
+    assert_eq!(
+        e.invoke_instance(editor, "isFocused", "()Z", &[]).unwrap(),
+        Value::Int(1)
+    );
+}
+
+#[test]
+fn structured_tap_uses_a_direct_edge_hit_for_a_partially_covered_checkbox() {
+    use rd_vm::framework::HostObj;
+    let _guard = SESSION_LOCK.lock().unwrap();
+    let mut s = AgentSession::new();
+    let mut e = Engine::new(vec![], VmConfig::default());
+    let mut alloc = |class: &str| {
+        let v = e.heap.alloc_instance(class.into(), vec![]).unwrap();
+        e.attach_host_state(class, v).unwrap();
+        v
+    };
+    let activity = alloc("Landroid/app/Activity;");
+    let root = alloc("Landroid/widget/FrameLayout;");
+    let target = alloc("Landroid/widget/CheckBox;");
+    let cover = alloc("Landroid/widget/TextView;");
+    e.fw.current_activity = Some(activity);
+    for child in [target, cover] {
+        rd_vm::framework::attach_child_public(&mut e, root, child).unwrap();
+    }
+    e.invoke_instance(
+        activity,
+        "setContentView",
+        "(Landroid/view/View;)V",
+        &[Value::Obj(root)],
+    )
+    .unwrap();
+    for v in [root, target, cover] {
+        let Some(HostObj::View { x, y, w, h, .. }) = e.fw.objects.get_mut(&v) else {
+            panic!("expected view");
+        };
+        (*x, *y, *w, *h) = (0, 0, 100, if v == cover { 34 } else { 48 });
+    }
+    s.running.engine = Some(e);
+    let query = serde_json::json!({"class":"CheckBox","checked":false});
+    let (tap, err) = call(&mut s, "tap_view", query);
+    assert!(!err, "{tap}");
+    assert_eq!(tap["tapped"], serde_json::json!([50, 47]));
+    assert_eq!(tap["target"]["checked"], false);
+    let e = s.running.engine.as_mut().unwrap();
+    assert_eq!(
+        e.invoke_instance(target, "isChecked", "()Z", &[]).unwrap(),
+        Value::Int(1)
+    );
+}
+
+#[test]
 fn structured_zero_timeout_respects_zero_wait_policy_without_advancing_time() {
     let _guard = SESSION_LOCK.lock().unwrap();
     let mut s = AgentSession::new();
