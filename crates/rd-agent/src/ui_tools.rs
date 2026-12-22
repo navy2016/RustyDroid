@@ -374,7 +374,37 @@ impl AgentSession {
         }
         let px = ((left + right) / 2) as i32;
         let py = ((top + bottom) / 2) as i32;
-        let actual = self.require_engine()?.view_at_point(px, py);
+        let mut tap_x = px;
+        let mut tap_y = py;
+        let mut actual = self.require_engine()?.view_at_point(tap_x, tap_y);
+        if !actual.as_ref().is_some_and(|hit| hit.view_ref == n.view_ref) {
+            // 中心点被工具栏等兄弟窗口覆盖时，仍可在目标剩余区域发送输入。
+            let x_left = left as i32;
+            let x_right = right.saturating_sub(1) as i32;
+            let y_bottom = bottom.saturating_sub(1) as i32;
+            for (candidate_x, candidate_y) in [
+                (tap_x, y_bottom),
+                (x_left, y_bottom),
+                (x_right, y_bottom),
+                (x_left, py),
+                (x_right, py),
+            ] {
+                if (candidate_x, candidate_y) == (px, py) {
+                    continue;
+                }
+                if let Some(hit) = self
+                    .require_engine()?
+                    .view_at_point(candidate_x, candidate_y)
+                {
+                    if hit.view_ref == n.view_ref {
+                        tap_x = candidate_x;
+                        tap_y = candidate_y;
+                        actual = Some(hit);
+                        break;
+                    }
+                }
+            }
+        }
         let occluded = actual.as_ref().is_none_or(|hit| {
             hit.view_ref != n.view_ref
                 || hit.enabled != n.enabled
@@ -388,10 +418,10 @@ impl AgentSession {
                 || hit.text != n.text
         });
         let dispatched = if occluded {
-            if !actual.is_some_and(|hit| hit.transparent_layout)
+            if !actual.as_ref().is_some_and(|hit| hit.transparent_layout)
                 || !self
                     .require_engine()?
-                    .tap_layered_editor(n.view_ref, px, py)
+                    .tap_layered_editor(n.view_ref, tap_x, tap_y)
                     .map_err(vm_exit_to_rd)?
             {
                 return Err(agent_error(
@@ -404,11 +434,11 @@ impl AgentSession {
             false
         } else {
             self.require_engine()?
-                .touch_app(px, py)
+                .touch_app(tap_x, tap_y)
                 .map_err(vm_exit_to_rd)?
         };
         Ok(ToolResult::json(
-            &serde_json::json!({"tapped":[px,py],"target":node_json(n),"listener_acionado":dispatched}),
+            &serde_json::json!({"tapped":[tap_x,tap_y],"target":node_json(n),"listener_acionado":dispatched}),
         ))
     }
     fn tool_wait_for_view(

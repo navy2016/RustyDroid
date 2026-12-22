@@ -649,7 +649,7 @@ pub fn instance_intrinsic(
     ) {
         return installer_intrinsic(vm, recv_class, name, recv, args);
     }
-    if recv_class == PACKAGE_INFO && name == "<init>" {
+    if matches!(recv_class, PACKAGE_INFO | APP_INFO) && name == "<init>" {
         return Ok(Some(Value::Null));
     }
     if recv_class == PACKAGE_INFO && name == "getLongVersionCode" {
