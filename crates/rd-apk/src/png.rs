@@ -14,6 +14,13 @@ pub struct Image {
     pub argb: Vec<u32>,
 }
 
+// 编译后 Android Nine-Patch（`.9.png`）图像及 `npTc` chunk 中的内容内边距（left, top, right, bottom）。
+#[derive(Clone, Debug)]
+pub struct NinePatch {
+    pub image: Image,
+    pub padding: [i32; 4],
+}
+
 fn invalid(reason: &str) -> RdError {
     RdError::invalid_format(format!("PNG: {reason}"))
 }
@@ -75,6 +82,42 @@ fn unfilter(row: &mut [u8], prev: &[u8], step: usize, filter: u8) -> RdResult<()
 }
 
 pub fn decode(bytes: &[u8]) -> RdResult<Image> {
+    let (image, nine_patch) = decode_inner(bytes, false)?;
+    if nine_patch.is_some() {
+        return Err(unsupported("animation or nine-patch"));
+    }
+    Ok(image)
+}
+
+pub fn decode_nine_patch(bytes: &[u8]) -> RdResult<NinePatch> {
+    let (image, padding) = decode_inner(bytes, true)?;
+    Ok(NinePatch {
+        image,
+        padding: padding.unwrap_or([0; 4]),
+    })
+}
+
+fn parse_nptc(data: &[u8]) -> RdResult<[i32; 4]> {
+    if data.len() < 32 {
+        return Err(invalid("truncated npTc chunk"));
+    }
+    let nx = usize::from(data[1]);
+    let ny = usize::from(data[2]);
+    let nc = usize::from(data[3]);
+    let expected = 32usize
+        .checked_add(nx.saturating_add(ny).saturating_add(nc).saturating_mul(4))
+        .ok_or_else(|| invalid("npTc chunk size overflow"))?;
+    if data.len() != expected {
+        return Err(invalid("invalid npTc chunk length"));
+    }
+    let left = i32::from_be_bytes([data[12], data[13], data[14], data[15]]).max(0);
+    let right = i32::from_be_bytes([data[16], data[17], data[18], data[19]]).max(0);
+    let top = i32::from_be_bytes([data[20], data[21], data[22], data[23]]).max(0);
+    let bottom = i32::from_be_bytes([data[24], data[25], data[26], data[27]]).max(0);
+    Ok([left, top, right, bottom])
+}
+
+fn decode_inner(bytes: &[u8], allow_nine_patch: bool) -> RdResult<(Image, Option<[i32; 4]>)> {
     if bytes.len() > MAX_FILE_BYTES {
         return Err(invalid("input exceeds budget"));
     }
@@ -105,6 +148,7 @@ pub fn decode(bytes: &[u8]) -> RdResult<Image> {
     };
     let mut palette: &[u8] = &[];
     let mut alpha: &[u8] = &[];
+    let mut nine_patch_padding: Option<[i32; 4]> = None;
     let mut compressed = Vec::new();
     let mut started = false;
     let mut ended = false;
@@ -140,7 +184,16 @@ pub fn decode(bytes: &[u8]) -> RdResult<Image> {
             b"IHDR" | b"PLTE" | b"tRNS" | b"IDAT" | b"IEND" => {
                 return Err(invalid("misplaced or repeated chunk"));
             }
-            b"acTL" | b"npTc" => return Err(unsupported("animation or nine-patch")),
+            b"acTL" => return Err(unsupported("animation or nine-patch")),
+            b"npTc" => {
+                if !allow_nine_patch {
+                    return Err(unsupported("animation or nine-patch"));
+                }
+                if nine_patch_padding.is_some() {
+                    return Err(invalid("repeated npTc chunk"));
+                }
+                nine_patch_padding = Some(parse_nptc(data)?);
+            }
             _ if kind[0].is_ascii_uppercase() => return Err(unsupported("critical chunk")),
             _ => {}
         }
@@ -191,11 +244,14 @@ pub fn decode(bytes: &[u8]) -> RdResult<Image> {
         }
         prev.copy_from_slice(row);
     }
-    Ok(Image {
-        width,
-        height,
-        argb,
-    })
+    Ok((
+        Image {
+            width,
+            height,
+            argb,
+        },
+        nine_patch_padding,
+    ))
 }
 
 #[cfg(test)]
@@ -275,5 +331,34 @@ mod tests {
         }
         png[20] ^= 1;
         assert!(decode(&png).is_err());
+    }
+
+    #[test]
+    fn nine_patch_chunk_decodes_padding_and_stays_rejected_by_static_decode() {
+        let mut png = SIGNATURE.to_vec();
+        let mut header = 2u32.to_be_bytes().to_vec();
+        header.extend(2u32.to_be_bytes());
+        header.extend([8, 4, 0, 0, 0]);
+        append(&mut png, b"IHDR", &header);
+        let mut nptc = vec![0u8; 32 + (2 + 2 + 1) * 4];
+        nptc[1] = 2;
+        nptc[2] = 2;
+        nptc[3] = 1;
+        nptc[12..16].copy_from_slice(&4i32.to_be_bytes());
+        nptc[16..20].copy_from_slice(&5i32.to_be_bytes());
+        nptc[20..24].copy_from_slice(&6i32.to_be_bytes());
+        nptc[24..28].copy_from_slice(&7i32.to_be_bytes());
+        append(&mut png, b"npTc", &nptc);
+        let rows = [0, 10, 200, 20, 255, 0, 30, 128, 40, 255];
+        let mut encoder = ZlibEncoder::new(Vec::new(), Compression::fast());
+        encoder.write_all(&rows).unwrap();
+        append(&mut png, b"IDAT", &encoder.finish().unwrap());
+        append(&mut png, b"IEND", &[]);
+
+        assert!(decode(&png).is_err());
+        let np = decode_nine_patch(&png).unwrap();
+        assert_eq!(np.padding, [4, 6, 5, 7]);
+        assert_eq!((np.image.width, np.image.height), (2, 2));
+        assert_eq!(np.image.argb[0], 0xc80a_0a0a);
     }
 }

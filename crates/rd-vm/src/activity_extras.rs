@@ -169,8 +169,35 @@ pub(crate) fn instance_intrinsic(
         });
     }
     let receiver_class = vm.heap.class_of(recv)?.to_string();
-    let activity_window_callback = mref_class == "Landroid/view/Window$Callback;"
-        && vm.cp.is_subtype(&receiver_class, "Landroid/app/Activity;");
+    let is_window_cb = mref_class == "Landroid/view/Window$Callback;";
+    let activity_window_callback =
+        is_window_cb && vm.cp.is_subtype(&receiver_class, "Landroid/app/Activity;");
+    let dialog_window_callback =
+        is_window_cb && vm.cp.is_subtype(&receiver_class, "Landroid/app/Dialog;");
+    if dialog_window_callback {
+        // Dialog 同样实现 Window.Callback，只转发接口方法，不暴露 Activity 专属方法。
+        return Ok(Some(match (name, sig) {
+            ("onWindowFocusChanged", "(Z)V")
+            | ("onAttachedToWindow" | "onDetachedFromWindow" | "onContentChanged", "()V")
+            | ("onPanelClosed", "(ILandroid/view/Menu;)V")
+            | ("onCreatePanelView", "(I)Landroid/view/View;")
+            | ("onWindowAttributesChanged", "(Landroid/view/WindowManager$LayoutParams;)V")
+            | ("onActionModeStarted" | "onActionModeFinished", "(Landroid/view/ActionMode;)V") => {
+                Value::Null
+            }
+            ("onCreatePanelMenu", "(ILandroid/view/Menu;)Z")
+            | ("onPreparePanel", "(ILandroid/view/View;Landroid/view/Menu;)Z")
+            | ("onMenuItemSelected", "(ILandroid/view/MenuItem;)Z")
+            | ("onMenuOpened", "(ILandroid/view/Menu;)Z")
+            | ("dispatchKeyEvent" | "dispatchKeyShortcutEvent", "(Landroid/view/KeyEvent;)Z")
+            | (
+                "dispatchTouchEvent" | "dispatchTrackballEvent" | "dispatchGenericMotionEvent",
+                "(Landroid/view/MotionEvent;)Z",
+            )
+            | ("onSearchRequested", "()Z") => Value::Int(0),
+            _ => return Ok(None),
+        }));
+    }
     if mref_class != "Landroid/app/Activity;" && !activity_window_callback {
         return Ok(None);
     }

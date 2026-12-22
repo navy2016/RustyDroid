@@ -452,6 +452,34 @@ fn m8_dialog_window_callback_belongs_to_the_dialog_until_replaced_or_cleared() {
 }
 
 #[test]
+fn m8_dialog_window_callback_handles_interface_methods_without_exposing_activity_api() {
+    const CHILD: &str = "Ltest/DialogCb;";
+    const CALLBACK: &str = "Landroid/view/Window$Callback;";
+    let mut b = DexBuilder::new();
+    b.class(CHILD, DIALOG);
+    let caller = b.class("Ltest/Caller;", "Ljava/lang/Object;");
+    let void_p = b.proto_idx("V", vec![]);
+    let on_content = b.method_idx(CALLBACK, void_p, "onContentChanged");
+    let mut code = op35c(0x72, 1, on_content, [0, 0, 0, 0, 0]);
+    code.extend(op10x(0x0E));
+    b.direct(
+        caller,
+        "notifyContent",
+        "V",
+        vec![CALLBACK],
+        ACC_PUBLIC | ACC_STATIC,
+        Some(b.code(1, 1, 1, code)),
+    );
+    let mut e = engine_of(&b);
+    let dialog = obj(&mut e, CHILD);
+    let sig = "(Landroid/view/Window$Callback;)V";
+    let res = e.invoke_static("Ltest/Caller;", "notifyContent", sig, &[Value::Obj(dialog)]);
+    assert_eq!(res.unwrap(), Value::Null);
+    let act_only = e.invoke_instance(dialog, "getActionBar", "()Landroid/app/ActionBar;", &[]);
+    assert!(matches!(act_only, Err(VmExit::Error(err)) if err.code == "NOT_FOUND"));
+}
+
+#[test]
 fn m8_alert_dialog_builder_show() {
     let mut e = engine();
     let b = obj(&mut e, ALERT_BUILDER);

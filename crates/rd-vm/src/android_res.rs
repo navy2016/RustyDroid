@@ -2102,6 +2102,84 @@ mod tests {
         png
     }
 
+    fn nine_patch_png() -> Vec<u8> {
+        let mut png = b"\x89PNG\r\n\x1a\n".to_vec();
+        let mut chunk = |kind: &[u8; 4], data: &[u8]| {
+            png.extend((data.len() as u32).to_be_bytes());
+            let start = png.len();
+            png.extend(kind);
+            png.extend(data);
+            png.extend(rd_apk::zip::crc32(&png[start..]).to_be_bytes());
+        };
+        chunk(b"IHDR", &[0, 0, 0, 2, 0, 0, 0, 1, 8, 3, 0, 0, 0]);
+        chunk(b"PLTE", &[255, 0, 0, 0, 0, 255]);
+        let mut nptc = vec![0u8; 32];
+        nptc[12..16].copy_from_slice(&3i32.to_be_bytes());
+        nptc[16..20].copy_from_slice(&4i32.to_be_bytes());
+        nptc[20..24].copy_from_slice(&5i32.to_be_bytes());
+        nptc[24..28].copy_from_slice(&6i32.to_be_bytes());
+        chunk(b"npTc", &nptc);
+        chunk(b"IDAT", &[120, 156, 99, 96, 96, 4, 0, 0, 4, 0, 2]);
+        chunk(b"IEND", &[]);
+        png
+    }
+
+    #[test]
+    fn nine_patch_selector_drawable_loads_padding_and_intrinsic_size() {
+        use rd_testsupport::apkfix::{self, AxNode, AxVal};
+        let np_path = "res/thumb.9.png";
+        let sel_path = "res/thumb_sel.xml";
+        let mut arsc = ArscFix::new();
+        let np_id = arsc.add_file_path("drawable", "thumb", np_path.into());
+        let sel_id = arsc.add_file_path("drawable", "thumb_sel", sel_path.into());
+        let sel_xml = apkfix::build_axml(&AxNode::new(
+            "selector",
+            vec![],
+            vec![AxNode::new(
+                "item",
+                vec![apkfix::a(true, "drawable", AxVal::Ref(np_id))],
+                vec![],
+            )],
+        ));
+        let extras = vec![(np_path, nine_patch_png()), (sel_path, sel_xml)];
+        let apk = build_apk("com.test", "LMain;", arsc.build(), extras);
+        let mut vm = Engine::new(vec![], Default::default());
+        vm.set_resources(rd_apk::Apk::from_bytes(apk).unwrap());
+        let ctx = "Landroid/content/Context;";
+        let context = vm.heap.alloc_instance(ctx.into(), vec![]).unwrap();
+        let sig = "(I)Landroid/graphics/drawable/Drawable;";
+        let got = vm
+            .invoke_instance(context, "getDrawable", sig, &[Value::Int(sel_id as i32)])
+            .unwrap();
+        let Value::Obj(sel) = got else {
+            panic!("missing selector drawable");
+        };
+        let child_sig = "(I)Landroid/graphics/drawable/Drawable;";
+        let child_val = vm
+            .invoke_instance(sel, "getStateDrawable", child_sig, &[Value::Int(0)])
+            .unwrap();
+        let Value::Obj(np) = child_val else {
+            panic!("missing nine-patch child");
+        };
+        let class = vm.heap.class_of(np).unwrap();
+        assert_eq!(class, crate::android_drawable::NINE_PATCH_DRAWABLE);
+        let width = vm.invoke_instance(np, "getIntrinsicWidth", "()I", &[]);
+        assert_eq!(width.unwrap(), Value::Int(2));
+        let rect = vm
+            .heap
+            .alloc_instance("Landroid/graphics/Rect;".into(), vec![])
+            .unwrap();
+        let pad_sig = "(Landroid/graphics/Rect;)Z";
+        let padded = vm
+            .invoke_instance(np, "getPadding", pad_sig, &[Value::Obj(rect)])
+            .unwrap();
+        assert_eq!(padded, Value::Int(1));
+        for (field, expected) in [("left", 3), ("top", 5), ("right", 4), ("bottom", 6)] {
+            let got = vm.heap.get_field(rect, field).unwrap();
+            assert_eq!(got, Value::Int(expected));
+        }
+    }
+
     #[test]
     fn indexed_png_drawable_reads_and_rasterizes_alpha_in_bounds() {
         let path = "res/icon.png";
@@ -2313,13 +2391,40 @@ fn png_drawable(vm: &mut Engine, id: i32, path: &str) -> Result<Value, VmExit> {
     if entry.compressed_size > limit || entry.uncompressed_size > limit {
         return Err(crate::err::vm_error("LIMIT_EXCEEDED", "PNG entry too large").into());
     }
-    let image = zip
+    let bytes = zip
         .read_entry(entry)
-        .and_then(|bytes| rd_apk::png::decode(&bytes))
+        .map_err(|e| crate::err::vm_error(&e.code, format!("{path}: {}", e.cause)))?;
+    if path.ends_with(".9.png") {
+        let np = rd_apk::png::decode_nine_patch(&bytes)
+            .map_err(|e| crate::err::vm_error(&e.code, format!("{path}: {}", e.cause)))?;
+        let (width, height) = (np.image.width as i32, np.image.height as i32);
+        let bitmap = crate::graphics::png_bitmap(vm, np.image)?;
+        return nine_patch_drawable(vm, bitmap, width, height, np.padding);
+    }
+    let image = rd_apk::png::decode(&bytes)
         .map_err(|e| crate::err::vm_error(&e.code, format!("{path}: {}", e.cause)))?;
     let (width, height) = (image.width as i32, image.height as i32);
     let bitmap = crate::graphics::png_bitmap(vm, image)?;
     bitmap_drawable(vm, bitmap, width, height)
+}
+
+fn nine_patch_drawable(
+    vm: &mut Engine,
+    bitmap: ObjRef,
+    width: i32,
+    height: i32,
+    padding: [i32; 4],
+) -> Result<Value, VmExit> {
+    let class = crate::android_drawable::NINE_PATCH_DRAWABLE;
+    let d = vm.heap.alloc_instance(class.into(), vec![])?;
+    put(vm, d, "rd_bitmap", Value::Obj(bitmap))?;
+    put(vm, d, "rd_iw", Value::Int(width))?;
+    put(vm, d, "rd_ih", Value::Int(height))?;
+    let fields = ["rd_pad_l", "rd_pad_t", "rd_pad_r", "rd_pad_b"];
+    for (field, val) in fields.iter().zip(padding) {
+        put(vm, d, field, Value::Int(val))?;
+    }
+    Ok(Value::Obj(d))
 }
 
 pub(crate) fn bitmap_drawable(
