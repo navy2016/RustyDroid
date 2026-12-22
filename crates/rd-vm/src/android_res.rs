@@ -837,7 +837,7 @@ pub(crate) fn value_of(vm: &Engine, id: i32) -> Result<ResolvedValue, VmExit> {
     Err(not_found(id))
 }
 
-fn dimension_px(vm: &Engine, v: &ResolvedValue, id: i32) -> Result<f32, VmExit> {
+pub(crate) fn dimension_px(vm: &Engine, v: &ResolvedValue, id: i32) -> Result<f32, VmExit> {
     let d = device();
     let density = d.dpi as f32 / 160.0;
     Ok(match v {
@@ -1129,7 +1129,11 @@ fn write_theme_style_ids(vm: &mut Engine, theme: ObjRef, ids: &[u32]) -> Result<
     put(vm, theme, "rd_theme_stack", Value::Obj(arr))
 }
 
-fn style_attribute_in(vm: &Engine, styles: &[u32], attr_id: u32) -> Option<ResolvedValue> {
+pub(crate) fn style_attribute_in(
+    vm: &Engine,
+    styles: &[u32],
+    attr_id: u32,
+) -> Option<ResolvedValue> {
     let arsc = vm.fw.resources.as_ref()?.arsc.as_ref()?;
     for &style_id in styles {
         if let Some(value) = arsc.resolve_style_attribute(style_id, attr_id) {

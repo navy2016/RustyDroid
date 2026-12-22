@@ -2560,11 +2560,13 @@ pub(crate) fn builtin_hierarchy(class: &str) -> Option<&'static [&'static str]> 
         | "Landroid/animation/FloatEvaluator;"
         | "Landroid/animation/ArgbEvaluator;"
         | "Landroid/animation/AnimatorListenerAdapter;"
+        | "Landroid/animation/AnimatorSet$Builder;"
+        | "Landroid/animation/StateListAnimator;"
         | "Landroid/util/Property;" => Some(OBJECT),
         "Landroid/util/IntProperty;" | "Landroid/util/FloatProperty;" => {
             Some(&["Landroid/util/Property;", "Ljava/lang/Object;"])
         }
-        "Landroid/animation/ValueAnimator;" => {
+        "Landroid/animation/ValueAnimator;" | "Landroid/animation/AnimatorSet;" => {
             Some(&["Landroid/animation/Animator;", "Ljava/lang/Object;"])
         }
         "Landroid/animation/ObjectAnimator;" => Some(&[
@@ -3762,6 +3764,8 @@ fn builtin_interfaces(class: &str) -> Option<&'static [&'static str]> {
             "Landroid/animation/ValueAnimator$AnimatorUpdateListener;",
         ]),
         "Landroid/animation/Animator;"
+        | "Landroid/animation/AnimatorSet;"
+        | "Landroid/animation/StateListAnimator;"
         | "Landroid/animation/PropertyValuesHolder;"
         | "Landroid/animation/Keyframe;"
         | "Landroid/animation/Keyframe$ObjectKeyframe;"

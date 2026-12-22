@@ -6564,6 +6564,11 @@ fn instance_intrinsic_dispatch_full(
     )? {
         return Ok(Some(v));
     }
+    if let Some(v) = crate::android_anim::instance_intrinsic(
+        vm, recv_class, mref_class, name, sig, recv, args,
+    )? {
+        return Ok(Some(v));
+    }
     if let Some(v) = crate::android_stub_surfaces::instance_intrinsic(
         vm, recv_class, mref_class, name, sig, recv, args,
     )? {

@@ -5885,6 +5885,59 @@ fn call_host_instance_rooted(
             };
             Ok(Some(Value::Float(px)))
         }
+        // TextView.setTextAppearance(int) 与已废弃重载 setTextAppearance(Context, int)：
+        // 解析 TextAppearance 样式中的 textSize 与 textColor 并记录到视图状态。
+        (TEXTVIEW, "setTextAppearance")
+            if is_view(vm) && (sig == "(I)V" || sig == "(Landroid/content/Context;I)V") =>
+        {
+            let res_id = if sig == "(I)V" {
+                args.first().and_then(|v| v.as_int().ok()).unwrap_or(0)
+            } else {
+                args.get(1).and_then(|v| v.as_int().ok()).unwrap_or(0)
+            };
+            let style = res_id as u32;
+            if style != 0 {
+                // android.R.attr.textSize = 0x01010095, android.R.attr.textColor = 0x01010098
+                let size_attr = crate::android_res::style_attribute_in(vm, &[style], 0x0101_0095);
+                if let Some(v) = size_attr {
+                    let resolved = match v {
+                        rd_apk::arsc::ResolvedValue::Reference(id) => {
+                            crate::android_res::value_of(vm, id as i32).ok()
+                        }
+                        other => Some(other),
+                    };
+                    if let Some(val) = resolved {
+                        if let Ok(px) = crate::android_res::dimension_px(vm, &val, res_id) {
+                            crate::err::put_field_result(vm.heap.put_field(
+                                recv,
+                                "textSizePx",
+                                Value::Float(px),
+                            ))?;
+                        }
+                    }
+                }
+                let color_attr = crate::android_res::style_attribute_in(vm, &[style], 0x0101_0098);
+                if let Some(v) = color_attr {
+                    let resolved = match v {
+                        rd_apk::arsc::ResolvedValue::Reference(id) => {
+                            crate::android_res::value_of(vm, id as i32).ok()
+                        }
+                        other => Some(other),
+                    };
+                    if let Some(
+                        rd_apk::arsc::ResolvedValue::Integer(color)
+                        | rd_apk::arsc::ResolvedValue::Color(color),
+                    ) = resolved
+                    {
+                        vm.view_props
+                            .insert((recv, "TextColor".to_string()), Value::Int(color));
+                    }
+                }
+            }
+            vm.view_props
+                .insert((recv, "textAppearance".to_string()), Value::Int(res_id));
+            Ok(Some(Value::Null))
+        }
         (TEXTVIEW, "getTransformationMethod")
             if sig == "()Landroid/text/method/TransformationMethod;" && is_view(vm) =>
         {

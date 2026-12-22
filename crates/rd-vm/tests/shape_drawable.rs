@@ -470,3 +470,157 @@ fn theme_overlay_and_def_style_attr_resolve_styled_attributes_and_dialog_context
         .unwrap();
     assert_eq!(ctx_flag, Value::Int(2));
 }
+
+#[test]
+fn text_view_set_text_appearance_applies_style_size_and_color() {
+    use common::apkfix::ArscVal;
+
+    let mut arsc = apkfix::ArscFix::new();
+    let text_size_attr = 0x0101_0095_u32;
+    let text_color_attr = 0x0101_0098_u32;
+    let blue = 0xff11_2233_u32 as i32;
+    let style_id = arsc.add_style(
+        "TextAppearanceTitle",
+        0,
+        vec![
+            (text_size_attr, ArscVal::Dim(20 << 8)),
+            (text_color_attr, ArscVal::Int(blue)),
+        ],
+    );
+    let mut zip = apkfix::ZipFix::new();
+    zip.add(
+        "AndroidManifest.xml",
+        apkfix::build_manifest_axml("com.test.textapp", "Main"),
+    );
+    zip.add("resources.arsc", arsc.build());
+
+    let mut vm = Engine::new(vec![], VmConfig::default());
+    let apk = rd_apk::Apk::from_bytes(zip.build()).expect("APK sintético parseia");
+    vm.set_resources(apk);
+
+    let ctx = vm
+        .heap
+        .alloc_instance("Landroid/app/Activity;".into(), vec![])
+        .unwrap();
+    let tv = vm
+        .heap
+        .alloc_instance("Landroid/widget/TextView;".into(), vec![])
+        .unwrap();
+    vm.attach_host_state("Landroid/widget/TextView;", tv)
+        .unwrap();
+
+    let sig2 = "(Landroid/content/Context;I)V";
+    let args2 = [Value::Obj(ctx), Value::Int(style_id as i32)];
+    vm.invoke_instance(tv, "setTextAppearance", sig2, &args2)
+        .unwrap();
+    let got_size = vm.invoke_instance(tv, "getTextSize", "()F", &[]).unwrap();
+    assert_eq!(got_size, Value::Float(20.0));
+    let color_key = (tv, "TextColor".to_string());
+    assert_eq!(vm.view_props.get(&color_key), Some(&Value::Int(blue)));
+
+    vm.invoke_instance(tv, "setTextAppearance", "(I)V", &[Value::Int(0)])
+        .unwrap();
+    let app_key = (tv, "textAppearance".to_string());
+    assert_eq!(vm.view_props.get(&app_key), Some(&Value::Int(0)));
+}
+
+#[test]
+fn state_list_animator_animator_set_and_view_translation_z_property_work() {
+    use common::{op11x, op21c, DexBuilder, ACC_PUBLIC, ACC_STATIC};
+    use rd_vm::heap::ElemKind;
+
+    let mut b = DexBuilder::new();
+    let holder = b.class("LTestProp;", "Ljava/lang/Object;");
+    let prop_ty = "Landroid/util/Property;";
+    let field = b.field_idx("Landroid/view/View;", prop_ty, "TRANSLATION_Z");
+    let mut code = op21c(0x62, 0, field);
+    code.extend(op11x(0x11, 0));
+    b.direct(
+        holder,
+        "readProp",
+        prop_ty,
+        vec![],
+        ACC_PUBLIC | ACC_STATIC,
+        Some(b.code(1, 0, 0, code)),
+    );
+    let mut vm = common::engine_of(&b);
+    let view = vm
+        .heap
+        .alloc_instance("Landroid/view/View;".into(), vec![])
+        .unwrap();
+    vm.attach_host_state("Landroid/view/View;", view).unwrap();
+
+    let read_sig = "()Landroid/util/Property;";
+    let prop_val = vm
+        .invoke_static("LTestProp;", "readProp", read_sig, &[])
+        .unwrap();
+    let Value::Obj(prop) = prop_val else {
+        panic!("expected Property object");
+    };
+    let sub = "Landroid/util/FloatProperty;";
+    assert!(vm.cp.is_subtype(sub, "Landroid/util/Property;"));
+    let set_sig = "(Ljava/lang/Object;F)V";
+    let set_args = [Value::Obj(view), Value::Float(6.0)];
+    vm.invoke_instance(prop, "setValue", set_sig, &set_args)
+        .unwrap();
+    let tz = vm
+        .invoke_instance(view, "getTranslationZ", "()F", &[])
+        .unwrap();
+    assert_eq!(tz, Value::Float(6.0));
+
+    let floats = vm.heap.alloc_array(ElemKind::Float, 1, "[F").unwrap();
+    *vm.heap.array_elems_mut(floats).unwrap() = vec![Value::Float(12.0)];
+    let of_sig = "(Ljava/lang/Object;Landroid/util/Property;[F)Landroid/animation/ObjectAnimator;";
+    let of_args = [Value::Obj(view), Value::Obj(prop), Value::Obj(floats)];
+    let oa_cls = "Landroid/animation/ObjectAnimator;";
+    let oa_val = vm
+        .invoke_static(oa_cls, "ofFloat", of_sig, &of_args)
+        .unwrap();
+    let Value::Obj(oa) = oa_val else {
+        panic!("expected ObjectAnimator");
+    };
+
+    let set_cls = "Landroid/animation/AnimatorSet;";
+    let anim_set = vm.heap.alloc_instance(set_cls.into(), vec![]).unwrap();
+    vm.invoke_instance(anim_set, "<init>", "()V", &[]).unwrap();
+    let play_sig = "(Landroid/animation/Animator;)Landroid/animation/AnimatorSet$Builder;";
+    let builder_val = vm
+        .invoke_instance(anim_set, "play", play_sig, &[Value::Obj(oa)])
+        .unwrap();
+    let Value::Obj(builder) = builder_val else {
+        panic!("expected AnimatorSet$Builder");
+    };
+    vm.invoke_instance(builder, "with", play_sig, &[Value::Obj(oa)])
+        .unwrap();
+    let dur_sig = "(J)Landroid/animation/AnimatorSet;";
+    let dur_ret = vm
+        .invoke_instance(anim_set, "setDuration", dur_sig, &[Value::Long(100)])
+        .unwrap();
+    assert_eq!(dur_ret, Value::Obj(anim_set));
+    let children_sig = "()Ljava/util/ArrayList;";
+    let children_val = vm
+        .invoke_instance(anim_set, "getChildAnimations", children_sig, &[])
+        .unwrap();
+    let Value::Obj(children) = children_val else {
+        panic!("expected child ArrayList");
+    };
+    let count = vm.invoke_instance(children, "size", "()I", &[]).unwrap();
+    assert_eq!(count, Value::Int(2));
+
+    let sla_cls = "Landroid/animation/StateListAnimator;";
+    let sla = vm.heap.alloc_instance(sla_cls.into(), vec![]).unwrap();
+    vm.invoke_instance(sla, "<init>", "()V", &[]).unwrap();
+    let spec = vm.heap.alloc_array(ElemKind::Int, 0, "[I").unwrap();
+    let add_sig = "([ILandroid/animation/Animator;)V";
+    let add_args = [Value::Obj(spec), Value::Obj(anim_set)];
+    vm.invoke_instance(sla, "addState", add_sig, &add_args)
+        .unwrap();
+    let set_sla = "(Landroid/animation/StateListAnimator;)V";
+    vm.invoke_instance(view, "setStateListAnimator", set_sla, &[Value::Obj(sla)])
+        .unwrap();
+    let get_sla = "()Landroid/animation/StateListAnimator;";
+    let got_sla = vm
+        .invoke_instance(view, "getStateListAnimator", get_sla, &[])
+        .unwrap();
+    assert_eq!(got_sla, Value::Obj(sla));
+}
