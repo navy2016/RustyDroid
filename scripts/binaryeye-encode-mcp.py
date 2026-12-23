@@ -105,6 +105,224 @@ def symbol_region(rgb, bounds):
                 columns=contrast_lines(zip(*rows)))
 
 
+_AZTEC_TABLES = {
+    'U': [
+        'CTRL_PS', ' ', 'A', 'B', 'C', 'D', 'E', 'F', 'G', 'H', 'I', 'J', 'K', 'L', 'M', 'N',
+        'O', 'P', 'Q', 'R', 'S', 'T', 'U', 'V', 'W', 'X', 'Y', 'Z', 'CTRL_LL', 'CTRL_ML', 'CTRL_DL', 'CTRL_BS',
+    ],
+    'L': [
+        'CTRL_PS', ' ', 'a', 'b', 'c', 'd', 'e', 'f', 'g', 'h', 'i', 'j', 'k', 'l', 'm', 'n',
+        'o', 'p', 'q', 'r', 's', 't', 'u', 'v', 'w', 'x', 'y', 'z', 'CTRL_US', 'CTRL_ML', 'CTRL_DL', 'CTRL_BS',
+    ],
+    'M': [
+        'CTRL_PS', ' ', '\x01', '\x02', '\x03', '\x04', '\x05', '\x06', '\x07', '\x08', '\t', '\n',
+        '\x0b', '\x0c', '\r', '\x1b', '\x1c', '\x1d', '\x1e', '\x1f', '@', '\\', '^', '_',
+        '`', '|', '~', '\x7f', 'CTRL_LL', 'CTRL_UL', 'CTRL_PL', 'CTRL_BS',
+    ],
+    'P': [
+        'FLG(n)', '\r', '\r\n', '. ', ', ', ': ', '!', '"', '#', '$', '%', '&', "'", '(', ')', '*',
+        '+', ',', '-', '.', '/', ':', ';', '<', '=', '>', '?', '[', ']', '{', '}', 'CTRL_UL',
+    ],
+    'D': [
+        'CTRL_PS', ' ', '0', '1', '2', '3', '4', '5', '6', '7', '8', '9', ',', '.', 'CTRL_UL', 'CTRL_US',
+    ],
+}
+
+
+def _gf_mul(a, b, prim, size):
+    res = 0
+    while b:
+        if b & 1:
+            res ^= a
+        a <<= 1
+        if a & size:
+            a ^= prim
+        b >>= 1
+    return res
+
+
+def _rs_syndromes(words, n_ec, prim, size):
+    syns = []
+    for i in range(1, n_ec + 1):
+        alpha = 1
+        for _ in range(i):
+            alpha = _gf_mul(alpha, 2, prim, size)
+        val = 0
+        for w in words:
+            val = _gf_mul(val, alpha, prim, size) ^ w
+        syns.append(val)
+    return syns
+
+
+def decode_compact_aztec(rgb, image_ltrb):
+    """按 ISO/IEC 24778 独立解码紧凑型 Aztec 条码并核验模式区与数据区 RS 校验子。"""
+    x1_in, y1_in, x2_in, y2_in = image_ltrb
+    left, top = max(int(x1_in), 0), max(int(y1_in), 0)
+    right, bottom = min(int(x2_in), 720), min(int(y2_in), 1440)
+
+    def is_dark(px, py):
+        o = (py * 720 + px) * 3
+        return (rgb[o] + rgb[o + 1] + rgb[o + 2]) < 384
+
+    # 定位深色条码紧致外接框。
+    x0, x1, y0, y1 = right, left - 1, bottom, top - 1
+    for py in range(top, bottom):
+        for px in range(left, right):
+            if is_dark(px, py):
+                if px < x0:
+                    x0 = px
+                if px > x1:
+                    x1 = px
+                if py < y0:
+                    y0 = py
+                if py > y1:
+                    y1 = py
+    bw, bh = x1 - x0 + 1, y1 - y0 + 1
+    if bw < 15 or bh < 15 or abs(bw - bh) > 4:
+        raise ValueError(f'non-square or missing barcode dark bbox: {bw}x{bh}')
+
+    # 紧凑型 Aztec 边长固定为 11 + 4 * layers (layers ∈ 1..4)，选出匹配靶心与方向标记的层数。
+    matched = None
+    for layers in (1, 2, 3, 4):
+        n = 11 + 4 * layers
+        step_x, step_y = bw / n, bh / n
+        grid = [
+            [1 if is_dark(int(x0 + (col + 0.5) * step_x), int(y0 + (row + 0.5) * step_y)) else 0
+             for col in range(n)]
+            for row in range(n)
+        ]
+        c = n // 2
+        if not all(
+            grid[r][col] == (1 if max(abs(r - c), abs(col - c)) % 2 == 0 else 0)
+            for r in range(c - 4, c + 5)
+            for col in range(c - 4, c + 5)
+        ):
+            continue
+        # 校验环 5 方向角标记（TL=3 黑、TR=2 黑、BR=1 黑、BL=0 黑）。
+        if (grid[c - 5][c - 5], grid[c - 5][c - 4], grid[c - 4][c - 5]) != (1, 1, 1):
+            continue
+        if (grid[c - 5][c + 4], grid[c - 5][c + 5], grid[c - 4][c + 5]) != (0, 1, 1):
+            continue
+        if (grid[c + 4][c + 5], grid[c + 5][c + 5], grid[c + 5][c + 4]) != (1, 0, 0):
+            continue
+        if (grid[c + 5][c - 4], grid[c + 5][c - 5], grid[c + 4][c - 5]) != (0, 0, 0):
+            continue
+        mode_bits = (
+            [grid[c - 5][c + d] for d in range(-3, 4)]
+            + [grid[c + d][c + 5] for d in range(-3, 4)]
+            + [grid[c + 5][c - d] for d in range(-3, 4)]
+            + [grid[c - d][c - 5] for d in range(-3, 4)]
+        )
+        mode_words = [int(''.join(str(b) for b in mode_bits[i:i + 4]), 2) for i in range(0, 28, 4)]
+        if any(_rs_syndromes(mode_words, 5, 0x13, 16)):
+            continue
+        mode_layers = ((mode_words[0] >> 2) & 0x3) + 1
+        msg_cw = (((mode_words[0] & 0x3) << 4) | mode_words[1]) + 1
+        if mode_layers == layers:
+            matched = (layers, n, grid, msg_cw)
+            break
+    if matched is None:
+        raise ValueError('failed to locate valid compact Aztec finder and mode message')
+
+    layers, n, grid, msg_cw = matched
+    cw_bits = 6 if layers <= 2 else 8
+    prim, gf_size = (0x43, 64) if cw_bits == 6 else (0x12d, 256)
+
+    raw_bits = []
+    for i in range(layers):
+        row_size = (layers - i) * 4 + 9
+        low = i * 2
+        high = n - 1 - low
+        for j in range(row_size):
+            for k in range(2):
+                raw_bits.append(grid[low + j][low + k])
+        for j in range(row_size):
+            for k in range(2):
+                raw_bits.append(grid[high - k][low + j])
+        for j in range(row_size):
+            for k in range(2):
+                raw_bits.append(grid[high - j][high - k])
+        for j in range(row_size):
+            for k in range(2):
+                raw_bits.append(grid[low + k][high - j])
+
+    total_cw = len(raw_bits) // cw_bits
+    usable = raw_bits[len(raw_bits) % cw_bits:]
+    cws = [int(''.join(str(b) for b in usable[i * cw_bits:(i + 1) * cw_bits]), 2) for i in range(total_cw)]
+    if msg_cw >= total_cw:
+        raise ValueError(f'invalid Aztec message codeword count {msg_cw} >= {total_cw}')
+    if any(_rs_syndromes(cws, total_cw - msg_cw, prim, gf_size)):
+        raise ValueError('Aztec data Reed-Solomon syndrome check failed')
+
+    mask = (1 << cw_bits) - 2
+    data_bits = []
+    for idx in range(msg_cw):
+        cw = usable[idx * cw_bits:(idx + 1) * cw_bits]
+        val = cws[idx]
+        if (val & mask) == 0 or (val & mask) == mask:
+            data_bits.extend(cw[:-1])
+        else:
+            data_bits.extend(cw)
+
+    latch, shift = 'U', 'U'
+    out = bytearray()
+    pos, nb = 0, len(data_bits)
+
+    def read_int(p, k):
+        v = 0
+        for b in data_bits[p:p + k]:
+            v = (v << 1) | b
+        return v
+
+    while pos < nb:
+        if shift == 'B':
+            if nb - pos < 5:
+                break
+            length = read_int(pos, 5)
+            pos += 5
+            if length == 0:
+                if nb - pos < 11:
+                    break
+                length = read_int(pos, 11) + 31
+                pos += 11
+            for _ in range(length):
+                if nb - pos < 8:
+                    break
+                out.append(read_int(pos, 8))
+                pos += 8
+            shift = latch
+            continue
+        size = 4 if shift == 'D' else 5
+        if nb - pos < size:
+            break
+        tok = _AZTEC_TABLES[shift][read_int(pos, size)]
+        pos += size
+        if tok.startswith('CTRL_'):
+            shift = tok[5]
+            if tok[6] == 'L':
+                latch = shift
+        elif tok == 'FLG(n)':
+            if nb - pos < 3:
+                break
+            n_dig = read_int(pos, 3)
+            pos += 3 + 4 * n_dig
+            shift = latch
+        else:
+            out.extend(tok.encode('latin-1'))
+            shift = latch
+
+    return dict(
+        format='AZTEC_COMPACT',
+        layers=layers,
+        modules=n,
+        message_codewords=msg_cw,
+        total_codewords=total_cw,
+        rs_verified=True,
+        dark_bbox=[x0, y0, x1, y1],
+        text=out.decode('utf-8'),
+    )
+
+
 def exercise(session, apk, folder, row):
     setting = os.environ.get('RD_NATIVE_CALL_FUEL', '5000000')
     if setting not in ('5000000', '6000000'):
@@ -181,6 +399,14 @@ def exercise(session, apk, folder, row):
     row['symbol_region'] = region
     if min(region['rows'], region['columns']) < 8:
         raise ValueError('no two-dimensional contrast in barcode view')
+    row['stage'] = 'barcode_decode'
+    images_ltrb = row['result_frame'].get('images_ltrb') or []
+    if len(images_ltrb) != 1:
+        raise ValueError(f'expected one drawn barcode bitmap, got {images_ltrb}')
+    decoded = decode_compact_aztec(rgb, images_ltrb[0])
+    row['decoded_barcode'] = decoded
+    if decoded['text'] != PAYLOAD:
+        raise ValueError(f'decoded barcode text mismatch: {decoded["text"]!r} != {PAYLOAD!r}')
     row['stage'] = 'back'
     health(session, row, RESULT)
     sample(session, row, 'before_back')

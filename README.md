@@ -27,9 +27,9 @@ RustyDroid 的目标是成为 Linux x86_64 和 Alpine Linux musl ARM64 上可靠
 
 RustyDroid aims to be a reliable Android development, automation and validation tool for Linux x86_64 and Alpine Linux musl ARM64. The Moto E5 (2 GB RAM) is the hardware floor, with validation focused on SDKs 26–37. Developers and AI agents can use `rd mcp` to install, launch and interact with APKs, assert outcomes and export frames and diagnostics from the same session. See the [roadmap](docs/ROADMAP.md) for scope and acceptance criteria.
 
-**普通用户运行优先（Rootless-first）**：受支持的无界面场景应允许普通用户运行 `rd mcp` 和可选的 JNI worker，无需 `sudo`、特权容器或 `/dev/kvm`。构建和安装依赖所需的权限另计。完整权限验收尚未完成，详见[当前 CI 验证范围](docs/m9.md)。
+**普通用户运行优先（Rootless-first）**：受支持的无界面场景允许普通用户运行 `rd mcp` 和可选的 JNI worker，无需 `sudo`、特权容器或 `/dev/kvm`；Linux x86_64 与 Alpine musl ARM64 双架构均已在 CI 中通过双进程 UID/`CapEff` 核验与不可写输出目录反例。构建和安装依赖所需的权限另计，详见[当前 CI 验证范围](docs/m9.md)。
 
-**Rootless-first** means an ordinary user should be able to run `rd mcp` and the optional JNI worker in supported headless scenarios without `sudo`, a privileged container or `/dev/kvm`. Build and dependency installation privileges are separate. Full privilege checks are pending; see [current CI coverage](docs/m9.md).
+**Rootless-first** means an ordinary user can run `rd mcp` and the optional JNI worker in supported headless scenarios without `sudo`, a privileged container or `/dev/kvm`; both Linux x86_64 and Alpine musl ARM64 now pass dual-process UID/`CapEff` checks and the unwritable-output negative test in CI. Build and dependency installation privileges are separate; see [current CI coverage](docs/m9.md).
 
 ## 运行原理与支持范围 / How it works and what it supports
 

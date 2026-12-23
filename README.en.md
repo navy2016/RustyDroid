@@ -58,7 +58,7 @@ for Android") built from day one for headless automation and AI agents:
 
 | Contract | Value / Rule |
 |---|---|
-| **Rootless-first** | 普通用户应能运行 `rd mcp` 和可选的 JNI worker，无需 `sudo` 或特权容器。构建权限另计，完整权限验收尚未完成。<br>Ordinary users should be able to run `rd mcp` and the optional JNI worker without `sudo` or a privileged container. Build privileges are separate; full privilege checks are pending. [CI 验证 / CI validation](./docs/m9.md) |
+| **Rootless-first** | 普通用户可运行 `rd mcp` 和可选的 JNI worker，无需 `sudo` 或特权容器；Linux x86_64 与 Alpine musl ARM64 双架构已在 CI 中通过双进程 UID/`CapEff` 与不可写目录反例验收（构建权限另计）。<br>Ordinary users can run `rd mcp` and the optional JNI worker without `sudo` or a privileged container; both Linux x86_64 and Alpine musl ARM64 pass dual-process UID/`CapEff` and unwritable-output checks in CI (build privileges are separate). [CI 验证 / CI validation](./docs/m9.md) |
 | **执行门槛 / Execution floor** | 通用 APK 执行要求 `minSdkVersion 9`，9–25 为尽力支持。`rd-engine-registry` 的原生适配器另要求 `minSdkVersion ≥ 26`。<br>General APK execution requires `minSdkVersion 9`, with best-effort support for 9–25. Native adapters in `rd-engine-registry` separately require `minSdkVersion ≥ 26`. [ADR 016](./docs/adr/016-api-floor-9.md) |
 | **验证范围 / Validation scope** | Moto E5 出厂系统为 API 26。公开 API 目录覆盖 26–36，`targetSdk` 行为开关和重点运行测试覆盖 26–37。API 37 仅部分实现。<br>The Moto E5 shipped with API 26. The public API inventory spans 26–36. `targetSdk` behavior switches and selected runtime tests span 26–37. API 37 support is partial. |
 | **Hardware floor** | **Motorola Moto E5** (`data/devices.toml`: 1024 MB RSS cap (ADR 015), 256 MB app heap cap, 0.25× CPU factor, 720×1440 @ 280 dpi) |
