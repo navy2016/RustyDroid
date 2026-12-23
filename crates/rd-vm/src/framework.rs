@@ -1052,6 +1052,13 @@ impl Vis {
             Vis::Gone => 2,
         }
     }
+    pub fn to_android_java(self) -> i32 {
+        match self {
+            Vis::Visible => 0,
+            Vis::Invisible => 4,
+            Vis::Gone => 8,
+        }
+    }
 }
 
 #[derive(Debug, Clone)]
@@ -5318,7 +5325,8 @@ fn call_host_instance_rooted(
                 Some(HostObj::View { vis, .. }) => *vis,
                 _ => Vis::Visible,
             };
-            Ok(Some(Value::Int(vis.to_java())))
+            // 返回 Android 标准 View.VISIBLE/INVISIBLE/GONE (0/4/8)，供 AppCompat 等字节码直接比较
+            Ok(Some(Value::Int(vis.to_android_java())))
         }
         (VIEW, "setOnTouchListener")
             if is_view(vm) && sig == "(Landroid/view/View$OnTouchListener;)V" =>
@@ -6103,6 +6111,12 @@ fn call_host_instance_rooted(
                 (
                     resolve_measure_size(width.max(width_min), width_spec),
                     resolve_measure_size(height.max(height_min), height_spec),
+                )
+            } else if vm.cp.is_subtype(&recv_class, "Landroid/widget/Space;") {
+                // AOSP Space.onMeasure 使用 getDefaultSize2，AT_MOST 下取 min(minimum, specSize) 而非铺满父容器
+                (
+                    resolve_measure_size(width_min, width_spec),
+                    resolve_measure_size(height_min, height_spec),
                 )
             } else if vm.cp.is_subtype(&recv_class, IMAGE_BUTTON)
                 || vm.cp.is_subtype(&recv_class, PROGRESS_BAR)
@@ -7683,6 +7697,96 @@ mod point_hit_tests {
             assert_eq!(Vis::from_java(ordinal).to_java(), ordinal);
         }
         assert_eq!(Vis::from_java(3), Vis::Visible);
+    }
+
+    #[test]
+    fn view_get_visibility_returns_android_constants() {
+        let mut vm = Engine::new(vec![], crate::VmConfig::default());
+        let view = vm.heap.alloc_instance(VIEW.into(), vec![]).unwrap();
+        vm.fw.objects.insert(view, new_view());
+        for (input, expected) in [(0, 0), (1, 4), (4, 4), (2, 8), (8, 8), (3, 0)] {
+            let args = [Value::Int(input)];
+            vm.invoke_instance(view, "setVisibility", "(I)V", &args)
+                .unwrap();
+            let got = vm
+                .invoke_instance(view, "getVisibility", "()I", &[])
+                .unwrap()
+                .as_int()
+                .unwrap();
+            assert_eq!(got, expected, "input={input}");
+        }
+    }
+
+    #[test]
+    fn space_on_measure_collapses_under_at_most_in_button_bar() {
+        let mut vm = Engine::new(vec![], crate::VmConfig::default());
+        let bar = vm.heap.alloc_instance(LINEARLAYOUT.into(), vec![]).unwrap();
+        let spacer = vm
+            .heap
+            .alloc_instance("Landroid/widget/Space;".into(), vec![])
+            .unwrap();
+        let disagree = vm.heap.alloc_instance(BUTTON.into(), vec![]).unwrap();
+        let agree = vm.heap.alloc_instance(BUTTON.into(), vec![]).unwrap();
+        let mut bar_view = new_view();
+        if let HostObj::View {
+            orientation,
+            children,
+            ..
+        } = &mut bar_view
+        {
+            *orientation = 0;
+            *children = vec![spacer, disagree, agree];
+        }
+        vm.fw.objects.insert(bar, bar_view);
+        let mut spacer_view = new_view();
+        if let HostObj::View { vis, .. } = &mut spacer_view {
+            *vis = Vis::Invisible;
+        }
+        vm.fw.objects.insert(spacer, spacer_view);
+        let mut disagree_view = new_view();
+        if let HostObj::View { text, .. } = &mut disagree_view {
+            *text = "I disagree".to_string();
+        }
+        vm.fw.objects.insert(disagree, disagree_view);
+        let mut agree_view = new_view();
+        if let HostObj::View { text, .. } = &mut agree_view {
+            *text = "I agree".to_string();
+        }
+        vm.fw.objects.insert(agree, agree_view);
+
+        let attach_lp = |vm: &mut Engine, child: ObjRef, width: i32, weight: f32| {
+            let lp_cls = "Landroid/widget/LinearLayout$LayoutParams;";
+            let lp = vm.heap.alloc_instance(lp_cls.into(), vec![]).unwrap();
+            vm.heap.put_field(lp, "width", Value::Int(width)).unwrap();
+            vm.heap.put_field(lp, "height", Value::Int(-2)).unwrap();
+            vm.heap
+                .put_field(lp, "weight", Value::Float(weight))
+                .unwrap();
+            vm.heap
+                .put_field(child, "mLayoutParams", Value::Obj(lp))
+                .unwrap();
+        };
+        attach_lp(&mut vm, spacer, 0, 1.0);
+        attach_lp(&mut vm, disagree, -2, 0.0);
+        attach_lp(&mut vm, agree, -2, 0.0);
+
+        let at_most = [Value::Int(MEASURE_SPEC_AT_MOST | 720), Value::Int(0)];
+        vm.invoke_instance(bar, "onMeasure", "(II)V", &at_most)
+            .unwrap();
+        assert_eq!(measured_dimension(&vm, spacer, "MeasuredWidth"), 0);
+        assert!(measured_dimension(&vm, disagree, "MeasuredWidth") > 0);
+        assert_eq!(measured_dimension(&vm, disagree, "MeasuredHeight"), ROW_H);
+        assert!(measured_dimension(&vm, agree, "MeasuredWidth") > 0);
+        assert_eq!(measured_dimension(&vm, agree, "MeasuredHeight"), ROW_H);
+
+        let exact = [Value::Int(MEASURE_SPEC_EXACTLY | 720), Value::Int(0)];
+        vm.invoke_instance(bar, "onMeasure", "(II)V", &exact)
+            .unwrap();
+        let sw = measured_dimension(&vm, spacer, "MeasuredWidth");
+        let dw = measured_dimension(&vm, disagree, "MeasuredWidth");
+        let aw = measured_dimension(&vm, agree, "MeasuredWidth");
+        assert!(sw > 0 && dw > 0 && aw > 0);
+        assert_eq!(sw + dw + aw, 720);
     }
 
     #[test]

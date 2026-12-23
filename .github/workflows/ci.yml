@@ -596,6 +596,29 @@ jobs:
           path: target/binaryeye-encode-mcp/
           if-no-files-found: error
           retention-days: 7
+      - name: Cold-launch NetGuard and verify EULA dialog layout and disagree exit independently
+        run: |
+          set -euo pipefail
+          mkdir -p target/netguard-dialog-mcp
+          docker run --rm --network none --read-only --tmpfs /tmp --cap-drop ALL \
+            --user "$(id -u):$(id -g)" --workdir /run \
+            --volume "$GITHUB_WORKSPACE/scripts:/scripts:ro" \
+            --volume "$GITHUB_WORKSPACE/data:/run/data:ro" \
+            --volume "$GITHUB_WORKSPACE/target/debug/rd:/run/rd:ro" \
+            --volume "$GITHUB_WORKSPACE/target/native-worker:/native-worker:ro" \
+            --volume "$GITHUB_WORKSPACE/golden-apks/cache:/apks:ro" \
+            --volume "$GITHUB_WORKSPACE/target/netguard-dialog-mcp:/evidence" \
+            --env PYTHONPATH=/native-worker --env RD_NATIVE_PYTHON=python3 \
+            --env PYTHONDONTWRITEBYTECODE=1 rd-alpine \
+            sh -ec 'test ! -e /dev/kvm; test "$(uname -m)" = aarch64;
+              exec python3 /scripts/netguard-dialog-mcp.py --rd /run/rd --apks /apks --out /evidence'
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        if: always()
+        with:
+          name: netguard-dialog-alpine-arm64-mcp
+          path: target/netguard-dialog-mcp/
+          if-no-files-found: error
+          retention-days: 7
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         if: always()
         with:

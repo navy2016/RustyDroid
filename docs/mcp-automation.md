@@ -132,6 +132,8 @@ available, it also checks diagnostic error context and incremental logs. It
 stores bounded summaries and response-stream hashes instead of unbounded image
 transcripts. It is functional endurance evidence, **not a performance benchmark**.
 
-### Compatibility note: numeric visibility
+### 兼容性说明：数值可见性 / Compatibility note: numeric visibility
 
-The host now accepts Android setVisibility values 4 (INVISIBLE) and 8 (GONE), alongside the pre-existing 0/1/2 ordinal inputs. The legacy numeric getVisibility convention (0/1/2) is deliberately unchanged in this MCP-focused change; fully aligning that numeric getter with Android needs a separate compatibility decision. Structured selectors use the actual visibility state, not that numeric getter.
+宿主在 XML 与 `View.setVisibility` 入口同时接受 Android 标准值 `4`（`INVISIBLE`）、`8`（`GONE`）以及历史序号输入 `0`/`1`/`2`。Guest 调用的 `View.getVisibility()` 现已对齐返回 Android 标准常量 `0`（`VISIBLE`）、`4`（`INVISIBLE`）、`8`（`GONE`），使 AppCompat/Material 等字节码可直接按标准常量判断可见性；内部 `Vis::to_java()` 仍保留既有 `0`/`1`/`2` 序号语义。结构化选择器始终基于实际可见性状态，而不依赖旧序号。
+
+The host accepts both Android `View.setVisibility` values `4` (`INVISIBLE`) and `8` (`GONE`) and legacy `0`/`1`/`2` ordinal inputs (including XML inflation). Guest calls to `View.getVisibility()` now return the standard Android constants `0` (`VISIBLE`), `4` (`INVISIBLE`), and `8` (`GONE`) so AppCompat/Material bytecode can compare visibility directly, while internal `Vis::to_java()` keeps the legacy `0`/`1`/`2` ordinal mapping. Structured selectors always use the actual visibility state rather than legacy ordinals.
