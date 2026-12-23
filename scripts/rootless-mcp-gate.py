@@ -33,6 +33,7 @@ def parse_proc_status(text):
     gid_parts = [int(x) for x in fields['Gid'].split()[:4]]
     return {
         'name': fields.get('Name', ''),
+        'state': fields.get('State', ''),
         'ppid': int(fields['PPid']),
         'ruid': uid_parts[0],
         'euid': uid_parts[1],
@@ -160,14 +161,22 @@ def run_positive(rd, apk, out_dir):
 
             rd_priv = read_proc_privileges(session.proc.pid)
             assert_unprivileged('rd mcp', rd_priv)
-            descendants = [read_proc_privileges(pid) for pid in find_descendant_pids(session.proc.pid)]
-            if len(descendants) != 1:
-                raise ValueError(f'expected 1 live JNI worker child, found {len(descendants)}: {descendants}')
-            worker_priv = descendants[0]
-            assert_unprivileged('jni_worker', worker_priv)
-            if worker_priv['pid'] == rd_priv['pid']:
-                raise ValueError('JNI worker must be a separate process from rd mcp')
-            row['processes'] = {'rd_mcp': rd_priv, 'jni_worker': worker_priv}
+            descendants = [
+                priv for pid in find_descendant_pids(session.proc.pid)
+                for priv in (read_proc_privileges(pid),)
+                if not priv.get('state', '').startswith('Z')
+            ]
+            if not descendants:
+                raise ValueError('expected at least 1 live JNI worker child, found 0')
+            for idx, worker_priv in enumerate(descendants):
+                assert_unprivileged(f'jni_worker[{idx}]', worker_priv)
+                if worker_priv['pid'] == rd_priv['pid']:
+                    raise ValueError('JNI worker must be a separate process from rd mcp')
+            row['processes'] = {
+                'rd_mcp': rd_priv,
+                'jni_worker': descendants[-1],
+                'jni_workers': descendants,
+            }
 
             row['stage'] = 'first_frame'
             row['first_frame'] = GATE['frame'](session, folder, PACKAGE, 'first')

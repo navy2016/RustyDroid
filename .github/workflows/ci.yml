@@ -317,8 +317,10 @@ jobs:
           cargo build --locked -p rd-cli --features native
           mkdir -p target/native-worker-x86_64 target/rootless-x86_64-mcp
           python -m pip install --no-deps --target target/native-worker-x86_64 unicorn==2.1.4
-          docker build -t rd-ubuntu-rootless - <<'IMAGE'
-          FROM ubuntu:24.04
+          ubuntu_ver="$(. /etc/os-release && printf '%s' "$VERSION_ID")"
+          docker build --build-arg "UBUNTU_VER=${ubuntu_ver}" -t rd-ubuntu-rootless - <<'IMAGE'
+          ARG UBUNTU_VER=24.04
+          FROM ubuntu:${UBUNTU_VER}
           RUN apt-get update -qq && apt-get install -y --no-install-recommends python3 && rm -rf /var/lib/apt/lists/*
           IMAGE
           docker run --rm --network none --read-only --tmpfs /tmp --cap-drop ALL \
