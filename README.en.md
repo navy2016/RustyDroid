@@ -22,9 +22,9 @@
 
 ## 产品目标与验证进度 / Product goal and validation status
 
-RustyDroid 面向 Linux x86_64 和 Alpine Linux musl ARM64，目标是让开发者和 AI Agent 能重复执行 Android 测试、断言结果并诊断失败。Binary Eye 编码与 NewPipe 对话框分别在一次冷启动和同一 MCP 进程、会话中验证了界面交互、原生执行和结果帧。NetGuard 默认启动仍受阻。详见[场景记录](./docs/m9.md)和[路线图](./docs/ROADMAP.md)。
+RustyDroid 面向 Linux x86_64 和 Alpine Linux musl ARM64，目标是让开发者和 AI Agent 能重复执行 Android 测试、断言结果并诊断失败。Binary Eye 编码、NewPipe 确认弹窗与 NetGuard 首次协议弹窗分别在一次冷启动和同一 MCP 进程、会话中验证了界面交互、原生执行和结果帧。详见[场景记录](./docs/m9.md)和[路线图](./docs/ROADMAP.md)。
 
-RustyDroid targets Linux x86_64 and Alpine Linux musl ARM64 so developers and AI agents can reproduce Android tests, assert outcomes and diagnose failures. Binary Eye encoding and the NewPipe dialog each demonstrated UI interaction, native execution and result frames in a single cold launch, MCP process and session. NetGuard’s default launch remains blocked. See the [scenario results](./docs/m9.md) and [roadmap](./docs/ROADMAP.md).
+RustyDroid targets Linux x86_64 and Alpine Linux musl ARM64 so developers and AI agents can reproduce Android tests, assert outcomes and diagnose failures. Binary Eye encoding, the NewPipe confirmation dialog and the NetGuard initial EULA dialog each demonstrated UI interaction, native execution and result frames in a single cold launch, MCP process and session. See the [scenario results](./docs/m9.md) and [roadmap](./docs/ROADMAP.md).
 
 ## 1. Overview
 

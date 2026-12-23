@@ -311,6 +311,35 @@ jobs:
           bash golden-apks/native-gate.sh
           RD_NATIVE_ABI=arm64-v8a bash golden-apks/native-gate.sh
           RD_NATIVE_ABI=armeabi-v7a bash golden-apks/native-gate.sh
+      - name: Rootless-first MCP gate on Linux x86_64
+        run: |
+          set -euo pipefail
+          cargo build --locked -p rd-cli --features native
+          mkdir -p target/native-worker-x86_64 target/rootless-x86_64-mcp
+          python -m pip install --no-deps --target target/native-worker-x86_64 unicorn==2.1.4
+          docker build -t rd-ubuntu-rootless - <<'IMAGE'
+          FROM ubuntu:24.04
+          RUN apt-get update -qq && apt-get install -y --no-install-recommends python3 && rm -rf /var/lib/apt/lists/*
+          IMAGE
+          docker run --rm --network none --read-only --tmpfs /tmp --cap-drop ALL \
+            --user "$(id -u):$(id -g)" --workdir /run \
+            --volume "$GITHUB_WORKSPACE/scripts:/scripts:ro" \
+            --volume "$GITHUB_WORKSPACE/data:/run/data:ro" \
+            --volume "$GITHUB_WORKSPACE/target/debug/rd:/run/rd:ro" \
+            --volume "$GITHUB_WORKSPACE/target/native-worker-x86_64:/native-worker:ro" \
+            --volume "$GITHUB_WORKSPACE/golden-apks/cache:/apks:ro" \
+            --volume "$GITHUB_WORKSPACE/target/rootless-x86_64-mcp:/evidence" \
+            --env PYTHONPATH=/native-worker --env RD_NATIVE_PYTHON=python3 \
+            --env PYTHONDONTWRITEBYTECODE=1 rd-ubuntu-rootless \
+            sh -ec 'test ! -e /dev/kvm; test "$(uname -m)" = x86_64;
+              exec python3 /scripts/rootless-mcp-gate.py --rd /run/rd --apks /apks --out /evidence'
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        if: always()
+        with:
+          name: rootless-linux-x86_64-mcp
+          path: target/rootless-x86_64-mcp/
+          if-no-files-found: error
+          retention-days: 7
 
   # M7 (PRF-06, Apêndice A2): the golden perf gate the ROADMAP DoD asks for —
   # a pinned, launchable real APK (org.primftpd 8.2) must meet the moto-e5
@@ -617,6 +646,29 @@ jobs:
         with:
           name: netguard-dialog-alpine-arm64-mcp
           path: target/netguard-dialog-mcp/
+          if-no-files-found: error
+          retention-days: 7
+      - name: Rootless-first MCP gate on Alpine musl ARM64
+        run: |
+          set -euo pipefail
+          mkdir -p target/rootless-alpine-arm64-mcp
+          docker run --rm --network none --read-only --tmpfs /tmp --cap-drop ALL \
+            --user "$(id -u):$(id -g)" --workdir /run \
+            --volume "$GITHUB_WORKSPACE/scripts:/scripts:ro" \
+            --volume "$GITHUB_WORKSPACE/data:/run/data:ro" \
+            --volume "$GITHUB_WORKSPACE/target/debug/rd:/run/rd:ro" \
+            --volume "$GITHUB_WORKSPACE/target/native-worker:/native-worker:ro" \
+            --volume "$GITHUB_WORKSPACE/golden-apks/cache:/apks:ro" \
+            --volume "$GITHUB_WORKSPACE/target/rootless-alpine-arm64-mcp:/evidence" \
+            --env PYTHONPATH=/native-worker --env RD_NATIVE_PYTHON=python3 \
+            --env PYTHONDONTWRITEBYTECODE=1 rd-alpine \
+            sh -ec 'test ! -e /dev/kvm; test "$(uname -m)" = aarch64;
+              exec python3 /scripts/rootless-mcp-gate.py --rd /run/rd --apks /apks --out /evidence'
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        if: always()
+        with:
+          name: rootless-alpine-arm64-mcp
+          path: target/rootless-alpine-arm64-mcp/
           if-no-files-found: error
           retention-days: 7
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2

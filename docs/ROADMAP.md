@@ -45,9 +45,9 @@ The table tracks each milestone against its original scope and supplies the phas
 
 ## 当前实测与后续路线 / Current results and next steps
 
-在 `ba0f93b` 的 Alpine Linux musl ARM64 作业中，Binary Eye 编码和 NewPipe 对话框分别通过独立场景，累计执行 5,568,962 和 5,111,939 条 ARM64 Guest 指令。NetGuard 默认启动仍缺少系统资源 `0x0104000a`。下列目标不代表已通过验收。
+在 `592dd1c`（CI `51211618698`，15/15 全部通过）的 Alpine Linux musl ARM64 作业中，Binary Eye 编码、NewPipe 确认弹窗和 NetGuard 首次协议弹窗分别通过独立场景，累计执行 5,568,962、5,111,939 和 276 条 ARM64 Guest 指令。七包默认脚本中，Termux（MaterialComponents 主题校验）与 VoiceSmith（Compose `ComponentCallbacks` 类型转换）仍在冷启动阶段失败。下列目标不代表已通过验收。
 
-In the Alpine Linux musl ARM64 job at `ba0f93b`, Binary Eye encoding and the NewPipe dialog passed separate scenarios with 5,568,962 and 5,111,939 ARM64 guest instructions respectively. NetGuard’s default launch still failed on system resource `0x0104000a`. The following items are goals, not completed checks.
+In the Alpine Linux musl ARM64 job at `592dd1c` (CI `51211618698`, 15/15 passing), Binary Eye encoding, the NewPipe confirmation dialog and the NetGuard initial EULA dialog passed separate scenarios with 5,568,962, 5,111,939 and 276 ARM64 guest instructions respectively. In the seven-APK default script, Termux (MaterialComponents theme check) and VoiceSmith (Compose `ComponentCallbacks` cast) still fail during cold launch. The following items are goals, not completed checks.
 
 | 阶段 / Phase | 验收目标 / Acceptance criteria |
 |---|---|
@@ -56,7 +56,7 @@ In the Alpine Linux musl ARM64 job at `ba0f93b`, Binary Eye encoding and the New
 | M8 | 优先补齐 `resources.arsc` 与系统资源、矢量图、主题与颜色、Room/SQLite 驱动，以及 Activity、Fragment、Window 和服务生命周期。每项修复都要有原包或最小复现样例和负例。<br>Prioritize `resources.arsc` and system resources, vector drawables, themes and colors, Room/SQLite drivers, and Activity, Fragment, Window and service lifecycles. Require a real APK or minimal reproducer plus negative coverage for each fix. |
 | M9 | 保持单次 JNI 默认 5,000,000 条指令，仅在独立编码步骤显式设置 `RD_NATIVE_CALL_FUEL=6000000`。核验 VM 剩余预算、超时、内存、W^X、SVC 拒绝和缺失导入。<br>Keep the default at 5,000,000 instructions per JNI call. Set `RD_NATIVE_CALL_FUEL=6000000` only in the separate encoding step. Check remaining VM fuel, timeouts, memory, W^X, SVC rejection and missing imports. |
 | M10 | 每种虚拟设备都要有明确的输入协议、确定性状态转换、正反测试，以及在同一会话中验证的快照与恢复。<br>Require an input protocol, deterministic state transitions, positive and negative tests, and same-session snapshot and restore checks for each virtual device. |
-| M11 | 将 Binary Eye 和 NewPipe 纳入 ARM64 核心回归集，持续跟踪 NetGuard。语言引擎单独用真实开源 APK 验收；WASM 子集和 Boa 自有示例不能证明通用 React Native/Hermes、Mono 或 Flutter 兼容。<br>Keep Binary Eye and NewPipe in the Tier-1 ARM64 suite and track NetGuard regressions. Validate each language engine separately with a real open-source APK. The WASM subset and project-owned Boa demo do not establish general React Native/Hermes, Mono or Flutter support. |
+| M11 | 将 Binary Eye、NewPipe 和 NetGuard 独立场景纳入 ARM64 核心回归集，继续推进 Binary Eye 条码解码闭环以及 VoiceSmith、Termux 等原包阻塞。语言引擎单独用真实开源 APK 验收；WASM 子集和 Boa 自有示例不能证明通用 React Native/Hermes、Mono 或 Flutter 兼容。<br>Keep the Binary Eye, NewPipe and NetGuard standalone scenarios in the Tier-1 ARM64 suite, and advance Binary Eye barcode decoding plus remaining real-APK launch blockers such as VoiceSmith and Termux. Validate each language engine separately with a real open-source APK. The WASM subset and project-owned Boa demo do not establish general React Native/Hermes, Mono or Flutter support. |
 | M12 | v1.0 前稳定 CLI 退出码和 MCP 工具结构，版本化兼容配置，统一证据导出与生成矩阵，完善自动发布、变更记录和产物保留策略。要求 Tier-1 场景通过、明确 Moto E5 实测结论，并确保失败可诊断。<br>Before v1.0, stabilize CLI exit codes and MCP tool schemas, version compatibility profiles, align exported evidence with generated matrices, and finalize automated releases, changelogs and artifact retention. Require passing Tier-1 scenarios, a Moto E5 hardware verdict and diagnosable failures. |
 
 ## ✅ Apêndice G — registro e detecção completos (2026-10-14)
