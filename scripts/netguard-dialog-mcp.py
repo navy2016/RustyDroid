@@ -121,6 +121,8 @@ def exercise(session, apk, folder, row):
     row['tap'] = tap
     if tap['listener_acionado'] is not True or tap['target']['text'] != DISAGREE:
         raise ValueError(f'{DISAGREE!r} click listener did not run: {tap}')
+    # AppCompat AlertController 通过 ButtonHandler 异步投递点击消息，需排空主线程 Looper。
+    row['disagree_wait'] = session.call('wait', {'ms': 16})
     if session.call('assert_finished')['finished'] is not True:
         raise ValueError(f'tapping {DISAGREE!r} did not finish ActivityMain')
     sample(session, row, 'after_disagree')
