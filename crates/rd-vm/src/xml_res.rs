@@ -12,9 +12,7 @@
 //! per-thread table keyed by object.
 //!
 //! **Deviations:**
-//! - Theme attribute references (`?attr/x`) are reported as absent: themes
-//!   are not resolved.
-//! - Default styles (`defStyleAttr`/`defStyleRes`) are ignored.
+//! - 样式项中的 `?attr` 使用当前主题；直接写在 XML 属性中的 `?attr` 仍按缺失处理。
 //! - AXML decoding folds `TYPE_INT_COLOR_*` into plain ints, so
 //!   `TypedArray.getValue` reports an int as a color type when the attribute
 //!   name contains "color" or "tint".
@@ -342,13 +340,12 @@ pub(crate) fn fill_typed_array(
     });
 }
 
-/// Fill a TypedArray from a resolved style bag. Missing attributes remain
-/// `None`, allowing the normal TypedArray default-value path to apply.
 pub(crate) fn fill_theme_typed_array(
     vm: &mut Engine,
     ta: ObjRef,
     attrs: Option<&Value>,
-    style_id: u32,
+    theme: &[u32],
+    widget_style: Option<u32>,
 ) {
     let Some(Value::Obj(a)) = attrs else { return };
     let Ok((ids, _)) = vm.heap.as_array_elems(*a) else {
@@ -364,7 +361,7 @@ pub(crate) fn fill_theme_typed_array(
                     return None;
                 };
                 let attr_id = *attr_id as u32;
-                let value = arsc.resolve_style_attribute(style_id, attr_id)?;
+                let value = arsc.resolve_theme_attribute(theme, widget_style, attr_id)?;
                 let value = match value {
                     rd_apk::arsc::ResolvedValue::Str(s) => AttrValue::String(s),
                     rd_apk::arsc::ResolvedValue::Boolean(b) => AttrValue::Bool(b),
@@ -386,20 +383,7 @@ pub(crate) fn fill_theme_typed_array(
                 })
             })
             .collect::<Vec<_>>();
-    // 合并覆盖已有槽位，保证多层主题/defStyleRes/defStyleAttr 按优先级叠加时不清空低层已解析项。
-    let arrays = &mut vm.fw.xml.arrays;
-    if let Some(existing) = arrays.get(&ta) {
-        let mut merged = existing.clone();
-        merged.resize(values.len(), None);
-        for (slot, value) in merged.iter_mut().zip(values) {
-            if value.is_some() {
-                *slot = value;
-            }
-        }
-        arrays.insert(ta, merged);
-    } else {
-        arrays.insert(ta, values);
-    }
+    vm.fw.xml.arrays.insert(ta, values);
 }
 
 fn str_val(vm: &mut Engine, s: String) -> Result<Value, VmExit> {

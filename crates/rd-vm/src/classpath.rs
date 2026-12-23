@@ -3372,6 +3372,7 @@ fn builtin_interfaces(class: &str) -> Option<&'static [&'static str]> {
         "Landroid/window/OnBackAnimationCallback;" => {
             Some(&["Landroid/window/OnBackInvokedCallback;"])
         }
+        "Landroid/content/ComponentCallbacks2;" => Some(&["Landroid/content/ComponentCallbacks;"]),
         "Landroid/view/animation/Interpolator;" => Some(&["Landroid/animation/TimeInterpolator;"]),
         "Landroid/view/animation/PathInterpolator;" => Some(&[
             "Landroid/view/animation/Interpolator;",
@@ -4545,6 +4546,31 @@ mod tests {
         assert!(cp.is_subtype("Landroid/app/Activity;", "Landroid/content/Context;"));
         assert!(cp.is_subtype("Landroid/app/Application;", "Landroid/content/Context;"));
         assert!(!cp.is_subtype("Landroid/app/Activity;", "Ljava/content/Context;"));
+    }
+
+    #[test]
+    fn dex_component_callbacks2_implementation_is_a_component_callbacks() {
+        use rd_testsupport::vm::DexBuilder;
+
+        let base = "Landroid/content/ComponentCallbacks;";
+        let extended = "Landroid/content/ComponentCallbacks2;";
+        let listener = "LMemoryListener;";
+        let mut b = DexBuilder::new();
+        let class = b.class(listener, "Ljava/lang/Object;");
+        let iface = b.type_idx(extended);
+        let mut dex = Dex::parse(b.finish()).unwrap();
+        // DexBuilder 不生成接口列表；应用 DEX 只引用平台接口，不提供其类定义。
+        let offset = dex.data.len().next_multiple_of(4);
+        dex.data.resize(offset, 0);
+        dex.class_defs[class].interfaces_off = offset as u32;
+        dex.data.extend_from_slice(&1u32.to_le_bytes());
+        dex.data.extend_from_slice(&iface.to_le_bytes());
+
+        let cp = Classpath::new(vec![dex]);
+        assert!(cp.is_subtype(extended, base));
+        assert!(cp.is_subtype(listener, base));
+        assert!(!cp.is_subtype(base, extended));
+        assert!(!cp.is_subtype(listener, "Landroid/view/Window$Callback;"));
     }
 
     #[test]

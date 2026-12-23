@@ -21,13 +21,7 @@
 //! chains are followed. An unknown id throws
 //! `Resources$NotFoundException`, as AOSP does.
 //!
-//! **Themes and styled attributes.** These are not resolved; the platform
-//! theme graph is not modelled.
-//! - `Theme.resolveAttribute` returns false.
-//! - `obtainStyledAttributes` returns a TypedArray where no index has a
-//!   value: `hasValue` is false, `getX(i, def)` returns `def`, and getters
-//!   without a default return null. This is a documented deviation; code
-//!   written against AOSP must already handle missing attributes.
+//! **主题和样式属性**：解析范围限于 APK 资源表；缺少系统主题项时仍使用属性缺失语义。
 //!
 //! **Context family.** `getResources`, `getTheme`, `obtainStyledAttributes`,
 //! `getMainLooper`, `getBaseContext`, `isRestricted`, `getAttributionTag`,
@@ -1185,15 +1179,9 @@ pub(crate) fn style_attribute_in(
     attr_id: u32,
 ) -> Option<ResolvedValue> {
     let arsc = vm.fw.resources.as_ref()?.arsc.as_ref()?;
-    for &style_id in styles {
-        if let Some(value) = arsc.resolve_style_attribute(style_id, attr_id) {
-            return Some(value);
-        }
-    }
-    None
+    arsc.resolve_theme_attribute(styles, None, attr_id)
 }
 
-// 按 AOSP 优先级填充 TypedArray：主题栈 → defStyleRes → defStyleAttr 解析样式 → 显式 resid → AttributeSet。
 fn obtain_styled_attributes(
     vm: &mut Engine,
     styles: &[u32],
@@ -1223,25 +1211,20 @@ fn obtain_styled_attributes(
     };
     let ta = typed_array(vm, attrs)?;
     if let Value::Obj(t) = ta {
-        for &style in styles.iter().rev() {
-            crate::xml_res::fill_theme_typed_array(vm, t, attrs, style);
-        }
         // AOSP 约定：仅当 defStyleAttr 为 0 或在主题中未解析到样式时，才回退使用 defStyleRes。
-        let resolved_def = if def_style_attr != 0 {
+        let style = if explicit_style != 0 {
+            explicit_style
+        } else if def_style_attr != 0 {
             match style_attribute_in(vm, styles, def_style_attr) {
-                Some(ResolvedValue::Reference(style)) if style != 0 => Some(style),
-                _ => None,
+                Some(ResolvedValue::Reference(style)) if style != 0 => style,
+                _ => def_style_res,
             }
         } else {
-            None
+            def_style_res
         };
-        if let Some(style) = resolved_def {
-            crate::xml_res::fill_theme_typed_array(vm, t, attrs, style);
-        } else if def_style_res != 0 {
-            crate::xml_res::fill_theme_typed_array(vm, t, attrs, def_style_res);
-        }
-        if explicit_style != 0 {
-            crate::xml_res::fill_theme_typed_array(vm, t, attrs, explicit_style);
+        if style != 0 || !styles.is_empty() {
+            let widget_style = (style != 0).then_some(style);
+            crate::xml_res::fill_theme_typed_array(vm, t, attrs, styles, widget_style);
         }
         crate::xml_res::fill_typed_array(vm, t, set, attrs);
     }
@@ -2047,6 +2030,69 @@ pub(crate) fn instance_intrinsic(
 mod tests {
     use super::{parse_tag, Engine, Value};
     use rd_testsupport::apkfix::{build_apk, ArscFix};
+
+    #[test]
+    fn widget_text_appearance_uses_the_active_theme() {
+        use crate::heap::ElemKind;
+        use rd_testsupport::apkfix::{build_apk_themed, ArscVal};
+
+        let mut arsc = ArscFix::new();
+        let style_attr = arsc.add_attr("buttonStyle");
+        let appearance = arsc.add_attr("textAppearanceButton");
+        let missing = arsc.add_attr("missingAppearance");
+        let enforce = arsc.add_attr("enforceTextAppearance");
+        let normal = arsc.add_style("Normal", 0, vec![]);
+        let accent = arsc.add_style("Accent", 0, vec![]);
+        let items = vec![
+            (0x0101_0034, ArscVal::Attr(appearance)),
+            (enforce, ArscVal::Bool(true)),
+        ];
+        let button = arsc.add_style("Button", 0, items);
+        let unresolved = vec![(0x0101_0034, ArscVal::Attr(missing))];
+        let broken = arsc.add_style("MissingAppearance", button, unresolved);
+        let base = arsc.add_style(
+            "Base",
+            0,
+            vec![
+                (style_attr, ArscVal::Ref(button)),
+                (appearance, ArscVal::Ref(normal)),
+            ],
+        );
+        let overlay = arsc.add_style("Overlay", 0, vec![(appearance, ArscVal::Ref(accent))]);
+        let apk = build_apk_themed("com.test", "LMain;", arsc.build(), vec![], base);
+        let mut vm = Engine::new(vec![], Default::default());
+        vm.set_resources(rd_apk::Apk::from_bytes(apk).unwrap());
+        let ctx = "Landroid/content/Context;";
+        let context = vm.heap.alloc_instance(ctx.into(), vec![]).unwrap();
+        let attrs = vm.heap.alloc_array(ElemKind::Int, 2, "[I").unwrap();
+        let ids = vec![Value::Int(0x0101_0034), Value::Int(enforce as i32)];
+        *vm.heap.array_elems_mut(attrs).unwrap() = ids;
+        let read = |vm: &mut Engine, attr: u32, res: u32| {
+            let sig = "(Landroid/util/AttributeSet;[III)Landroid/content/res/TypedArray;";
+            let args = [
+                Value::Null,
+                Value::Obj(attrs),
+                Value::Int(attr as i32),
+                Value::Int(res as i32),
+            ];
+            let ta = vm
+                .invoke_instance(context, "obtainStyledAttributes", sig, &args)
+                .unwrap();
+            let ta = ta.as_ref().unwrap().unwrap();
+            let flag = [Value::Int(1), Value::Int(0)];
+            let enabled = vm.invoke_instance(ta, "getBoolean", "(IZ)Z", &flag);
+            assert_eq!(enabled.unwrap(), Value::Int(1));
+            let args = [Value::Int(0), Value::Int(-1)];
+            vm.invoke_instance(ta, "getResourceId", "(II)I", &args)
+                .unwrap()
+        };
+        assert_eq!(read(&mut vm, 0, button), Value::Int(normal as i32));
+        let args = [Value::Int(overlay as i32)];
+        vm.invoke_instance(context, "setTheme", "(I)V", &args)
+            .unwrap();
+        assert_eq!(read(&mut vm, style_attr, 0), Value::Int(accent as i32));
+        assert_eq!(read(&mut vm, 0, broken), Value::Int(-1));
+    }
 
     #[test]
     fn resource_getters_resolve_framework_strings_without_an_apk() {

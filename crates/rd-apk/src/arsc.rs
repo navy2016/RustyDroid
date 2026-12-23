@@ -808,15 +808,38 @@ impl Arsc {
     /// `?attr/…` aliases. Resource references remain explicit so the VM can
     /// dereference them using the APK's normal resource policy.
     pub fn resolve_style_attribute(&self, style_id: u32, attr_id: u32) -> Option<ResolvedValue> {
-        self.resolve_style_attribute_inner(style_id, attr_id, 0)
+        self.resolve_theme_attribute(&[style_id], None, attr_id)
     }
 
-    fn resolve_style_attribute_inner(
+    /// 控件样式只参与首次取值。即使声明来自父样式，`?attr` 也要从当前主题栈的最高优先级重新查找。
+    pub fn resolve_theme_attribute(
+        &self,
+        theme: &[u32],
+        mut widget_style: Option<u32>,
+        mut attr_id: u32,
+    ) -> Option<ResolvedValue> {
+        let mut depth = 0;
+        loop {
+            let (value, next_depth) = widget_style
+                .take()
+                .into_iter()
+                .chain(theme.iter().copied())
+                .find_map(|style| self.style_item(style, attr_id, depth))?;
+            let ResolvedValue::Attribute(next) = value else {
+                return Some(value);
+            };
+            attr_id = next;
+            depth = next_depth;
+        }
+    }
+
+    // 父样式和属性别名共用深度上限，避免循环引用耗尽宿主栈。
+    fn style_item(
         &self,
         style_id: u32,
         attr_id: u32,
         depth: usize,
-    ) -> Option<ResolvedValue> {
+    ) -> Option<(ResolvedValue, usize)> {
         if depth >= 64 {
             return None;
         }
@@ -844,15 +867,9 @@ impl Arsc {
                 0x12 => ResolvedValue::Boolean(value.data != 0),
                 _ => return None,
             };
-            return match resolved {
-                ResolvedValue::Attribute(next) => {
-                    self.resolve_style_attribute_inner(style_id, next, depth + 1)
-                }
-                other => Some(other),
-            };
+            return Some((resolved, depth + 1));
         }
-        let parent = style.parent?;
-        self.resolve_style_attribute_inner(parent, attr_id, depth + 1)
+        self.style_item(style.parent?, attr_id, depth + 1)
     }
 
     pub fn package_for(&self, res_id: u32) -> Option<&Package> {
@@ -1358,6 +1375,8 @@ mod tests {
         let alias = 0x7f04_0002;
         let inherited = 0x7f04_0003;
         let absent = 0x7f04_0004;
+        let inherited_alias = 0x7f04_0005;
+        let overlay = 0x7f12_0003;
         let entry = |parent, bag| ResEntry {
             config: ResConfigInfo::default(),
             data_type: 0,
@@ -1386,6 +1405,12 @@ mod tests {
                         data: 1,
                         string: None,
                     },
+                    ResMapEntry {
+                        name: inherited_alias,
+                        data_type: 0x02,
+                        data: primary,
+                        string: None,
+                    },
                 ],
             )],
         );
@@ -1407,6 +1432,18 @@ mod tests {
                         string: None,
                     },
                 ],
+            )],
+        );
+        entries.insert(
+            overlay,
+            vec![entry(
+                None,
+                vec![ResMapEntry {
+                    name: primary,
+                    data_type: 0x02,
+                    data: alias,
+                    string: None,
+                }],
             )],
         );
         let arsc = Arsc {
@@ -1439,6 +1476,18 @@ mod tests {
             None,
             "absent attributes stay absent"
         );
+        assert_eq!(
+            arsc.resolve_style_attribute(child, inherited_alias),
+            Some(ResolvedValue::Boolean(false))
+        );
+        assert_eq!(
+            arsc.resolve_theme_attribute(&[parent], Some(child), alias),
+            Some(ResolvedValue::Boolean(true))
+        );
+        assert_eq!(arsc.resolve_theme_attribute(&[], Some(child), alias), None);
+        // overlay 的 primary 指向 child 的 alias，后者又指回 overlay 的 primary。
+        let stack = [overlay, child];
+        assert_eq!(arsc.resolve_theme_attribute(&stack, None, alias), None);
     }
 
     /// ADR 014: materialização sob demanda produz os mesmos resolvables do
