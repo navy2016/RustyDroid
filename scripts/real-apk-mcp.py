@@ -102,9 +102,45 @@ def frame(session, folder, package, label):
         raise ValueError('missing PNG')
     png = base64.b64decode(images[0]['data'], validate=True)
     (folder / f'{label}.png').write_bytes(png)
-    return {'nodes': len(nodes), 'clickable': sum(n.get('clickable') == 'true' for n in nodes),
-            'xml_sha256': hashlib.sha256(xml.encode()).hexdigest(), 'png_bytes': len(png),
-            'png_sha256': hashlib.sha256(png).hexdigest(), 'rgb_sha256': pixels(png)}
+    try:
+        return {'nodes': len(nodes), 'clickable': sum(n.get('clickable') == 'true' for n in nodes),
+                'xml_sha256': hashlib.sha256(xml.encode()).hexdigest(), 'png_bytes': len(png),
+                'png_sha256': hashlib.sha256(png).hexdigest(), 'rgb_sha256': pixels(png)}
+    except ValueError as exc:
+        if str(exc) == 'uniform framebuffer':
+            # 首帧纯色失败时补充同会话只读诊断，定位布局/绘制原因，不放宽断言。
+            diag = {}
+            try:
+                obs = session.call('observe', {'format': 'json', 'diff': False, 'boxes': True})
+                if isinstance(obs, dict):
+                    diag['observe'] = {
+                        'ops': obs.get('ops'),
+                        'texts': len(obs.get('texts') or []),
+                        'boxes': len(obs.get('boxes') or []),
+                        'images': len(obs.get('images') or []),
+                        'background': obs.get('background'),
+                        'draw_error': obs.get('draw_error'),
+                    }
+            except Exception:
+                pass
+            try:
+                health = session.call('runtime_health')
+                if isinstance(health, dict):
+                    diag['health'] = {
+                        'clock_ms': health.get('clock_ms'),
+                        'looper_pending': health.get('looper_pending'),
+                        'fuel_used': health.get('fuel_used'),
+                    }
+            except Exception:
+                pass
+            try:
+                logs = session.call('logs', {'clear': False})
+                if isinstance(logs, dict) and logs.get('logs'):
+                    diag['logs_tail'] = logs['logs'][-600:]
+            except Exception:
+                pass
+            (folder / f'{label}-diag.json').write_text(json.dumps(diag, indent=2) + '\n')
+        raise
 
 
 def native(session):

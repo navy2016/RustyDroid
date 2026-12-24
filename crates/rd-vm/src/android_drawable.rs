@@ -32,6 +32,8 @@ pub(crate) const LAYER_DRAWABLE: &str = "Landroid/graphics/drawable/LayerDrawabl
 const PKG: &str = "Landroid/graphics/drawable/";
 const STATE_LIST: &str = "Landroid/graphics/drawable/StateListDrawable;";
 const DRAWABLE_WRAPPER: &str = "Landroid/graphics/drawable/DrawableWrapper;";
+const RIPPLE_DRAWABLE: &str = "Landroid/graphics/drawable/RippleDrawable;";
+const LAYER_ID_MASK: i32 = 0x0102_002e;
 
 fn put(vm: &mut Engine, r: ObjRef, f: &str, v: Value) -> Result<(), VmExit> {
     crate::err::put_field_result(vm.heap.put_field(r, f, v))
@@ -359,9 +361,21 @@ fn state_list_dispatch(
                 vm, recv, state,
             )?))))
         }
+        ("setAlpha", "(I)V") => {
+            let alpha = int(args, 0) & 0xFF;
+            put(vm, recv, "rd_alpha", Value::Int(alpha))?;
+            put(vm, recv, "rd_has_alpha", Value::Int(1))?;
+            let current = geti(vm, recv, "rd_state_current", -1);
+            if current >= 0 {
+                if let Some(child) = children.get(current as usize) {
+                    vm.invoke_instance(*child, "setAlpha", "(I)V", &[Value::Int(alpha)])?;
+                }
+            }
+            Ok(Some(Value::Null))
+        }
         ("draw", "(Landroid/graphics/Canvas;)V") => {
             let index = geti(vm, recv, "rd_state_current", -1);
-            if index >= 0 {
+            if geti(vm, recv, "rd_visible", 1) != 0 && index >= 0 {
                 if let Some(child) = children.get(index as usize) {
                     vm.invoke_instance(*child, "draw", "(Landroid/graphics/Canvas;)V", args)?;
                 }
@@ -414,22 +428,211 @@ fn layer_axis(start: i32, end: i32, size: i32, gravity: i32) -> (i32, i32) {
     (pos, pos.saturating_add(size))
 }
 
+fn layer_child_padding(vm: &mut Engine, child: ObjRef) -> Result<[i32; 4], VmExit> {
+    let rect = new_rect(vm, [0; 4])?;
+    let has = vm
+        .invoke_instance(
+            child,
+            "getPadding",
+            "(Landroid/graphics/Rect;)Z",
+            &[Value::Obj(rect)],
+        )?
+        .as_int()
+        .unwrap_or(0);
+    Ok(if has != 0 {
+        read_rect(vm, rect)
+    } else {
+        [0; 4]
+    })
+}
+
+fn layer_ids_vec(vm: &Engine, recv: ObjRef, len: usize) -> Vec<i32> {
+    let mut ids = int_array(vm, vm.heap.get_field(recv, "rd_layer_ids").ok().as_ref());
+    ids.resize(len, -1);
+    ids
+}
+
+fn layer_intrinsic_extent(
+    vm: &mut Engine,
+    recv: ObjRef,
+    children: &[ObjRef],
+    axis: usize,
+) -> Result<i32, VmExit> {
+    let nest = geti(vm, recv, "rd_padding_mode", 0) == 0;
+    let (getter, size_field, lo_field, hi_field, pad_lo, pad_hi) = if axis == 0 {
+        (
+            "getIntrinsicWidth",
+            "rd_layer_w",
+            "rd_layer_l",
+            "rd_layer_r",
+            0,
+            2,
+        )
+    } else {
+        (
+            "getIntrinsicHeight",
+            "rd_layer_h",
+            "rd_layer_t",
+            "rd_layer_b",
+            1,
+            3,
+        )
+    };
+    let mut best = -1i32;
+    let mut pad_start = 0i32;
+    let mut pad_end = 0i32;
+    for &child in children {
+        let explicit = geti(vm, child, size_field, -1);
+        let extent = if explicit < 0 {
+            vm.invoke_instance(child, getter, "()I", &[])?.as_int()?
+        } else {
+            explicit
+        };
+        if extent >= 0 {
+            let total = extent
+                .saturating_add(geti(vm, child, lo_field, 0))
+                .saturating_add(geti(vm, child, hi_field, 0))
+                .saturating_add(pad_start)
+                .saturating_add(pad_end);
+            best = best.max(total);
+        }
+        if nest {
+            let pad = layer_child_padding(vm, child)?;
+            pad_start = pad_start.saturating_add(pad[pad_lo]);
+            pad_end = pad_end.saturating_add(pad[pad_hi]);
+        }
+    }
+    Ok(best)
+}
+
+fn update_layer_bounds(
+    vm: &mut Engine,
+    recv: ObjRef,
+    children: &[ObjRef],
+    b: [i32; 4],
+) -> Result<(), VmExit> {
+    let nest = geti(vm, recv, "rd_padding_mode", 0) == 0;
+    let mut pad = [0i32; 4];
+    for &child in children {
+        let g = geti(vm, child, "rd_layer_gravity", 0);
+        let (left, right) = layer_axis(
+            b[0].saturating_add(geti(vm, child, "rd_layer_l", 0))
+                .saturating_add(pad[0]),
+            b[2].saturating_sub(geti(vm, child, "rd_layer_r", 0))
+                .saturating_sub(pad[2]),
+            geti(vm, child, "rd_layer_w", -1),
+            g & 7,
+        );
+        let (top, bottom) = layer_axis(
+            b[1].saturating_add(geti(vm, child, "rd_layer_t", 0))
+                .saturating_add(pad[1]),
+            b[3].saturating_sub(geti(vm, child, "rd_layer_b", 0))
+                .saturating_sub(pad[3]),
+            geti(vm, child, "rd_layer_h", -1),
+            (g >> 4) & 7,
+        );
+        let rect = [left, top, right, bottom].map(Value::Int);
+        vm.invoke_instance(child, "setBounds", "(IIII)V", &rect)?;
+        if nest {
+            let child_pad = layer_child_padding(vm, child)?;
+            for i in 0..4 {
+                pad[i] = pad[i].saturating_add(child_pad[i]);
+            }
+        }
+    }
+    Ok(())
+}
+
+fn init_layer_storage(
+    vm: &mut Engine,
+    recv: ObjRef,
+    layers: Vec<Value>,
+    ids: &[i32],
+    padding_mode: i32,
+) -> Result<(), VmExit> {
+    let array = vm
+        .heap
+        .alloc_array(
+            ElemKind::Obj,
+            layers.len(),
+            "Landroid/graphics/drawable/Drawable;",
+        )
+        .map_err(crate::err::oom_throwable)?;
+    *vm.heap.array_elems_mut(array)? = layers;
+    let id_array = new_int_array(vm, ids)?;
+    put(vm, recv, "rd_layers", Value::Obj(array))?;
+    put(vm, recv, "rd_layer_ids", Value::Obj(id_array))?;
+    put(vm, recv, "rd_padding_mode", Value::Int(padding_mode))?;
+    put(vm, recv, "rd_alpha", Value::Int(255))?;
+    put(vm, recv, "rd_visible", Value::Int(1))
+}
+
 fn layer_list_dispatch(
     vm: &mut Engine,
+    recv_class: &str,
+    mref_class: &str,
     recv: ObjRef,
     name: &str,
     sig: &str,
     args: &[Value],
 ) -> Result<Option<Value>, VmExit> {
+    let is_ripple = vm.cp.is_subtype(recv_class, RIPPLE_DRAWABLE);
+    if name == "<init>" {
+        let ripple_ctor =
+            mref_class == RIPPLE_DRAWABLE || (is_ripple && mref_class != LAYER_DRAWABLE);
+        if ripple_ctor {
+            let color = match args.first() {
+                Some(Value::Obj(c)) => Some(*c),
+                _ => None,
+            };
+            if sig.starts_with("(Landroid/content/res/ColorStateList;") {
+                match color {
+                    Some(c) => put(vm, recv, "rd_csl", Value::Obj(c))?,
+                    None => {
+                        return Err(crate::android_sysservices::iae(
+                            "RippleDrawable requires a non-null color",
+                        ))
+                    }
+                }
+            } else if let Some(c) = color {
+                put(vm, recv, "rd_csl", Value::Obj(c))?;
+            }
+            put(vm, recv, "rd_radius", Value::Int(-1))?;
+            let mut layers = Vec::new();
+            let mut ids = Vec::new();
+            if let Some(Value::Obj(content)) = args.get(1) {
+                layers.push(Value::Obj(*content));
+                ids.push(-1);
+            }
+            if let Some(Value::Obj(mask)) = args.get(2) {
+                layers.push(Value::Obj(*mask));
+                ids.push(LAYER_ID_MASK);
+            }
+            // AOSP RippleDrawable 默认使用 PADDING_MODE_STACK(1)。
+            init_layer_storage(vm, recv, layers, &ids, 1)?;
+            return Ok(Some(Value::Null));
+        }
+        if sig == "([Landroid/graphics/drawable/Drawable;)V" {
+            let Some(Value::Obj(src)) = args.first() else {
+                return Err(crate::android_sysservices::iae("layers must be non-null"));
+            };
+            let elems = vm.heap.as_array_elems(*src)?.0.to_vec();
+            let ids = vec![-1; elems.len()];
+            init_layer_storage(vm, recv, elems, &ids, 0)?;
+            return Ok(Some(Value::Null));
+        }
+        init_layer_storage(vm, recv, Vec::new(), &[], 0)?;
+        return Ok(Some(Value::Null));
+    }
     let Ok(Value::Obj(array)) = vm.heap.get_field(recv, "rd_layers") else {
         return Ok(None);
     };
-    let (layers, _) = vm.heap.as_array_elems(array)?;
+    let layers = vm.heap.as_array_elems(array)?.0.to_vec();
     match (name, sig) {
         ("getNumberOfLayers", "()I") => return Ok(Some(Value::Int(layers.len() as i32))),
         ("getDrawable", "(I)Landroid/graphics/drawable/Drawable;") => {
             let index = int(args, 0);
-            let Some(child) = layers.get(index as usize) else {
+            let Some(child) = usize::try_from(index).ok().and_then(|i| layers.get(i)) else {
                 return Err(VmExit::Exception(crate::err::Throwable::new(
                     "Ljava/lang/ArrayIndexOutOfBoundsException;",
                     format!("index={index}"),
@@ -437,19 +640,92 @@ fn layer_list_dispatch(
             };
             return Ok(Some(child.clone()));
         }
-        ("getIntrinsicWidth", "()I") => return Ok(Some(Value::Int(geti(vm, recv, "rd_iw", -1)))),
-        ("getIntrinsicHeight", "()I") => return Ok(Some(Value::Int(geti(vm, recv, "rd_ih", -1)))),
+        ("getId", "(I)I") => {
+            let index = int(args, 0);
+            let ids = layer_ids_vec(vm, recv, layers.len());
+            let Some(&id) = usize::try_from(index).ok().and_then(|i| ids.get(i)) else {
+                return Err(VmExit::Exception(crate::err::Throwable::new(
+                    "Ljava/lang/IndexOutOfBoundsException;",
+                    format!("index={index}"),
+                )));
+            };
+            return Ok(Some(Value::Int(id)));
+        }
+        ("setId", "(II)V") => {
+            let index = int(args, 0);
+            let mut ids = layer_ids_vec(vm, recv, layers.len());
+            let Some(slot) = usize::try_from(index).ok().and_then(|i| ids.get_mut(i)) else {
+                return Err(VmExit::Exception(crate::err::Throwable::new(
+                    "Ljava/lang/ArrayIndexOutOfBoundsException;",
+                    format!("index={index}"),
+                )));
+            };
+            *slot = int(args, 1);
+            let id_array = new_int_array(vm, &ids)?;
+            put(vm, recv, "rd_layer_ids", Value::Obj(id_array))?;
+            return Ok(Some(Value::Null));
+        }
+        ("findDrawableByLayerId", "(I)Landroid/graphics/drawable/Drawable;") => {
+            let target = int(args, 0);
+            let ids = layer_ids_vec(vm, recv, layers.len());
+            let found = ids
+                .iter()
+                .rposition(|&id| id == target)
+                .and_then(|i| layers.get(i))
+                .cloned()
+                .unwrap_or(Value::Null);
+            return Ok(Some(found));
+        }
+        ("getPaddingMode", "()I") => {
+            return Ok(Some(Value::Int(geti(vm, recv, "rd_padding_mode", 0))));
+        }
+        ("setPaddingMode", "(I)V") => {
+            put(vm, recv, "rd_padding_mode", Value::Int(int(args, 0)))?;
+            return Ok(Some(Value::Null));
+        }
         _ => {}
     }
-    let children = || {
-        layers
-            .iter()
-            .filter_map(|v| v.as_ref().ok().flatten())
-            .collect::<Vec<_>>()
-    };
+    let children: Vec<ObjRef> = layers
+        .iter()
+        .filter_map(|v| v.as_ref().ok().flatten())
+        .collect();
     match (name, sig) {
+        ("getIntrinsicWidth", "()I") => {
+            let w = layer_intrinsic_extent(vm, recv, &children, 0)?;
+            Ok(Some(Value::Int(w)))
+        }
+        ("getIntrinsicHeight", "()I") => {
+            let h = layer_intrinsic_extent(vm, recv, &children, 1)?;
+            Ok(Some(Value::Int(h)))
+        }
+        ("getMinimumWidth", "()I") => {
+            let w = layer_intrinsic_extent(vm, recv, &children, 0)?.max(0);
+            Ok(Some(Value::Int(w)))
+        }
+        ("getMinimumHeight", "()I") => {
+            let h = layer_intrinsic_extent(vm, recv, &children, 1)?.max(0);
+            Ok(Some(Value::Int(h)))
+        }
+        ("getPadding", "(Landroid/graphics/Rect;)Z") => {
+            let Some(Value::Obj(rect)) = args.first() else {
+                return Ok(Some(Value::Int(0)));
+            };
+            let nest = geti(vm, recv, "rd_padding_mode", 0) == 0;
+            let mut pad = [0i32; 4];
+            for &child in &children {
+                let cp = layer_child_padding(vm, child)?;
+                for i in 0..4 {
+                    pad[i] = if nest {
+                        pad[i].saturating_add(cp[i])
+                    } else {
+                        pad[i].max(cp[i])
+                    };
+                }
+            }
+            write_rect(vm, *rect, pad)?;
+            Ok(Some(Value::Int(i32::from(pad.iter().any(|&v| v != 0)))))
+        }
         ("setBounds", "(IIII)V" | "(Landroid/graphics/Rect;)V") => {
-            let children = children();
             let b = if sig == "(IIII)V" {
                 [int(args, 0), int(args, 1), int(args, 2), int(args, 3)]
             } else if let Some(Value::Obj(rect)) = args.first() {
@@ -461,47 +737,70 @@ fn layer_list_dispatch(
                 )));
             };
             set_bounds(vm, recv, b)?;
-            for child in children {
-                let g = geti(vm, child, "rd_layer_gravity", 0);
-                let (left, right) = layer_axis(
-                    b[0].saturating_add(geti(vm, child, "rd_layer_l", 0)),
-                    b[2].saturating_sub(geti(vm, child, "rd_layer_r", 0)),
-                    geti(vm, child, "rd_layer_w", -1),
-                    g & 7,
-                );
-                let (top, bottom) = layer_axis(
-                    b[1].saturating_add(geti(vm, child, "rd_layer_t", 0)),
-                    b[3].saturating_sub(geti(vm, child, "rd_layer_b", 0)),
-                    geti(vm, child, "rd_layer_h", -1),
-                    (g >> 4) & 7,
-                );
-                let rect = [left, top, right, bottom].map(Value::Int);
-                vm.invoke_instance(child, "setBounds", "(IIII)V", &rect)?;
-            }
+            update_layer_bounds(vm, recv, &children, b)?;
             Ok(Some(Value::Null))
         }
         ("draw", "(Landroid/graphics/Canvas;)V") => {
             if geti(vm, recv, "rd_visible", 1) != 0 {
-                for child in children() {
-                    vm.invoke_instance(child, name, sig, args)?;
+                let ids = layer_ids_vec(vm, recv, layers.len());
+                for (i, val) in layers.iter().enumerate() {
+                    if is_ripple && ids.get(i).copied() == Some(LAYER_ID_MASK) {
+                        continue;
+                    }
+                    if let Ok(Some(child)) = val.as_ref() {
+                        vm.invoke_instance(child, name, sig, args)?;
+                    }
                 }
             }
             Ok(Some(Value::Null))
         }
         ("setAlpha", "(I)V") => {
-            for child in children() {
-                vm.invoke_instance(child, name, sig, args)?;
+            for child in &children {
+                vm.invoke_instance(*child, name, sig, args)?;
             }
             put(vm, recv, "rd_alpha", Value::Int(int(args, 0) & 0xff))?;
             Ok(Some(Value::Null))
         }
-        ("isStateful", "()Z") | ("setState", "([I)Z") => {
-            let mut changed = false;
-            for child in children() {
+        ("getAlpha", "()I") => Ok(Some(Value::Int(geti(vm, recv, "rd_alpha", 255)))),
+        ("setVisible", "(ZZ)Z") => {
+            let visible = int(args, 0);
+            let was = geti(vm, recv, "rd_visible", 1);
+            put(vm, recv, "rd_visible", Value::Int(visible))?;
+            let mut changed = was != visible;
+            for &child in &children {
                 changed |= vm.invoke_instance(child, name, sig, args)?.as_int()? != 0;
             }
-            if let ("setState", Some(state)) = (name, args.first()) {
+            Ok(Some(Value::Int(i32::from(changed))))
+        }
+        ("isStateful", "()Z") => {
+            if is_ripple {
+                return Ok(Some(Value::Int(1)));
+            }
+            let mut stateful = false;
+            for &child in &children {
+                stateful |= vm.invoke_instance(child, name, sig, args)?.as_int()? != 0;
+            }
+            Ok(Some(Value::Int(i32::from(stateful))))
+        }
+        ("setState", "([I)Z") => {
+            let previous = int_array(vm, vm.heap.get_field(recv, "rd_state").ok().as_ref());
+            let next = int_array(vm, args.first());
+            let mut changed = false;
+            for &child in &children {
+                changed |= vm.invoke_instance(child, name, sig, args)?.as_int()? != 0;
+            }
+            if let Some(state) = args.first() {
                 put(vm, recv, "rd_state", state.clone())?;
+            }
+            if previous != next {
+                if let Some(Value::Int(v)) =
+                    crate::jcollections::guest_call(vm, recv, "onStateChange", "([I)Z", args)?
+                {
+                    changed |= v != 0;
+                }
+            }
+            if changed {
+                update_layer_bounds(vm, recv, &children, bounds(vm, recv))?;
             }
             Ok(Some(Value::Int(i32::from(changed))))
         }
@@ -588,6 +887,10 @@ fn state_list_update(vm: &mut Engine, recv: ObjRef, state: ObjRef) -> Result<boo
             geti(vm, recv, "rd_b", 0),
         ];
         vm.invoke_instance(child, "setBounds", "(IIII)V", &bounds.map(Value::Int))?;
+        if geti(vm, recv, "rd_has_alpha", 0) != 0 {
+            let alpha = geti(vm, recv, "rd_alpha", 255);
+            vm.invoke_instance(child, "setAlpha", "(I)V", &[Value::Int(alpha)])?;
+        }
         matches!(
             vm.invoke_instance(child, "setState", "([I)Z", &[Value::Obj(state)])?,
             Value::Int(value) if value != 0
@@ -667,8 +970,9 @@ pub fn instance_intrinsic(
         Some(Value::Obj(o)) => Some(*o),
         _ => None,
     };
-    if kind == LAYER_DRAWABLE {
-        if let Some(value) = layer_list_dispatch(vm, recv, name, sig, args)? {
+    if mref_class == LAYER_DRAWABLE || vm.cp.is_subtype(recv_class, LAYER_DRAWABLE) {
+        if let Some(value) = layer_list_dispatch(vm, recv_class, mref_class, recv, name, sig, args)?
+        {
             return Ok(Some(value));
         }
     }
@@ -1646,5 +1950,161 @@ mod tests {
         let center = (30 * 100 + 50) * 3;
         assert_eq!(&rgb[edge..edge + 3], &[0, 0, 0]);
         assert_eq!(&rgb[center..center + 3], &[255, 255, 255]);
+    }
+
+    #[test]
+    fn programmatic_layer_ripple_padding_and_nested_state_list_alpha() {
+        use crate::VmConfig;
+
+        let mut vm = crate::engine::Engine::new(vec![], VmConfig::default());
+        let bg = vm
+            .heap
+            .alloc_instance("Landroid/graphics/drawable/ColorDrawable;".into(), vec![])
+            .unwrap();
+        vm.invoke_instance(bg, "<init>", "(I)V", &[Value::Int(0xFF11_2233u32 as i32)])
+            .unwrap();
+        let inset = vm
+            .heap
+            .alloc_instance(INSET_DRAWABLE.into(), vec![])
+            .unwrap();
+        vm.invoke_instance(
+            inset,
+            "<init>",
+            "(Landroid/graphics/drawable/Drawable;IIII)V",
+            &[
+                Value::Obj(bg),
+                Value::Int(8),
+                Value::Int(4),
+                Value::Int(8),
+                Value::Int(4),
+            ],
+        )
+        .unwrap();
+
+        // 嵌套 StateListDrawable：父层 setAlpha(0) 必须传播并阻止当前子图绘制不透明像素。
+        let state_color = vm
+            .heap
+            .alloc_instance("Landroid/graphics/drawable/ColorDrawable;".into(), vec![])
+            .unwrap();
+        vm.invoke_instance(
+            state_color,
+            "<init>",
+            "(I)V",
+            &[Value::Int(0xFFFF_0000u32 as i32)],
+        )
+        .unwrap();
+        let sld = vm
+            .heap
+            .alloc_instance(STATE_LIST.into(), vec![])
+            .unwrap();
+        vm.invoke_instance(sld, "<init>", "()V", &[]).unwrap();
+        let empty = new_int_array(&mut vm, &[]).unwrap();
+        vm.invoke_instance(
+            sld,
+            "addState",
+            "([ILandroid/graphics/drawable/Drawable;)V",
+            &[Value::Obj(empty), Value::Obj(state_color)],
+        )
+        .unwrap();
+
+        let arr = vm
+            .heap
+            .alloc_array(ElemKind::Obj, 2, "Landroid/graphics/drawable/Drawable;")
+            .unwrap();
+        *vm.heap.array_elems_mut(arr).unwrap() = vec![Value::Obj(inset), Value::Obj(sld)];
+        let layer = vm
+            .heap
+            .alloc_instance(LAYER_DRAWABLE.into(), vec![])
+            .unwrap();
+        vm.invoke_instance(
+            layer,
+            "<init>",
+            "([Landroid/graphics/drawable/Drawable;)V",
+            &[Value::Obj(arr)],
+        )
+        .unwrap();
+        assert_eq!(
+            vm.invoke_instance(layer, "getNumberOfLayers", "()I", &[])
+                .unwrap(),
+            Value::Int(2)
+        );
+        assert_eq!(
+            vm.invoke_instance(
+                layer,
+                "getDrawable",
+                "(I)Landroid/graphics/drawable/Drawable;",
+                &[Value::Int(0)],
+            )
+            .unwrap(),
+            Value::Obj(inset)
+        );
+
+        // PADDING_MODE_NEST 下，第二层应嵌套在第一层 InsetDrawable 的 (8, 4, 8, 4) 内边距中。
+        vm.invoke_instance(
+            layer,
+            "setBounds",
+            "(IIII)V",
+            &[0, 0, 100, 60].map(Value::Int),
+        )
+        .unwrap();
+        assert_eq!(bounds(&vm, sld), [8, 4, 92, 56]);
+
+        vm.invoke_instance(layer, "setAlpha", "(I)V", &[Value::Int(0)])
+            .unwrap();
+        assert_eq!(
+            vm.invoke_instance(state_color, "getAlpha", "()I", &[])
+                .unwrap(),
+            Value::Int(0)
+        );
+
+        // RippleDrawable(csl, content, mask) 需暴露 2 层及 mask ID，符合 MaterialButtonHelper。
+        let csl = csl_new(&mut vm, vec![vec![]], vec![0xFF00_0000u32 as i32]).unwrap();
+        let mask = vm
+            .heap
+            .alloc_instance("Landroid/graphics/drawable/ColorDrawable;".into(), vec![])
+            .unwrap();
+        vm.invoke_instance(mask, "<init>", "(I)V", &[Value::Int(-1)])
+            .unwrap();
+        let ripple = vm
+            .heap
+            .alloc_instance(RIPPLE_DRAWABLE.into(), vec![])
+            .unwrap();
+        let ripple_sig = concat!(
+            "(Landroid/content/res/ColorStateList;",
+            "Landroid/graphics/drawable/Drawable;",
+            "Landroid/graphics/drawable/Drawable;)V",
+        );
+        vm.invoke_instance(
+            ripple,
+            "<init>",
+            ripple_sig,
+            &[Value::Obj(csl), Value::Obj(layer), Value::Obj(mask)],
+        )
+        .unwrap();
+        assert_eq!(
+            vm.invoke_instance(ripple, "getNumberOfLayers", "()I", &[])
+                .unwrap(),
+            Value::Int(2)
+        );
+        assert_eq!(
+            vm.invoke_instance(
+                ripple,
+                "getDrawable",
+                "(I)Landroid/graphics/drawable/Drawable;",
+                &[Value::Int(0)],
+            )
+            .unwrap(),
+            Value::Obj(layer)
+        );
+        assert_eq!(
+            vm.invoke_instance(
+                ripple,
+                "findDrawableByLayerId",
+                "(I)Landroid/graphics/drawable/Drawable;",
+                &[Value::Int(LAYER_ID_MASK)],
+            )
+            .unwrap(),
+            Value::Obj(mask)
+        );
     }
 }

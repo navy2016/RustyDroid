@@ -417,30 +417,172 @@ fn locale_list_items(vm: &Engine, r: ObjRef) -> Vec<Value> {
 /// (um estado vazio). Seletor XML (`res/color/*.xml`) é lido por
 /// `color_selector::parse_selector`; forma fora do modelo falha visível com o
 /// caminho, não um `null` silencioso.
-fn color_state_list_of(vm: &mut Engine, id: i32) -> Result<Value, VmExit> {
+fn color_state_list_of(vm: &mut Engine, id: i32, theme: &[u32]) -> Result<Value, VmExit> {
+    let mut fallback_theme = Vec::new();
+    let theme = if theme.is_empty() {
+        if let Some(app_theme) = vm
+            .fw
+            .resources
+            .as_ref()
+            .and_then(|apk| apk.manifest.application.theme_res)
+        {
+            fallback_theme.push(app_theme);
+        }
+        fallback_theme.as_slice()
+    } else {
+        theme
+    };
     match value_of(vm, id)? {
-        ResolvedValue::Color(c) => Ok(Value::Obj(crate::android_drawable::csl_new(
-            vm,
-            vec![Vec::new()],
-            vec![c],
-        )?)),
+        ResolvedValue::Color(c) | ResolvedValue::Integer(c) => {
+            Ok(Value::Obj(crate::android_drawable::csl_new(
+                vm,
+                vec![Vec::new()],
+                vec![c],
+            )?))
+        }
         ResolvedValue::Str(path) if path.ends_with(".xml") => {
-            let Some(bytes) = crate::jresources::read_resource(vm, &path)? else {
-                return Err(not_found(id));
-            };
-            match crate::color_selector::parse_selector(&bytes) {
-                Some(sel) => Ok(Value::Obj(crate::android_drawable::csl_new(
-                    vm,
-                    sel.states,
-                    sel.colors,
-                )?)),
-                None => Err(VmExit::Error(crate::err::not_implemented(format!(
-                    "Resources.getColorStateList(0x{:x}): seletor de cor {path} tem forma não modelada",
-                    id as u32
-                )))),
-            }
+            let (states, colors) = resolve_color_selector_xml(vm, id, &path, theme, 0)?;
+            Ok(Value::Obj(crate::android_drawable::csl_new(
+                vm, states, colors,
+            )?))
         }
         _ => Err(not_found(id)),
+    }
+}
+
+fn selector_not_implemented(id: i32, path: &str) -> VmExit {
+    VmExit::Error(crate::err::not_implemented(format!(
+        "Resources.getColorStateList(0x{:x}): seletor de cor {path} tem forma não modelada",
+        id as u32
+    )))
+}
+
+fn resolve_color_selector_xml(
+    vm: &Engine,
+    id: i32,
+    path: &str,
+    theme: &[u32],
+    depth: u8,
+) -> Result<(Vec<Vec<i32>>, Vec<i32>), VmExit> {
+    if depth >= 4 || path.split('/').any(|seg| seg == ".." || seg.is_empty()) {
+        return Err(selector_not_implemented(id, path));
+    }
+    let Some(bytes) = crate::jresources::read_resource(vm, path)? else {
+        return Err(not_found(id));
+    };
+    let Some(raw) = crate::color_selector::parse_selector(&bytes) else {
+        return Err(selector_not_implemented(id, path));
+    };
+    let mut states = Vec::with_capacity(raw.items.len());
+    let mut colors = Vec::with_capacity(raw.items.len());
+    for item in raw.items {
+        let base = resolve_selector_color(vm, id, path, item.color, theme, depth)?;
+        let color = match item.alpha {
+            Some(alpha) => {
+                let factor = resolve_selector_alpha(vm, id, path, alpha, theme)?;
+                crate::color_selector::modulate_color_alpha(base, factor)
+            }
+            None => base as i32,
+        };
+        states.push(item.state);
+        colors.push(color);
+    }
+    Ok((states, colors))
+}
+
+fn resolve_selector_color(
+    vm: &Engine,
+    root_id: i32,
+    path: &str,
+    color: crate::vector_drawable::RawColor,
+    theme: &[u32],
+    depth: u8,
+) -> Result<u32, VmExit> {
+    use crate::vector_drawable::RawColor;
+
+    match color {
+        RawColor::Literal(c) => Ok(c),
+        RawColor::Ref(ref_id) => {
+            resolve_selector_color_ref(vm, root_id, path, ref_id, theme, depth)
+        }
+        RawColor::Attr(attr_id) => match style_attribute_in(vm, theme, attr_id) {
+            Some(ResolvedValue::Color(c) | ResolvedValue::Integer(c)) => Ok(c as u32),
+            Some(ResolvedValue::Reference(ref_id)) => {
+                resolve_selector_color_ref(vm, root_id, path, ref_id, theme, depth + 1)
+            }
+            _ => Err(selector_not_implemented(root_id, path)),
+        },
+    }
+}
+
+fn resolve_selector_color_ref(
+    vm: &Engine,
+    root_id: i32,
+    path: &str,
+    ref_id: u32,
+    theme: &[u32],
+    depth: u8,
+) -> Result<u32, VmExit> {
+    if depth >= 4 {
+        return Err(selector_not_implemented(root_id, path));
+    }
+    match value_of(vm, ref_id as i32)? {
+        ResolvedValue::Color(c) | ResolvedValue::Integer(c) => Ok(c as u32),
+        ResolvedValue::Attribute(attr_id) => resolve_selector_color(
+            vm,
+            root_id,
+            path,
+            crate::vector_drawable::RawColor::Attr(attr_id),
+            theme,
+            depth + 1,
+        ),
+        ResolvedValue::Str(nested_path) if nested_path.ends_with(".xml") => {
+            let (states, colors) =
+                resolve_color_selector_xml(vm, ref_id as i32, &nested_path, theme, depth + 1)?;
+            // 嵌套颜色选择器在 AOSP 中取其默认色作为该条目的基准色。
+            let default = states
+                .iter()
+                .rposition(|s| s.is_empty())
+                .and_then(|i| colors.get(i).copied())
+                .or_else(|| colors.first().copied())
+                .ok_or_else(|| selector_not_implemented(root_id, path))?;
+            Ok(default as u32)
+        }
+        _ => Err(selector_not_implemented(root_id, path)),
+    }
+}
+
+fn resolve_selector_alpha(
+    vm: &Engine,
+    root_id: i32,
+    path: &str,
+    alpha: crate::color_selector::RawAlpha,
+    theme: &[u32],
+) -> Result<f32, VmExit> {
+    use crate::color_selector::RawAlpha;
+
+    let from_resolved = |value: ResolvedValue| -> Option<f32> {
+        match value {
+            ResolvedValue::Float(f) if f.is_finite() => Some(f),
+            ResolvedValue::Integer(i) => Some(i as f32),
+            ResolvedValue::Str(s) => s.trim().parse::<f32>().ok().filter(|f| f.is_finite()),
+            _ => None,
+        }
+    };
+    match alpha {
+        RawAlpha::Literal(f) => Ok(f),
+        RawAlpha::Ref(ref_id) => {
+            let resolved = value_of(vm, ref_id as i32)?;
+            from_resolved(resolved).ok_or_else(|| selector_not_implemented(root_id, path))
+        }
+        RawAlpha::Attr(attr_id) => {
+            let resolved = match style_attribute_in(vm, theme, attr_id) {
+                Some(ResolvedValue::Reference(ref_id)) => value_of(vm, ref_id as i32)?,
+                Some(other) => other,
+                None => return Err(selector_not_implemented(root_id, path)),
+            };
+            from_resolved(resolved).ok_or_else(|| selector_not_implemented(root_id, path))
+        }
     }
 }
 
@@ -473,6 +615,7 @@ const FRAMEWORK_COLORS: &[(u32, u32)] = &[
     (0x0106_0000, 0xffaa_aaaa), // android.R.color.darker_gray
     (0x0106_000b, 0xffff_ffff), // android.R.color.white
     (0x0106_000c, 0xff00_0000), // android.R.color.black
+    (0x0106_000d, 0x0000_0000), // android.R.color.transparent
 ];
 
 fn framework_color(id: u32) -> Option<ResolvedValue> {
@@ -544,6 +687,7 @@ fn vector_drawable_for(vm: &mut Engine, path: &str) -> Result<Option<Value>, VmE
                 Ok(ResolvedValue::Integer(v) | ResolvedValue::Color(v)) => Some(v as u32),
                 _ => None,
             },
+            RawColor::Attr(_) => None,
         }
     };
 
@@ -651,6 +795,19 @@ fn build_shape_drawable(
                     0
                 }
             },
+            Some(RawColor::Attr(attr)) => {
+                let resolved = style_attribute_in(vm, theme, attr).and_then(|val| match val {
+                    ResolvedValue::Reference(id) => value_of(vm, id as i32).ok(),
+                    other => Some(other),
+                });
+                match resolved {
+                    Some(ResolvedValue::Integer(v) | ResolvedValue::Color(v)) => v,
+                    _ => {
+                        gaps.push(format!("{what} ?0x{attr:08x} não resolve para cor"));
+                        0
+                    }
+                }
+            }
         }
     };
     let solid = color(raw.solid, "cor do <solid>", &mut gaps);
@@ -1452,7 +1609,14 @@ pub(crate) fn instance_intrinsic(
                 | (
                     "getColorStateList",
                     "(ILandroid/content/res/Resources$Theme;)Landroid/content/res/ColorStateList;",
-                ) => color_state_list_of(vm, int(0))?,
+                ) => {
+                    let theme = args
+                        .get(1)
+                        .and_then(|v| v.as_ref().ok().flatten())
+                        .map(|t| theme_style_ids(vm, t))
+                        .unwrap_or_default();
+                    color_state_list_of(vm, int(0), &theme)?
+                }
                 ("getInteger", "(I)I") | ("getColor", _) => match value_of(vm, int(0))? {
                     ResolvedValue::Integer(i) | ResolvedValue::Color(i) => Value::Int(i),
                     _ => return Err(not_found(int(0))),
@@ -1947,10 +2111,14 @@ pub(crate) fn instance_intrinsic(
             let theme = match vm.view_props.get(&key) {
                 Some(Value::Obj(t)) => *t,
                 _ => {
-                    let t = vm.heap.alloc_instance(THEME.to_string(), Vec::new())?;
-                    vm.view_props.insert(key, Value::Obj(t));
+                    // 须在写入 ctx:theme 之前采集主题栈，否则空对象会遮蔽先前的 setTheme 覆盖值。
                     let ids = theme_ids_for_context(vm, recv);
+                    let t = vm
+                        .heap
+                        .alloc_instance(THEME.to_string(), Vec::new())
+                        .map_err(crate::err::oom_throwable)?;
                     write_theme_style_ids(vm, t, &ids)?;
+                    vm.view_props.insert(key, Value::Obj(t));
                     t
                 }
             };
@@ -2020,7 +2188,8 @@ pub(crate) fn instance_intrinsic(
             format_string(vm, t, &args[1])?
         }
         ("getColorStateList", "(I)Landroid/content/res/ColorStateList;") => {
-            color_state_list_of(vm, int(0))?
+            let theme = theme_ids_for_context(vm, recv);
+            color_state_list_of(vm, int(0), &theme)?
         }
         ("getColor", "(I)I") => match value_of(vm, int(0))? {
             ResolvedValue::Integer(i) | ResolvedValue::Color(i) => Value::Int(i),
@@ -2150,11 +2319,16 @@ mod tests {
         assert_eq!(width.unwrap(), Value::Int(24));
         let height = vm.invoke_instance(d, "getIntrinsicHeight", "()I", &[]);
         assert_eq!(height.unwrap(), Value::Int(12));
+        let min_w = vm.invoke_instance(d, "getMinimumWidth", "()I", &[]);
+        assert_eq!(min_w.unwrap(), Value::Int(24));
+        let min_h = vm.invoke_instance(d, "getMinimumHeight", "()I", &[]);
+        assert_eq!(min_h.unwrap(), Value::Int(12));
         let canvas = vm.begin_frame_canvas(100, 100).unwrap();
         let draw = "(Landroid/graphics/Canvas;)V";
         for (rect, x, y) in [([10, 20, 90, 80], 42.0, 44.0), ([0, 0, 60, 40], 22.0, 14.0)] {
             let args = rect.map(Value::Int);
-            vm.invoke_instance(d, "setBounds", "(IIII)V", &args).unwrap();
+            vm.invoke_instance(d, "setBounds", "(IIII)V", &args)
+                .unwrap();
             let start = vm.gfx.frame.len();
             vm.invoke_instance(d, "draw", draw, &[Value::Obj(canvas)])
                 .unwrap();
@@ -2171,6 +2345,159 @@ mod tests {
             assert_eq!(ops[1].p.argb, 0xffff_ffff);
             assert_eq!(points[0], [(x, y), (x + 20.0, y), (x + 20.0, y + 10.0)]);
         }
+    }
+
+    #[test]
+    fn context_color_state_list_resolves_theme_attrs_alpha_and_first_get_theme_override() {
+        use crate::heap::ElemKind;
+        use rd_testsupport::apkfix::{a, build_apk_themed, build_axml, ArscVal, AxNode, AxVal};
+
+        let mut arsc = ArscFix::new();
+        let on_primary = arsc.add_attr("colorOnPrimary");
+        let on_surface = arsc.add_attr("colorOnSurface");
+        let white = arsc.add_color("white", 0xFFFF_FFFF);
+        let black = arsc.add_color("black", 0xFF00_0000);
+        let accent = arsc.add_color("accent", 0xFF11_2233);
+        let ripple_alpha = arsc.add_dimen_float_sdk("ripple_alpha", 0.48, 0);
+        arsc.add_dimen_float_sdk("ripple_alpha", 0.24, 28);
+        let base_theme = arsc.add_style(
+            "Base",
+            0,
+            vec![
+                (on_primary, ArscVal::Ref(white)),
+                (on_surface, ArscVal::Ref(black)),
+            ],
+        );
+        let overlay = arsc.add_style("Overlay", 0, vec![(on_primary, ArscVal::Ref(accent))]);
+        let btn_sel = arsc.add_file("color", "btn_text");
+        let ripple_sel = arsc.add_file("color", "btn_ripple");
+        let missing_attr = arsc.add_attr("missingColor");
+        let bad_sel = arsc.add_file("color", "bad_attr");
+        let btn_xml = build_axml(&AxNode::new(
+            "selector",
+            vec![],
+            vec![
+                AxNode::new(
+                    "item",
+                    vec![
+                        a(true, "state_enabled", AxVal::Bool(true)),
+                        a(true, "color", AxVal::Attr(on_primary)),
+                    ],
+                    vec![],
+                ),
+                AxNode::new(
+                    "item",
+                    vec![
+                        a(true, "color", AxVal::Attr(on_surface)),
+                        a(true, "alpha", AxVal::Float(0.38)),
+                    ],
+                    vec![],
+                ),
+            ],
+        ));
+        let ripple_xml = build_axml(&AxNode::new(
+            "selector",
+            vec![],
+            vec![AxNode::new(
+                "item",
+                vec![
+                    a(true, "color", AxVal::Attr(on_primary)),
+                    a(true, "alpha", AxVal::Ref(ripple_alpha)),
+                ],
+                vec![],
+            )],
+        ));
+        let bad_xml = build_axml(&AxNode::new(
+            "selector",
+            vec![],
+            vec![AxNode::new(
+                "item",
+                vec![a(true, "color", AxVal::Attr(missing_attr))],
+                vec![],
+            )],
+        ));
+        let extras = vec![
+            ("res/color/btn_text.xml", btn_xml.clone()),
+            ("res/color/btn_ripple.xml", ripple_xml),
+            ("res/color/bad_attr.xml", bad_xml),
+        ];
+        let apk = build_apk_themed("com.test", "LMain;", arsc.build(), extras, base_theme);
+        let mut vm = Engine::new(vec![], Default::default());
+        vm.set_runtime_sdk(34);
+        vm.set_resources(rd_apk::Apk::from_bytes(apk).unwrap());
+
+        let doc = rd_apk::axml::parse(&btn_xml).unwrap();
+        let enabled_id = doc.root.children[0]
+            .android_attr("state_enabled")
+            .and_then(|attr| attr.res_id)
+            .unwrap() as i32;
+
+        let ctx = vm
+            .heap
+            .alloc_instance("Landroid/app/Activity;".into(), vec![])
+            .unwrap();
+        let sig = "(I)Landroid/content/res/ColorStateList;";
+        let csl = vm
+            .invoke_instance(ctx, "getColorStateList", sig, &[Value::Int(btn_sel as i32)])
+            .unwrap()
+            .as_ref()
+            .unwrap()
+            .unwrap();
+        let def = vm
+            .invoke_instance(csl, "getDefaultColor", "()I", &[])
+            .unwrap();
+        assert_eq!(def, Value::Int(0x6100_0000u32 as i32));
+        let st = vm.heap.alloc_array(ElemKind::Int, 1, "[I").unwrap();
+        *vm.heap.array_elems_mut(st).unwrap() = vec![Value::Int(enabled_id)];
+        let enabled = vm
+            .invoke_instance(
+                csl,
+                "getColorForState",
+                "([II)I",
+                &[Value::Obj(st), Value::Int(0)],
+            )
+            .unwrap();
+        assert_eq!(enabled, Value::Int(0xFFFF_FFFFu32 as i32));
+
+        // setTheme 后首次调用 getTheme() 必须保留覆盖层，并让 Resources.getColorStateList(id, theme) 生效。
+        vm.invoke_instance(ctx, "setTheme", "(I)V", &[Value::Int(overlay as i32)])
+            .unwrap();
+        let theme = vm
+            .invoke_instance(ctx, "getTheme", "()Landroid/content/res/Resources$Theme;", &[])
+            .unwrap()
+            .as_ref()
+            .unwrap()
+            .unwrap();
+        let res = vm
+            .invoke_instance(ctx, "getResources", "()Landroid/content/res/Resources;", &[])
+            .unwrap()
+            .as_ref()
+            .unwrap()
+            .unwrap();
+        let themed_sig = concat!(
+            "(ILandroid/content/res/Resources$Theme;)",
+            "Landroid/content/res/ColorStateList;",
+        );
+        let ripple = vm
+            .invoke_instance(
+                res,
+                "getColorStateList",
+                themed_sig,
+                &[Value::Int(ripple_sel as i32), Value::Obj(theme)],
+            )
+            .unwrap()
+            .as_ref()
+            .unwrap()
+            .unwrap();
+        let ripple_def = vm
+            .invoke_instance(ripple, "getDefaultColor", "()I", &[])
+            .unwrap();
+        assert_eq!(ripple_def, Value::Int(0x3D11_2233u32 as i32));
+
+        let err = vm
+            .invoke_instance(ctx, "getColorStateList", sig, &[Value::Int(bad_sel as i32)])
+            .unwrap_err();
+        assert!(matches!(err, crate::VmExit::Error(e) if e.code == "NOT_IMPLEMENTED"));
     }
 
     #[test]
@@ -2660,6 +2987,7 @@ fn layer_drawable_for(
         return Ok(None);
     }
     let mut children = Vec::new();
+    let mut layer_ids = Vec::new();
     let mut intrinsic = [-1, -1];
     for (index, item) in doc.root.children.iter().enumerate() {
         let unsupported = || {
@@ -2680,7 +3008,7 @@ fn layer_drawable_for(
             AttrValue::Int(i) => Some(ResolvedValue::Integer(*i)),
             _ => None,
         };
-        let dim = |name: &str, default: i32| -> Result<i32, VmExit> {
+        let dim = |name: &str, default: i32, pixel_size: bool| -> Result<i32, VmExit> {
             if item.android_attr(name).is_none() {
                 return Ok(default);
             }
@@ -2688,15 +3016,34 @@ fn layer_drawable_for(
                 ResolvedValue::Reference(id) => value_of(vm, id as i32)?,
                 other => other,
             };
-            Ok(dimension_px(vm, &value, 0)?.round() as i32)
+            let px = dimension_px(vm, &value, 0)?;
+            // AOSP 对 width/height 使用 getDimensionPixelSize，对 inset 使用 getDimensionPixelOffset。
+            if pixel_size {
+                let r = (px + 0.5).floor() as i32;
+                Ok(if r == 0 && px != 0.0 {
+                    if px > 0.0 {
+                        1
+                    } else {
+                        -1
+                    }
+                } else {
+                    r
+                })
+            } else {
+                Ok(px as i32)
+            }
         };
         let insets = [
-            dim("left", 0)?,
-            dim("top", 0)?,
-            dim("right", 0)?,
-            dim("bottom", 0)?,
+            dim("left", 0, false)?,
+            dim("top", 0, false)?,
+            dim("right", 0, false)?,
+            dim("bottom", 0, false)?,
         ];
-        let mut size = [dim("width", -1)?, dim("height", -1)?];
+        let mut size = [dim("width", -1, true)?, dim("height", -1, true)?];
+        let layer_id = match item.android_attr("id") {
+            Some(attr) => attr.as_i32().ok_or_else(unsupported)?,
+            None => -1,
+        };
         let gravity = match item.android_attr("gravity") {
             Some(attr) => attr.as_i32().ok_or_else(unsupported)?,
             None => 0,
@@ -2717,7 +3064,10 @@ fn layer_drawable_for(
         let Value::Obj(child) = child else {
             return Err(unsupported());
         };
-        for (axis, getter) in ["getIntrinsicWidth", "getIntrinsicHeight"].iter().enumerate() {
+        for (axis, getter) in ["getIntrinsicWidth", "getIntrinsicHeight"]
+            .iter()
+            .enumerate()
+        {
             let mut extent = size[axis];
             if extent < 0 {
                 extent = vm.invoke_instance(child, getter, "()I", &[])?.as_int()?;
@@ -2745,19 +3095,33 @@ fn layer_drawable_for(
             put(vm, child, field, Value::Int(value))?;
         }
         children.push(Value::Obj(child));
+        layer_ids.push(Value::Int(layer_id));
     }
     let class = "Landroid/graphics/drawable/Drawable;";
-    let array = vm.heap.alloc_array(ElemKind::Obj, children.len(), class)?;
+    let array = vm
+        .heap
+        .alloc_array(ElemKind::Obj, children.len(), class)
+        .map_err(crate::err::oom_throwable)?;
     *vm.heap.array_elems_mut(array)? = children;
+    let id_array = vm
+        .heap
+        .alloc_array(ElemKind::Int, layer_ids.len(), "[I")
+        .map_err(crate::err::oom_throwable)?;
+    *vm.heap.array_elems_mut(id_array)? = layer_ids;
     let fields = vec![
         ("rd_layers".into(), Value::Obj(array)),
+        ("rd_layer_ids".into(), Value::Obj(id_array)),
+        ("rd_padding_mode".into(), Value::Int(0)),
         ("rd_iw".into(), Value::Int(intrinsic[0])),
         ("rd_ih".into(), Value::Int(intrinsic[1])),
         ("rd_visible".into(), Value::Int(1)),
         ("rd_alpha".into(), Value::Int(255)),
     ];
     let class = crate::android_drawable::LAYER_DRAWABLE.to_string();
-    let drawable = vm.heap.alloc_instance(class, fields)?;
+    let drawable = vm
+        .heap
+        .alloc_instance(class, fields)
+        .map_err(crate::err::oom_throwable)?;
     Ok(Some(Value::Obj(drawable)))
 }
 

@@ -2261,7 +2261,23 @@ impl AgentSession {
 
     fn tool_ui_tree(&mut self, format: &str) -> Result<ToolResult, RdError> {
         // inspect a laid-out window (bounds are 0×0 before the first frame)
-        let _ = self.require_engine()?.ensure_laid_out();
+        let layout_err = {
+            let eng = self.require_engine()?;
+            eng.ensure_laid_out()
+                .err()
+                .map(|e| format!("{e}{}", eng.exit_trace(&e)))
+        };
+        if let Some(msg) = layout_err {
+            // 布局异常写入日志供诊断，避免 ui_tree 静默吞掉首次测量/布局失败。
+            self.logs
+                .lock()
+                .map(|mut l| {
+                    l.extend_from_slice(
+                        format!("W/RustyDroid: ui_tree layout pass failed: {msg}\n").as_bytes(),
+                    )
+                })
+                .ok();
+        }
         let tree: UiNode = self
             .require_engine()?
             .view_tree()

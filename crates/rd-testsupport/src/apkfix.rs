@@ -72,6 +72,7 @@ pub const NS_ANDROID: &str = "http://schemas.android.com/apk/res/android";
 pub const TYPE_REFERENCE: u8 = 0x01;
 pub const TYPE_ATTRIBUTE: u8 = 0x02;
 pub const TYPE_STRING: u8 = 0x03;
+pub const TYPE_FLOAT: u8 = 0x04;
 pub const TYPE_DIMENSION: u8 = 0x05;
 pub const TYPE_FIRST_INT: u8 = 0x10;
 pub const TYPE_BOOLEAN: u8 = 0x12;
@@ -84,6 +85,7 @@ pub enum AxVal {
     /// referência a atributo de tema (`?attr/x`); data = resid do atributo
     Attr(u32),
     Int(i32),
+    Float(f32),
     Bool(bool),
     /// dimensão crua Res_value (mantissa<<8 | unit) — ex.: (80<<8)|1 = 80dp
     Dim {
@@ -221,6 +223,13 @@ fn emit_start_element(node: &AxNode, strs: &[String], out: &mut Vec<u8>) {
                 el.push(0u8);
                 el.push(TYPE_FIRST_INT);
                 el.extend((*i as u32).to_le_bytes());
+            }
+            AxVal::Float(f) => {
+                el.extend(NO_INDEX.to_le_bytes());
+                el.extend(8u16.to_le_bytes());
+                el.push(0u8);
+                el.push(TYPE_FLOAT);
+                el.extend(f.to_bits().to_le_bytes());
             }
             AxVal::Bool(b) => {
                 el.extend(NO_INDEX.to_le_bytes());
@@ -727,6 +736,7 @@ pub enum ArscVal {
     /// valor string no pool global do pacote
     Str(String),
     Int(i32),
+    Float(f32),
     Ref(u32),
     /// issue #61: dimensão crua Res_value (mantissa<<8 | unit) — ex. (80<<8)|1 = 80dp
     Dim(u32),
@@ -939,6 +949,17 @@ impl ArscFix {
         self.resid_of("dimen", name)
     }
 
+    /// `@dimen/<name>` 浮点资源，支持按 SDK 限定词提供不同版本。
+    pub fn add_dimen_float_sdk(&mut self, name: &str, value: f32, sdk: u16) -> u32 {
+        self.slot("dimen").push(ArscEntry {
+            name: name.to_string(),
+            val: ArscVal::Float(value),
+            lang: None,
+            sdk,
+        });
+        self.resid_of("dimen", name)
+    }
+
     /// issue #61: `@bool/<name>` — o inflate resolve por referência.
     pub fn add_bool(&mut self, name: &str, value: bool) -> u32 {
         self.slot("bool").push(ArscEntry {
@@ -958,6 +979,7 @@ impl ArscFix {
                 self.values.iter().position(|x| x == s).unwrap() as u32,
             ),
             ArscVal::Int(i) => (TYPE_FIRST_INT, *i as u32),
+            ArscVal::Float(f) => (TYPE_FLOAT, f.to_bits()),
             ArscVal::Ref(r) => (TYPE_REFERENCE, *r),
             ArscVal::Attr(r) => (TYPE_ATTRIBUTE, *r),
             ArscVal::Dim(raw) => (TYPE_DIMENSION, *raw),

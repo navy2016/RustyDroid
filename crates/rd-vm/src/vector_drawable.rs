@@ -85,11 +85,12 @@ impl VectorSpec {
     }
 }
 
-/// `fillColor` ainda não resolvido: literal ou referência a `@color`.
+/// `fillColor` ainda não resolvido: literal ou referência a `@color` / `?attr`.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum RawColor {
     Literal(u32),
     Ref(u32),
+    Attr(u32),
 }
 
 #[derive(Clone, Debug, PartialEq)]
@@ -342,7 +343,8 @@ fn float_attr(el: &XmlElement, name: &str) -> Option<f32> {
 pub(crate) fn color_attr(el: &XmlElement, name: &str) -> Option<RawColor> {
     let a = el.android_attr(name)?;
     match &a.value {
-        AttrValue::Reference(r) | AttrValue::Attribute(r) => Some(RawColor::Ref(*r)),
+        AttrValue::Reference(r) => Some(RawColor::Ref(*r)),
+        AttrValue::Attribute(r) => Some(RawColor::Attr(*r)),
         AttrValue::Int(i) => Some(RawColor::Literal(*i as u32)),
         AttrValue::String(s) => {
             let t = s.trim();

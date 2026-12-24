@@ -428,7 +428,10 @@ impl AgentSession {
                 ..ScreenModel::default()
             }
         } else {
-            let _ = eng.ensure_laid_out();
+            // 保留首次布局失败原因；若后续绘制自身再失败则优先展示绘制错误。
+            if let Err(e) = eng.ensure_laid_out() {
+                draw_error = Some(format!("layout: {e}{}", eng.exit_trace(&e)));
+            }
             if let Err(e) = eng.draw_frame() {
                 draw_error = Some(format!("{e}{}", eng.exit_trace(&e)));
             }
