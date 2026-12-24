@@ -417,6 +417,7 @@ fn locale_list_items(vm: &Engine, r: ObjRef) -> Vec<Value> {
 /// (um estado vazio). Seletor XML (`res/color/*.xml`) é lido por
 /// `color_selector::parse_selector`; forma fora do modelo falha visível com o
 /// caminho, não um `null` silencioso.
+#[inline(never)]
 fn color_state_list_of(vm: &mut Engine, id: i32, theme: &[u32]) -> Result<Value, VmExit> {
     let mut fallback_theme = Vec::new();
     let theme = if theme.is_empty() {
@@ -433,13 +434,9 @@ fn color_state_list_of(vm: &mut Engine, id: i32, theme: &[u32]) -> Result<Value,
         theme
     };
     match value_of(vm, id)? {
-        ResolvedValue::Color(c) | ResolvedValue::Integer(c) => {
-            Ok(Value::Obj(crate::android_drawable::csl_new(
-                vm,
-                vec![Vec::new()],
-                vec![c],
-            )?))
-        }
+        ResolvedValue::Color(c) | ResolvedValue::Integer(c) => Ok(Value::Obj(
+            crate::android_drawable::csl_new(vm, vec![Vec::new()], vec![c])?,
+        )),
         ResolvedValue::Str(path) if path.ends_with(".xml") => {
             let (states, colors) = resolve_color_selector_xml(vm, id, &path, theme, 0)?;
             Ok(Value::Obj(crate::android_drawable::csl_new(
@@ -457,6 +454,7 @@ fn selector_not_implemented(id: i32, path: &str) -> VmExit {
     )))
 }
 
+#[inline(never)]
 fn resolve_color_selector_xml(
     vm: &Engine,
     id: i32,
@@ -2463,13 +2461,23 @@ mod tests {
         vm.invoke_instance(ctx, "setTheme", "(I)V", &[Value::Int(overlay as i32)])
             .unwrap();
         let theme = vm
-            .invoke_instance(ctx, "getTheme", "()Landroid/content/res/Resources$Theme;", &[])
+            .invoke_instance(
+                ctx,
+                "getTheme",
+                "()Landroid/content/res/Resources$Theme;",
+                &[],
+            )
             .unwrap()
             .as_ref()
             .unwrap()
             .unwrap();
         let res = vm
-            .invoke_instance(ctx, "getResources", "()Landroid/content/res/Resources;", &[])
+            .invoke_instance(
+                ctx,
+                "getResources",
+                "()Landroid/content/res/Resources;",
+                &[],
+            )
             .unwrap()
             .as_ref()
             .unwrap()
@@ -2966,6 +2974,7 @@ fn drawable_of_resid_with_theme(vm: &mut Engine, id: i32, theme: &[u32]) -> Resu
     drawable_of_resid_inner(vm, id, theme, 0)
 }
 
+#[inline(never)]
 fn layer_drawable_for(
     vm: &mut Engine,
     path: &str,

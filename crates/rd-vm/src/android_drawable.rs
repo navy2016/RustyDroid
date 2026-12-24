@@ -452,6 +452,7 @@ fn layer_ids_vec(vm: &Engine, recv: ObjRef, len: usize) -> Vec<i32> {
     ids
 }
 
+#[inline(never)]
 fn layer_intrinsic_extent(
     vm: &mut Engine,
     recv: ObjRef,
@@ -505,6 +506,7 @@ fn layer_intrinsic_extent(
     Ok(best)
 }
 
+#[inline(never)]
 fn update_layer_bounds(
     vm: &mut Engine,
     recv: ObjRef,
@@ -543,6 +545,7 @@ fn update_layer_bounds(
     Ok(())
 }
 
+#[inline(never)]
 fn init_layer_storage(
     vm: &mut Engine,
     recv: ObjRef,
@@ -567,6 +570,7 @@ fn init_layer_storage(
     put(vm, recv, "rd_visible", Value::Int(1))
 }
 
+#[inline(never)]
 fn layer_list_dispatch(
     vm: &mut Engine,
     recv_class: &str,
@@ -1993,10 +1997,7 @@ mod tests {
             &[Value::Int(0xFFFF_0000u32 as i32)],
         )
         .unwrap();
-        let sld = vm
-            .heap
-            .alloc_instance(STATE_LIST.into(), vec![])
-            .unwrap();
+        let sld = vm.heap.alloc_instance(STATE_LIST.into(), vec![]).unwrap();
         vm.invoke_instance(sld, "<init>", "()V", &[]).unwrap();
         let empty = new_int_array(&mut vm, &[]).unwrap();
         vm.invoke_instance(

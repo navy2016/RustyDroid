@@ -1667,6 +1667,8 @@ pub(crate) fn builtin_hierarchy(class: &str) -> Option<&'static [&'static str]> 
         "Ljava/text/BreakIterator;" => Some(OBJECT),
         // android.text layouts (graphics.rs): StaticLayout/BoringLayout/
         // DynamicLayout are Layouts (Compose casts them to Layout)
+        "Landroid/graphics/Paint;" => Some(OBJECT),
+        "Landroid/text/TextPaint;" => Some(&["Landroid/graphics/Paint;", "Ljava/lang/Object;"]),
         "Landroid/text/Layout;" => Some(OBJECT),
         "Landroid/text/StaticLayout;"
         | "Landroid/text/BoringLayout;"
@@ -3306,6 +3308,11 @@ pub(crate) fn builtin_hierarchy(class: &str) -> Option<&'static [&'static str]> 
         | "Lorg/json/JSONArray;"
         | "Lorg/json/JSONTokener;"
         | "Lorg/json/JSONObject$Null;" => Some(OBJECT),
+        "Lorg/json/JSONException;" => Some(&[
+            "Ljava/lang/Exception;",
+            "Ljava/lang/Throwable;",
+            "Ljava/lang/Object;",
+        ]),
         // java.nio host classes (jnio.rs)
         "Ljava/nio/Buffer;" | "Ljava/nio/ByteOrder;" => Some(OBJECT),
         "Ljava/nio/ByteBuffer;" => Some(&["Ljava/nio/Buffer;", "Ljava/lang/Object;"]),
@@ -4656,5 +4663,14 @@ mod decode_cache_tests {
             "sem cache: decodifica de novo"
         );
         assert_eq!(code_a.instructions.len(), code_solo.instructions.len());
+    }
+
+    #[test]
+    fn text_paint_and_json_exception_preserve_platform_superclasses() {
+        let cp = Classpath::default();
+        assert!(cp.is_subtype("Landroid/text/TextPaint;", "Landroid/graphics/Paint;"));
+        assert!(!cp.is_subtype("Landroid/graphics/Paint;", "Landroid/text/TextPaint;"));
+        assert!(cp.is_subtype("Lorg/json/JSONException;", "Ljava/lang/Exception;"));
+        assert!(cp.is_subtype("Lorg/json/JSONException;", "Ljava/lang/Throwable;"));
     }
 }

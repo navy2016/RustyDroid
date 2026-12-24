@@ -116,11 +116,29 @@ mod tests {
 
     #[test]
     fn modulate_color_alpha_matches_aosp_rounding() {
-        assert_eq!(modulate_color_alpha(0xFF00_0000, 0.38), 0x6100_0000u32 as i32);
-        assert_eq!(modulate_color_alpha(0xFF00_0000, 0.12), 0x1F00_0000u32 as i32);
-        assert_eq!(modulate_color_alpha(0xFFFF_FFFF, 0.24), 0x3DFF_FFFFu32 as i32);
-        assert_eq!(modulate_color_alpha(0xFFFF_FFFF, 0.4), 0x66FF_FFFFu32 as i32);
-        assert_eq!(modulate_color_alpha(0x8012_3456, 2.0), 0xFF12_3456u32 as i32);
-        assert_eq!(modulate_color_alpha(0x8012_3456, -1.0), 0x0012_3456u32 as i32);
+        assert_eq!(
+            modulate_color_alpha(0xFF00_0000, 0.38),
+            0x6100_0000u32 as i32
+        );
+        assert_eq!(
+            modulate_color_alpha(0xFF00_0000, 0.12),
+            0x1F00_0000u32 as i32
+        );
+        assert_eq!(
+            modulate_color_alpha(0xFFFF_FFFF, 0.24),
+            0x3DFF_FFFFu32 as i32
+        );
+        assert_eq!(
+            modulate_color_alpha(0xFFFF_FFFF, 0.4),
+            0x66FF_FFFFu32 as i32
+        );
+        assert_eq!(
+            modulate_color_alpha(0x8012_3456, 2.0),
+            0xFF12_3456u32 as i32
+        );
+        assert_eq!(
+            modulate_color_alpha(0x8012_3456, -1.0),
+            0x0012_3456u32 as i32
+        );
     }
 }
