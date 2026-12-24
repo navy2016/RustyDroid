@@ -1917,6 +1917,7 @@ pub(crate) fn instance_intrinsic(
             | "getText"
             | "getString"
             | "getColor"
+            | "getColorStateList"
             | "getDrawable"
             | "getResources"
     ) || !vm.cp.is_subtype(recv_class, "Landroid/content/Context;")
@@ -2018,6 +2019,9 @@ pub(crate) fn instance_intrinsic(
             let t = string_res(vm, int(0))?;
             format_string(vm, t, &args[1])?
         }
+        ("getColorStateList", "(I)Landroid/content/res/ColorStateList;") => {
+            color_state_list_of(vm, int(0))?
+        }
         ("getColor", "(I)I") => match value_of(vm, int(0))? {
             ResolvedValue::Integer(i) | ResolvedValue::Color(i) => Value::Int(i),
             _ => return Err(not_found(int(0))),
@@ -2092,6 +2096,146 @@ mod tests {
             .unwrap();
         assert_eq!(read(&mut vm, style_attr, 0), Value::Int(accent as i32));
         assert_eq!(read(&mut vm, 0, broken), Value::Int(-1));
+    }
+
+    #[test]
+    fn layer_list_draws_in_order_and_recenters_the_inset_vector() {
+        use crate::graphics::OpK;
+        use rd_testsupport::apkfix::{a, build_axml, AxNode, AxVal};
+
+        let mut arsc = ArscFix::new();
+        let background = arsc.add_color("background", 0xff12_3456);
+        let icon = arsc.add_file("drawable", "icon");
+        let layers = arsc.add_file("drawable", "layers");
+        let path = vec![
+            a(true, "fillColor", AxVal::Int(-1)),
+            a(true, "pathData", AxVal::Str("M0,0 L10,0 L10,10".into())),
+        ];
+        let viewport = vec![
+            a(true, "viewportWidth", AxVal::Int(10)),
+            a(true, "viewportHeight", AxVal::Int(10)),
+        ];
+        let path = AxNode::new("path", path, vec![]);
+        let vector = AxNode::new("vector", viewport, vec![path]);
+        let fill = a(true, "drawable", AxVal::Ref(background));
+        let front = vec![
+            a(true, "drawable", AxVal::Ref(icon)),
+            a(true, "gravity", AxVal::Int(0x11)),
+            a(true, "width", AxVal::Dim { raw: 20 << 8 }),
+            a(true, "height", AxVal::Dim { raw: 10 << 8 }),
+            a(true, "left", AxVal::Dim { raw: 4 << 8 }),
+            a(true, "bottom", AxVal::Dim { raw: 2 << 8 }),
+        ];
+        let items = vec![
+            AxNode::new("item", vec![fill], vec![]),
+            AxNode::new("item", front, vec![]),
+        ];
+        let list = AxNode::new("layer-list", vec![], items);
+        let extras = vec![
+            ("res/drawable/icon.xml", build_axml(&vector)),
+            ("res/drawable/layers.xml", build_axml(&list)),
+        ];
+        let apk = build_apk("com.test", "LMain;", arsc.build(), extras);
+        let mut vm = Engine::new(vec![], Default::default());
+        vm.set_resources(rd_apk::Apk::from_bytes(apk).unwrap());
+        let ctx = "Landroid/content/Context;";
+        let context = vm.heap.alloc_instance(ctx.into(), vec![]).unwrap();
+        let sig = "(I)Landroid/graphics/drawable/Drawable;";
+        let args = [Value::Int(layers as i32)];
+        let result = vm.invoke_instance(context, "getDrawable", sig, &args);
+        let d = result.unwrap().as_ref().unwrap().unwrap();
+        let count = vm.invoke_instance(d, "getNumberOfLayers", "()I", &[]);
+        assert_eq!(count.unwrap(), Value::Int(2));
+        let width = vm.invoke_instance(d, "getIntrinsicWidth", "()I", &[]);
+        assert_eq!(width.unwrap(), Value::Int(24));
+        let height = vm.invoke_instance(d, "getIntrinsicHeight", "()I", &[]);
+        assert_eq!(height.unwrap(), Value::Int(12));
+        let canvas = vm.begin_frame_canvas(100, 100).unwrap();
+        let draw = "(Landroid/graphics/Canvas;)V";
+        for (rect, x, y) in [([10, 20, 90, 80], 42.0, 44.0), ([0, 0, 60, 40], 22.0, 14.0)] {
+            let args = rect.map(Value::Int);
+            vm.invoke_instance(d, "setBounds", "(IIII)V", &args).unwrap();
+            let start = vm.gfx.frame.len();
+            vm.invoke_instance(d, "draw", draw, &[Value::Obj(canvas)])
+                .unwrap();
+            let ops = &vm.gfx.frame[start..];
+            assert_eq!(ops.len(), 2);
+            let OpK::Rect(l, t, r, b) = &ops[0].k else {
+                panic!("expected background rectangle");
+            };
+            assert_eq!([*l, *t, *r, *b], rect.map(|v| v as f32));
+            assert_eq!(ops[0].p.argb, 0xff12_3456);
+            let OpK::Path(points, _) = &ops[1].k else {
+                panic!("expected foreground vector");
+            };
+            assert_eq!(ops[1].p.argb, 0xffff_ffff);
+            assert_eq!(points[0], [(x, y), (x + 20.0, y), (x + 20.0, y + 10.0)]);
+        }
+    }
+
+    #[test]
+    fn layer_list_rejects_recursive_and_missing_children() {
+        use rd_testsupport::apkfix::{a, build_axml, AxNode, AxVal};
+
+        let mut arsc = ArscFix::new();
+        let recursive = arsc.add_file("drawable", "recursive");
+        let missing = arsc.add_file("drawable", "missing");
+        let list = |id| {
+            let attr = a(true, "drawable", AxVal::Ref(id));
+            let item = AxNode::new("item", vec![attr], vec![]);
+            build_axml(&AxNode::new("layer-list", vec![], vec![item]))
+        };
+        let extras = vec![
+            ("res/drawable/recursive.xml", list(recursive)),
+            ("res/drawable/missing.xml", list(0x7f08_ffff)),
+        ];
+        let apk = build_apk("com.test", "LMain;", arsc.build(), extras);
+        let mut vm = Engine::new(vec![], Default::default());
+        vm.set_resources(rd_apk::Apk::from_bytes(apk).unwrap());
+        let result = super::drawable_of_resid_inner(&mut vm, recursive as i32, &[], 0);
+        let Err(crate::VmExit::Error(error)) = result else {
+            panic!("recursive layer must stop at the nesting limit");
+        };
+        assert_eq!(error.code, "NOT_IMPLEMENTED");
+        let result = super::drawable_of_resid_inner(&mut vm, missing as i32, &[], 0);
+        let Err(crate::VmExit::Exception(e)) = result else {
+            panic!("missing layer resource must throw");
+        };
+        assert_eq!(e.class, "Landroid/content/res/Resources$NotFoundException;");
+    }
+
+    #[test]
+    fn context_color_state_list_resolves_colors_selectors_and_missing_ids() {
+        use rd_testsupport::apkfix::{a, build_axml, AxNode, AxVal};
+
+        let mut arsc = ArscFix::new();
+        let selector = arsc.add_file("color", "button");
+        let green = 0xff00_ff00_u32 as i32;
+        let color = a(true, "color", AxVal::Int(green));
+        let item = AxNode::new("item", vec![color], vec![]);
+        let xml = build_axml(&AxNode::new("selector", vec![], vec![item]));
+        let extras = vec![("res/color/button.xml", xml)];
+        let apk = build_apk("com.test", "LMain;", arsc.build(), extras);
+        let mut vm = Engine::new(vec![], Default::default());
+        vm.set_resources(rd_apk::Apk::from_bytes(apk).unwrap());
+        let sig = "(I)Landroid/content/res/ColorStateList;";
+        for class in ["Landroid/content/Context;", "Landroid/app/Activity;"] {
+            let ctx = vm.heap.alloc_instance(class.into(), vec![]).unwrap();
+            let gray = 0xffaa_aaaa_u32 as i32;
+            for (id, expected) in [(selector as i32, green), (0x0106_0000, gray)] {
+                let args = [Value::Int(id)];
+                let list = vm.invoke_instance(ctx, "getColorStateList", sig, &args);
+                let list = list.unwrap().as_ref().unwrap().unwrap();
+                let color = vm.invoke_instance(list, "getDefaultColor", "()I", &[]);
+                assert_eq!(color.unwrap(), Value::Int(expected));
+            }
+            let args = [Value::Int(0x7f06_ffff)];
+            let result = vm.invoke_instance(ctx, "getColorStateList", sig, &args);
+            let Err(crate::VmExit::Exception(e)) = result else {
+                panic!("missing color must throw");
+            };
+            assert_eq!(e.class, "Landroid/content/res/Resources$NotFoundException;");
+        }
     }
 
     #[test]
@@ -2495,6 +2639,128 @@ fn drawable_of_resid_with_theme(vm: &mut Engine, id: i32, theme: &[u32]) -> Resu
     drawable_of_resid_inner(vm, id, theme, 0)
 }
 
+fn layer_drawable_for(
+    vm: &mut Engine,
+    path: &str,
+    theme: &[u32],
+    depth: u8,
+) -> Result<Option<Value>, VmExit> {
+    use rd_apk::axml::AttrValue;
+
+    if depth >= 4 || !path.ends_with(".xml") || path.split('/').any(|s| s == ".." || s.is_empty()) {
+        return Ok(None);
+    }
+    let Some(bytes) = crate::jresources::read_resource(vm, path)? else {
+        return Ok(None);
+    };
+    let Ok(doc) = rd_apk::axml::parse(&bytes) else {
+        return Ok(None);
+    };
+    if doc.root.name != "layer-list" || doc.root.children.is_empty() {
+        return Ok(None);
+    }
+    let mut children = Vec::new();
+    let mut intrinsic = [-1, -1];
+    for (index, item) in doc.root.children.iter().enumerate() {
+        let unsupported = || {
+            VmExit::Error(crate::err::not_implemented(format!(
+                "{path}: unsupported <layer-list> item {index}"
+            )))
+        };
+        if item.name != "item" || !item.children.is_empty() {
+            return Err(unsupported());
+        }
+        let resolve = |name: &str| match &item.android_attr(name)?.value {
+            AttrValue::Dimension(value, unit) => Some(ResolvedValue::Dimension {
+                value: *value,
+                unit: *unit,
+            }),
+            AttrValue::Reference(id) => Some(ResolvedValue::Reference(*id)),
+            AttrValue::Attribute(id) => style_attribute_in(vm, theme, *id),
+            AttrValue::Int(i) => Some(ResolvedValue::Integer(*i)),
+            _ => None,
+        };
+        let dim = |name: &str, default: i32| -> Result<i32, VmExit> {
+            if item.android_attr(name).is_none() {
+                return Ok(default);
+            }
+            let value = match resolve(name).ok_or_else(unsupported)? {
+                ResolvedValue::Reference(id) => value_of(vm, id as i32)?,
+                other => other,
+            };
+            Ok(dimension_px(vm, &value, 0)?.round() as i32)
+        };
+        let insets = [
+            dim("left", 0)?,
+            dim("top", 0)?,
+            dim("right", 0)?,
+            dim("bottom", 0)?,
+        ];
+        let mut size = [dim("width", -1)?, dim("height", -1)?];
+        let gravity = match item.android_attr("gravity") {
+            Some(attr) => attr.as_i32().ok_or_else(unsupported)?,
+            None => 0,
+        };
+        if gravity & !0x77 != 0
+            || item.android_attr("start").is_some()
+            || item.android_attr("end").is_some()
+        {
+            return Err(unsupported());
+        }
+        let child = match resolve("drawable").ok_or_else(unsupported)? {
+            ResolvedValue::Reference(id) => {
+                drawable_of_resid_inner(vm, id as i32, theme, depth + 1)?
+            }
+            ResolvedValue::Color(c) | ResolvedValue::Integer(c) => color_drawable(vm, c)?,
+            _ => return Err(unsupported()),
+        };
+        let Value::Obj(child) = child else {
+            return Err(unsupported());
+        };
+        for (axis, getter) in ["getIntrinsicWidth", "getIntrinsicHeight"].iter().enumerate() {
+            let mut extent = size[axis];
+            if extent < 0 {
+                extent = vm.invoke_instance(child, getter, "()I", &[])?.as_int()?;
+                // 未指定尺寸且未指定该轴的对齐方式时，Android 默认填满可用空间。
+                if gravity >> (4 * axis) & 7 != 0 {
+                    size[axis] = extent;
+                }
+            }
+            if extent >= 0 {
+                let total = extent
+                    .saturating_add(insets[axis])
+                    .saturating_add(insets[axis + 2]);
+                intrinsic[axis] = intrinsic[axis].max(total);
+            }
+        }
+        for (field, value) in [
+            ("rd_layer_l", insets[0]),
+            ("rd_layer_t", insets[1]),
+            ("rd_layer_r", insets[2]),
+            ("rd_layer_b", insets[3]),
+            ("rd_layer_w", size[0]),
+            ("rd_layer_h", size[1]),
+            ("rd_layer_gravity", gravity),
+        ] {
+            put(vm, child, field, Value::Int(value))?;
+        }
+        children.push(Value::Obj(child));
+    }
+    let class = "Landroid/graphics/drawable/Drawable;";
+    let array = vm.heap.alloc_array(ElemKind::Obj, children.len(), class)?;
+    *vm.heap.array_elems_mut(array)? = children;
+    let fields = vec![
+        ("rd_layers".into(), Value::Obj(array)),
+        ("rd_iw".into(), Value::Int(intrinsic[0])),
+        ("rd_ih".into(), Value::Int(intrinsic[1])),
+        ("rd_visible".into(), Value::Int(1)),
+        ("rd_alpha".into(), Value::Int(255)),
+    ];
+    let class = crate::android_drawable::LAYER_DRAWABLE.to_string();
+    let drawable = vm.heap.alloc_instance(class, fields)?;
+    Ok(Some(Value::Obj(drawable)))
+}
+
 fn drawable_of_resid_inner(
     vm: &mut Engine,
     id: i32,
@@ -2534,7 +2800,10 @@ fn drawable_of_resid_inner(
                         Some(d) => Some(d),
                         None => match inset_drawable_for(vm, &path, theme, depth)? {
                             Some(d) => Some(d),
-                            None => selector_drawable_for(vm, &path, theme, depth)?,
+                            None => match selector_drawable_for(vm, &path, theme, depth)? {
+                                Some(d) => Some(d),
+                                None => layer_drawable_for(vm, &path, theme, depth)?,
+                            },
                         },
                     },
                 };
@@ -2545,10 +2814,10 @@ fn drawable_of_resid_inner(
                             crate::err::vm_error(
                                 "NOT_IMPLEMENTED",
                                 format!(
-                                    "drawable 0x{id:08x} ({path}) não é rasterizado: nem <vector>, nem <shape>, nem <inset>, nem PNG/bitmap modelados para este arquivo"
+                                    "drawable 0x{id:08x} ({path}) não é rasterizado: formato ou conteúdo não modelado"
                                 ),
                             ),
-                            "supported drawable resources include static PNG, <vector>, <shape> and <inset>",
+                            "supported drawables include PNG, <vector>, <shape>, <inset>, <selector> and <layer-list>",
                         )
                         .into())
                     }

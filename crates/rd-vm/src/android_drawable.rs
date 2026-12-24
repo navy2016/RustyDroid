@@ -28,6 +28,7 @@ pub(crate) const CSL: &str = "Landroid/content/res/ColorStateList;";
 pub(crate) const BITMAP_DRAWABLE: &str = "Landroid/graphics/drawable/BitmapDrawable;";
 pub(crate) const NINE_PATCH_DRAWABLE: &str = "Landroid/graphics/drawable/NinePatchDrawable;";
 pub(crate) const INSET_DRAWABLE: &str = "Landroid/graphics/drawable/InsetDrawable;";
+pub(crate) const LAYER_DRAWABLE: &str = "Landroid/graphics/drawable/LayerDrawable;";
 const PKG: &str = "Landroid/graphics/drawable/";
 const STATE_LIST: &str = "Landroid/graphics/drawable/StateListDrawable;";
 const DRAWABLE_WRAPPER: &str = "Landroid/graphics/drawable/DrawableWrapper;";
@@ -400,6 +401,114 @@ fn bounds(vm: &Engine, r: ObjRef) -> [i32; 4] {
     ]
 }
 
+fn layer_axis(start: i32, end: i32, size: i32, gravity: i32) -> (i32, i32) {
+    if size < 0 || gravity == 7 {
+        return (start, end);
+    }
+    let offset = match gravity {
+        1 => (i64::from(end) - i64::from(start) - i64::from(size)) / 2,
+        5 => i64::from(end) - i64::from(start) - i64::from(size),
+        _ => 0,
+    };
+    let pos = (i64::from(start) + offset).clamp(i32::MIN.into(), i32::MAX.into()) as i32;
+    (pos, pos.saturating_add(size))
+}
+
+fn layer_list_dispatch(
+    vm: &mut Engine,
+    recv: ObjRef,
+    name: &str,
+    sig: &str,
+    args: &[Value],
+) -> Result<Option<Value>, VmExit> {
+    let Ok(Value::Obj(array)) = vm.heap.get_field(recv, "rd_layers") else {
+        return Ok(None);
+    };
+    let (layers, _) = vm.heap.as_array_elems(array)?;
+    match (name, sig) {
+        ("getNumberOfLayers", "()I") => return Ok(Some(Value::Int(layers.len() as i32))),
+        ("getDrawable", "(I)Landroid/graphics/drawable/Drawable;") => {
+            let index = int(args, 0);
+            let Some(child) = layers.get(index as usize) else {
+                return Err(VmExit::Exception(crate::err::Throwable::new(
+                    "Ljava/lang/ArrayIndexOutOfBoundsException;",
+                    format!("index={index}"),
+                )));
+            };
+            return Ok(Some(child.clone()));
+        }
+        ("getIntrinsicWidth", "()I") => return Ok(Some(Value::Int(geti(vm, recv, "rd_iw", -1)))),
+        ("getIntrinsicHeight", "()I") => return Ok(Some(Value::Int(geti(vm, recv, "rd_ih", -1)))),
+        _ => {}
+    }
+    let children = || {
+        layers
+            .iter()
+            .filter_map(|v| v.as_ref().ok().flatten())
+            .collect::<Vec<_>>()
+    };
+    match (name, sig) {
+        ("setBounds", "(IIII)V" | "(Landroid/graphics/Rect;)V") => {
+            let children = children();
+            let b = if sig == "(IIII)V" {
+                [int(args, 0), int(args, 1), int(args, 2), int(args, 3)]
+            } else if let Some(Value::Obj(rect)) = args.first() {
+                read_rect(vm, *rect)
+            } else {
+                return Err(VmExit::Exception(crate::err::Throwable::new(
+                    "Ljava/lang/NullPointerException;",
+                    "LayerDrawable.setBounds bounds is null",
+                )));
+            };
+            set_bounds(vm, recv, b)?;
+            for child in children {
+                let g = geti(vm, child, "rd_layer_gravity", 0);
+                let (left, right) = layer_axis(
+                    b[0].saturating_add(geti(vm, child, "rd_layer_l", 0)),
+                    b[2].saturating_sub(geti(vm, child, "rd_layer_r", 0)),
+                    geti(vm, child, "rd_layer_w", -1),
+                    g & 7,
+                );
+                let (top, bottom) = layer_axis(
+                    b[1].saturating_add(geti(vm, child, "rd_layer_t", 0)),
+                    b[3].saturating_sub(geti(vm, child, "rd_layer_b", 0)),
+                    geti(vm, child, "rd_layer_h", -1),
+                    (g >> 4) & 7,
+                );
+                let rect = [left, top, right, bottom].map(Value::Int);
+                vm.invoke_instance(child, "setBounds", "(IIII)V", &rect)?;
+            }
+            Ok(Some(Value::Null))
+        }
+        ("draw", "(Landroid/graphics/Canvas;)V") => {
+            if geti(vm, recv, "rd_visible", 1) != 0 {
+                for child in children() {
+                    vm.invoke_instance(child, name, sig, args)?;
+                }
+            }
+            Ok(Some(Value::Null))
+        }
+        ("setAlpha", "(I)V") => {
+            for child in children() {
+                vm.invoke_instance(child, name, sig, args)?;
+            }
+            put(vm, recv, "rd_alpha", Value::Int(int(args, 0) & 0xff))?;
+            Ok(Some(Value::Null))
+        }
+        ("isStateful", "()Z") | ("setState", "([I)Z") => {
+            let mut changed = false;
+            for child in children() {
+                changed |= vm.invoke_instance(child, name, sig, args)?.as_int()? != 0;
+            }
+            if let ("setState", Some(state)) = (name, args.first()) {
+                put(vm, recv, "rd_state", state.clone())?;
+            }
+            Ok(Some(Value::Int(i32::from(changed))))
+        }
+        _ => Ok(None),
+    }
+}
+
 fn state_list_entries(vm: &Engine, recv: ObjRef) -> (Vec<Vec<i32>>, Vec<ObjRef>) {
     let specs = vm
         .heap
@@ -558,6 +667,11 @@ pub fn instance_intrinsic(
         Some(Value::Obj(o)) => Some(*o),
         _ => None,
     };
+    if kind == LAYER_DRAWABLE {
+        if let Some(value) = layer_list_dispatch(vm, recv, name, sig, args)? {
+            return Ok(Some(value));
+        }
+    }
     if mref_class == STATE_LIST || vm.cp.is_subtype(recv_class, STATE_LIST) {
         if let Some(value) = state_list_dispatch(vm, name, sig, recv, args)? {
             return Ok(Some(value));
