@@ -1520,187 +1520,6 @@ pub fn clear_package_data(h: &VfsHandle, package: &str) {
     });
 }
 
-#[cfg(test)]
-mod tests {
-    use super::*;
-    #[test]
-    fn paths_and_vfs() {
-        let h = VfsHandle::new();
-        assert_eq!(normalize("/a/./b/../c/"), "/a/c");
-        assert_eq!(parent_of("/a/c").as_deref(), Some("/a"));
-        assert_eq!(parent_of("/a").as_deref(), Some("/"));
-        mkdirs(&h, "/x/y/z");
-        assert!(is_dir(&h, "/x/y") && is_dir(&h, "/x/y/z") && !is_file(&h, "/x/y"));
-    }
-
-    fn seed(h: &VfsHandle) {
-        write_bytes(h, "/data/user/0/com.example.a/files/x.txt", b"a".to_vec());
-        write_bytes(
-            h,
-            "/storage/emulated/0/Android/data/com.example.a/files/ext.txt",
-            b"e".to_vec(),
-        );
-        write_bytes(h, "/data/user/0/com.example.b/files/y.txt", b"b".to_vec());
-        write_bytes(h, "/data/user/0/com.example.ab/files/z.txt", b"z".to_vec());
-    }
-
-    #[cfg(feature = "native")]
-    #[test]
-    fn native_mapping_follows_rename_and_never_writes_a_replacement() {
-        let disk = VfsHandle::new();
-        let old = "/data/user/0/com.example.a/map";
-        let new = "/data/user/0/com.example.a/renamed";
-        write_bytes(&disk, old, b"abc".to_vec());
-        let file = NativeFd::open(&disk, old, OS_O_RDWR, 0).unwrap();
-        let (view, mut shadow) = file.mapping(&disk, 0, 4096, true).unwrap();
-        drop(file);
-        assert!(view.valid(&disk));
-        assert!(!view.valid(&VfsHandle::new()));
-        os_rename(&disk, old, new).unwrap();
-        let mut guest = shadow.clone();
-        guest[0] = b'X';
-        guest[3] = b'!';
-        write_bytes(&disk, new, b"aYc".to_vec());
-        assert_eq!(view.sync(&mut shadow, Some(&guest)), Some((3, true)));
-        assert_eq!(read_bytes(&disk, new).unwrap(), b"XYc");
-        assert_eq!(&shadow[..4], b"XYc\0");
-        os_unlink(&disk, new).unwrap();
-        write_bytes(&disk, new, b"new".to_vec());
-        let other = NativeFd::open(&disk, new, OS_O_RDWR, 0).unwrap();
-        assert_ne!(other.inode(), view.ino);
-        guest[0] = b'Z';
-        assert_eq!(view.sync(&mut shadow, Some(&guest)), None);
-        assert_eq!(read_bytes(&disk, new).unwrap(), b"new");
-        let (fresh, _) = other.mapping(&disk, 0, 4096, true).unwrap();
-        clear_package_data(&disk, "com.example.a");
-        assert!(!fresh.valid(&disk));
-        assert!(!view.valid(&disk));
-        assert_eq!(fresh.sync(&mut shadow, Some(&guest)), None);
-        assert!(read_bytes(&disk, new).is_none());
-    }
-
-    #[cfg(feature = "native")]
-    #[test]
-    fn cleared_native_descriptor_cannot_reach_or_close_a_reused_number() {
-        let disk = VfsHandle::new();
-        seed(&disk);
-        let path = "/data/user/0/com.example.a/files/x.txt";
-        let old = NativeFd::open(&disk, path, OS_O_RDONLY, 0).unwrap();
-        let number = old.number(&disk).unwrap();
-        assert_eq!(old.number(&VfsHandle::new()), Err(OS_EBADF));
-        clear_package_data(&disk, "com.example.a");
-        let other = "/data/user/0/com.example.b/files/y.txt";
-        let fd = os_open(&disk, other, OS_O_RDONLY, 0).unwrap();
-        assert_eq!(fd, number);
-        assert_eq!(old.number(&disk), Err(OS_EBADF));
-        drop(old);
-        assert_eq!(os_read(&disk, fd, 1).unwrap(), b"b");
-        os_close(&disk, fd).unwrap();
-    }
-
-    #[test]
-    fn clear_package_data_isolates_packages() {
-        let h = VfsHandle::new();
-        seed(&h);
-        clear_package_data(&h, "com.example.a");
-        assert_eq!(
-            read_bytes(&h, "/data/user/0/com.example.a/files/x.txt"),
-            None,
-            "#230: clear data apaga os arquivos do pacote"
-        );
-        assert_eq!(
-            read_bytes(
-                &h,
-                "/storage/emulated/0/Android/data/com.example.a/files/ext.txt"
-            ),
-            None,
-            "#230: clear data apaga também os externos específicos do app"
-        );
-        assert_eq!(
-            read_bytes(&h, "/data/user/0/com.example.ab/files/z.txt"),
-            Some(b"z".to_vec()),
-            "pacote com prefixo textual comum (com.example.ab) não é tocado"
-        );
-        assert_eq!(
-            read_bytes(&h, "/data/user/0/com.example.b/files/y.txt"),
-            Some(b"b".to_vec()),
-            "pacote vizinho fica intacto"
-        );
-    }
-
-    #[test]
-    fn sessions_do_not_share_files() {
-        // ADR 024 passo 4: cada sessão tem o próprio disco. Uma sessão nova
-        // começa vazia (#230), mesmo com o mesmo app e os mesmos caminhos.
-        let first = VfsHandle::new();
-        seed(&first);
-        let second = VfsHandle::new();
-        assert_eq!(
-            read_bytes(&second, "/data/user/0/com.example.b/files/y.txt"),
-            None
-        );
-        assert_eq!(
-            read_bytes(&first, "/data/user/0/com.example.b/files/y.txt"),
-            Some(b"b".to_vec())
-        );
-        write_bytes(
-            &second,
-            "/data/user/0/com.example.b/files/y.txt",
-            b"outra".to_vec(),
-        );
-        assert_eq!(
-            read_bytes(&first, "/data/user/0/com.example.b/files/y.txt"),
-            Some(b"b".to_vec()),
-            "gravação de uma sessão não aparece na outra"
-        );
-    }
-
-    #[test]
-    fn package_clear_in_one_session_leaves_others_alone() {
-        let first = VfsHandle::new();
-        let second = VfsHandle::new();
-        seed(&first);
-        seed(&second);
-        clear_package_data(&first, "com.example.a");
-        assert_eq!(
-            read_bytes(&second, "/data/user/0/com.example.a/files/x.txt"),
-            Some(b"a".to_vec())
-        );
-    }
-
-    #[test]
-    fn relaunch_in_same_session_keeps_files() {
-        // Um relançamento cria um Engine novo ligado ao MESMO disco da sessão:
-        // o arquivo gravado antes do relançamento continua lá. Outra sessão não
-        // enxerga nada disso.
-        let session = VfsHandle::new();
-        let mut first = crate::engine::Engine::new(vec![], crate::VmConfig::default());
-        first.set_vfs(session.clone());
-        write_bytes(
-            &first.fw.vfs,
-            "/data/user/0/com.example.a/files/x.txt",
-            b"a".to_vec(),
-        );
-        drop(first);
-
-        let mut relaunched = crate::engine::Engine::new(vec![], crate::VmConfig::default());
-        relaunched.set_vfs(session.clone());
-        assert_eq!(
-            read_bytes(&relaunched.fw.vfs, "/data/user/0/com.example.a/files/x.txt"),
-            Some(b"a".to_vec()),
-            "relançamento na mesma sessão mantém os arquivos do app"
-        );
-
-        let mut other = crate::engine::Engine::new(vec![], crate::VmConfig::default());
-        other.set_vfs(VfsHandle::new());
-        assert_eq!(
-            read_bytes(&other.fw.vfs, "/data/user/0/com.example.a/files/x.txt"),
-            None,
-            "sessão diferente começa com disco vazio"
-        );
-    }
-}
-
 // ---------------------------------------------------------------------------
 // Bounded android.system.Os support over the same in-memory VFS.
 //
@@ -2686,4 +2505,185 @@ pub(crate) fn os_realpath(h: &VfsHandle, path: &str) -> Result<String, i32> {
     // after verifying that the path exists.
     os_stat(h, path)?;
     Ok(os_abs(path))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    #[test]
+    fn paths_and_vfs() {
+        let h = VfsHandle::new();
+        assert_eq!(normalize("/a/./b/../c/"), "/a/c");
+        assert_eq!(parent_of("/a/c").as_deref(), Some("/a"));
+        assert_eq!(parent_of("/a").as_deref(), Some("/"));
+        mkdirs(&h, "/x/y/z");
+        assert!(is_dir(&h, "/x/y") && is_dir(&h, "/x/y/z") && !is_file(&h, "/x/y"));
+    }
+
+    fn seed(h: &VfsHandle) {
+        write_bytes(h, "/data/user/0/com.example.a/files/x.txt", b"a".to_vec());
+        write_bytes(
+            h,
+            "/storage/emulated/0/Android/data/com.example.a/files/ext.txt",
+            b"e".to_vec(),
+        );
+        write_bytes(h, "/data/user/0/com.example.b/files/y.txt", b"b".to_vec());
+        write_bytes(h, "/data/user/0/com.example.ab/files/z.txt", b"z".to_vec());
+    }
+
+    #[cfg(feature = "native")]
+    #[test]
+    fn native_mapping_follows_rename_and_never_writes_a_replacement() {
+        let disk = VfsHandle::new();
+        let old = "/data/user/0/com.example.a/map";
+        let new = "/data/user/0/com.example.a/renamed";
+        write_bytes(&disk, old, b"abc".to_vec());
+        let file = NativeFd::open(&disk, old, OS_O_RDWR, 0).unwrap();
+        let (view, mut shadow) = file.mapping(&disk, 0, 4096, true).unwrap();
+        drop(file);
+        assert!(view.valid(&disk));
+        assert!(!view.valid(&VfsHandle::new()));
+        os_rename(&disk, old, new).unwrap();
+        let mut guest = shadow.clone();
+        guest[0] = b'X';
+        guest[3] = b'!';
+        write_bytes(&disk, new, b"aYc".to_vec());
+        assert_eq!(view.sync(&mut shadow, Some(&guest)), Some((3, true)));
+        assert_eq!(read_bytes(&disk, new).unwrap(), b"XYc");
+        assert_eq!(&shadow[..4], b"XYc\0");
+        os_unlink(&disk, new).unwrap();
+        write_bytes(&disk, new, b"new".to_vec());
+        let other = NativeFd::open(&disk, new, OS_O_RDWR, 0).unwrap();
+        assert_ne!(other.inode(), view.ino);
+        guest[0] = b'Z';
+        assert_eq!(view.sync(&mut shadow, Some(&guest)), None);
+        assert_eq!(read_bytes(&disk, new).unwrap(), b"new");
+        let (fresh, _) = other.mapping(&disk, 0, 4096, true).unwrap();
+        clear_package_data(&disk, "com.example.a");
+        assert!(!fresh.valid(&disk));
+        assert!(!view.valid(&disk));
+        assert_eq!(fresh.sync(&mut shadow, Some(&guest)), None);
+        assert!(read_bytes(&disk, new).is_none());
+    }
+
+    #[cfg(feature = "native")]
+    #[test]
+    fn cleared_native_descriptor_cannot_reach_or_close_a_reused_number() {
+        let disk = VfsHandle::new();
+        seed(&disk);
+        let path = "/data/user/0/com.example.a/files/x.txt";
+        let old = NativeFd::open(&disk, path, OS_O_RDONLY, 0).unwrap();
+        let number = old.number(&disk).unwrap();
+        assert_eq!(old.number(&VfsHandle::new()), Err(OS_EBADF));
+        clear_package_data(&disk, "com.example.a");
+        let other = "/data/user/0/com.example.b/files/y.txt";
+        let fd = os_open(&disk, other, OS_O_RDONLY, 0).unwrap();
+        assert_eq!(fd, number);
+        assert_eq!(old.number(&disk), Err(OS_EBADF));
+        drop(old);
+        assert_eq!(os_read(&disk, fd, 1).unwrap(), b"b");
+        os_close(&disk, fd).unwrap();
+    }
+
+    #[test]
+    fn clear_package_data_isolates_packages() {
+        let h = VfsHandle::new();
+        seed(&h);
+        clear_package_data(&h, "com.example.a");
+        assert_eq!(
+            read_bytes(&h, "/data/user/0/com.example.a/files/x.txt"),
+            None,
+            "#230: clear data apaga os arquivos do pacote"
+        );
+        assert_eq!(
+            read_bytes(
+                &h,
+                "/storage/emulated/0/Android/data/com.example.a/files/ext.txt"
+            ),
+            None,
+            "#230: clear data apaga também os externos específicos do app"
+        );
+        assert_eq!(
+            read_bytes(&h, "/data/user/0/com.example.ab/files/z.txt"),
+            Some(b"z".to_vec()),
+            "pacote com prefixo textual comum (com.example.ab) não é tocado"
+        );
+        assert_eq!(
+            read_bytes(&h, "/data/user/0/com.example.b/files/y.txt"),
+            Some(b"b".to_vec()),
+            "pacote vizinho fica intacto"
+        );
+    }
+
+    #[test]
+    fn sessions_do_not_share_files() {
+        // ADR 024 passo 4: cada sessão tem o próprio disco. Uma sessão nova
+        // começa vazia (#230), mesmo com o mesmo app e os mesmos caminhos.
+        let first = VfsHandle::new();
+        seed(&first);
+        let second = VfsHandle::new();
+        assert_eq!(
+            read_bytes(&second, "/data/user/0/com.example.b/files/y.txt"),
+            None
+        );
+        assert_eq!(
+            read_bytes(&first, "/data/user/0/com.example.b/files/y.txt"),
+            Some(b"b".to_vec())
+        );
+        write_bytes(
+            &second,
+            "/data/user/0/com.example.b/files/y.txt",
+            b"outra".to_vec(),
+        );
+        assert_eq!(
+            read_bytes(&first, "/data/user/0/com.example.b/files/y.txt"),
+            Some(b"b".to_vec()),
+            "gravação de uma sessão não aparece na outra"
+        );
+    }
+
+    #[test]
+    fn package_clear_in_one_session_leaves_others_alone() {
+        let first = VfsHandle::new();
+        let second = VfsHandle::new();
+        seed(&first);
+        seed(&second);
+        clear_package_data(&first, "com.example.a");
+        assert_eq!(
+            read_bytes(&second, "/data/user/0/com.example.a/files/x.txt"),
+            Some(b"a".to_vec())
+        );
+    }
+
+    #[test]
+    fn relaunch_in_same_session_keeps_files() {
+        // Um relançamento cria um Engine novo ligado ao MESMO disco da sessão:
+        // o arquivo gravado antes do relançamento continua lá. Outra sessão não
+        // enxerga nada disso.
+        let session = VfsHandle::new();
+        let mut first = crate::engine::Engine::new(vec![], crate::VmConfig::default());
+        first.set_vfs(session.clone());
+        write_bytes(
+            &first.fw.vfs,
+            "/data/user/0/com.example.a/files/x.txt",
+            b"a".to_vec(),
+        );
+        drop(first);
+
+        let mut relaunched = crate::engine::Engine::new(vec![], crate::VmConfig::default());
+        relaunched.set_vfs(session.clone());
+        assert_eq!(
+            read_bytes(&relaunched.fw.vfs, "/data/user/0/com.example.a/files/x.txt"),
+            Some(b"a".to_vec()),
+            "relançamento na mesma sessão mantém os arquivos do app"
+        );
+
+        let mut other = crate::engine::Engine::new(vec![], crate::VmConfig::default());
+        other.set_vfs(VfsHandle::new());
+        assert_eq!(
+            read_bytes(&other.fw.vfs, "/data/user/0/com.example.a/files/x.txt"),
+            None,
+            "sessão diferente começa com disco vazio"
+        );
+    }
 }

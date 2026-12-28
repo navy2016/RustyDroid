@@ -2287,6 +2287,7 @@ pub(crate) fn builtin_hierarchy(class: &str) -> Option<&'static [&'static str]> 
         "Landroid/widget/ScrollView;" => Some(SCROLL_VIEW),
         "Landroid/widget/HorizontalScrollView;" => Some(HORIZONTAL_SCROLL_VIEW),
         "Landroid/widget/RelativeLayout;" => Some(RELATIVE_LAYOUT),
+        "Landroid/widget/GridLayout;" => Some(VIEWGROUP),
         "Landroid/widget/TableLayout;" => Some(TABLE_LAYOUT),
         "Landroid/widget/TableRow;" => Some(TABLE_ROW),
         "Landroid/widget/AdapterView;" => Some(ADAPTER_VIEW),
@@ -4602,6 +4603,24 @@ mod tests {
         assert!(cp.is_subtype(listener, base));
         assert!(!cp.is_subtype(base, extended));
         assert!(!cp.is_subtype(listener, "Landroid/view/Window$Callback;"));
+    }
+
+    #[test]
+    fn grid_layout_and_its_dex_subclass_are_view_groups() {
+        use rd_testsupport::vm::DexBuilder;
+
+        let grid = "Landroid/widget/GridLayout;";
+        let child = "LKeyGrid;";
+        let mut b = DexBuilder::new();
+        b.class(child, grid);
+        let cp = Classpath::new(vec![Dex::parse(b.finish()).unwrap()]);
+        assert!(cp.is_subtype(child, grid));
+        for class in [grid, child] {
+            assert!(cp.is_subtype(class, "Landroid/view/ViewGroup;"));
+            assert!(cp.is_subtype(class, "Landroid/view/View;"));
+            assert!(!cp.is_subtype(class, "Landroid/widget/GridView;"));
+        }
+        assert!(!cp.is_subtype("Landroid/view/ViewGroup;", grid));
     }
 
     #[test]
