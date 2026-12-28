@@ -1665,6 +1665,15 @@ pub(crate) fn builtin_hierarchy(class: &str) -> Option<&'static [&'static str]> 
         "Landroid/content/Context;" => Some(OBJECT),
         "Landroid/content/UriMatcher;" => Some(OBJECT),
         "Ljava/text/BreakIterator;" => Some(OBJECT),
+        "Landroid/graphics/Canvas;" => Some(OBJECT),
+        "Landroid/graphics/BaseRecordingCanvas;" => {
+            Some(&["Landroid/graphics/Canvas;", "Ljava/lang/Object;"])
+        }
+        "Landroid/graphics/RecordingCanvas;" => Some(&[
+            "Landroid/graphics/BaseRecordingCanvas;",
+            "Landroid/graphics/Canvas;",
+            "Ljava/lang/Object;",
+        ]),
         // android.text layouts (graphics.rs): StaticLayout/BoringLayout/
         // DynamicLayout are Layouts (Compose casts them to Layout)
         "Landroid/graphics/Paint;" => Some(OBJECT),
@@ -4543,6 +4552,21 @@ mod tests {
         assert!(cp.is_subtype("Ljava/util/GregorianCalendar;", "Ljava/io/Serializable;"));
         assert!(cp.is_subtype("Ljava/util/TimeZone;", "Ljava/lang/Cloneable;"));
         assert!(cp.is_subtype("Ljava/util/TimeZone;", "Ljava/io/Serializable;"));
+    }
+
+    #[test]
+    fn recording_canvas_is_a_canvas_through_base_recording_canvas() {
+        let cp = Classpath::default();
+        let canvas = "Landroid/graphics/Canvas;";
+        let base = "Landroid/graphics/BaseRecordingCanvas;";
+        let recording = "Landroid/graphics/RecordingCanvas;";
+        assert!(host_class_known(canvas));
+        assert!(cp.is_subtype(recording, base));
+        assert!(cp.is_subtype(base, canvas));
+        assert!(cp.is_subtype(recording, canvas));
+        assert!(!cp.is_subtype(canvas, base));
+        assert!(!cp.is_subtype(canvas, recording));
+        assert!(!cp.is_subtype(base, recording));
     }
 
     /// M8 (bug real do app org.primftpd): a cadeia builtin de Activity apontava

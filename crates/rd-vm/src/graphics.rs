@@ -1837,7 +1837,9 @@ pub(crate) fn instance_intrinsic(
         // host graphics object created without our constructor (e.g. by reflection)
         return Ok(match (class, name) {
             (
-                "Landroid/graphics/Canvas;" | "Landroid/graphics/RecordingCanvas;",
+                "Landroid/graphics/Canvas;"
+                | "Landroid/graphics/BaseRecordingCanvas;"
+                | "Landroid/graphics/RecordingCanvas;",
                 "isHardwareAccelerated",
             ) => Some(b(false)),
             _ => None,
@@ -5010,6 +5012,28 @@ include!("screen_model.rs");
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn recording_canvas_acceleration_requires_a_node_target() {
+        let mut vm = Engine::new(vec![], Default::default());
+        let base = "Landroid/graphics/BaseRecordingCanvas;";
+        let bare = vm.new_object(base).unwrap();
+        let node = vm.new_object("Landroid/graphics/RenderNode;").unwrap();
+        vm.invoke_instance(node, "<init>", "(Ljava/lang/String;)V", &[Value::Null])
+            .unwrap();
+        let sig = "()Landroid/graphics/RecordingCanvas;";
+        let result = vm.invoke_instance(node, "beginRecording", sig, &[]);
+        let Value::Obj(canvas) = result.unwrap() else {
+            panic!("expected RecordingCanvas");
+        };
+        let class = vm.heap.class_of(canvas).unwrap();
+        assert_eq!(class, "Landroid/graphics/RecordingCanvas;");
+        assert!(vm.cp.is_subtype(class, "Landroid/graphics/Canvas;"));
+        for (recv, expected) in [(bare, 0), (canvas, 1)] {
+            let value = vm.invoke_instance(recv, "isHardwareAccelerated", "()Z", &[]);
+            assert_eq!(value.unwrap(), Value::Int(expected));
+        }
+    }
 
     #[test]
     fn atlas_loads_and_measures() {

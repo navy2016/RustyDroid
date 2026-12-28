@@ -34,6 +34,8 @@ const EXACTLY: i32 = 0x4000_0000;
 /// MeasureSpec.AT_MOST (`2 << 30`).
 const AT_MOST: i32 = i32::MIN;
 const VIEW_CONFIG: &str = "Landroid/view/ViewConfiguration;";
+pub(crate) const CONTEXT_MENU_LISTENER_SIG: &str =
+    "(Landroid/view/View$OnCreateContextMenuListener;)V";
 const LAYOUT_INFLATER: &str = "Landroid/view/LayoutInflater;";
 const WINDOW_INSETS: &str = "Landroid/view/WindowInsets;";
 const STRICT_VM_POLICY: &str = "Landroid/os/StrictMode$VmPolicy;";
@@ -1757,6 +1759,20 @@ pub(crate) fn instance_intrinsic(
             | "setOnCapturedPointerListener",
             _,
         ) => Value::Null,
+        ("setOnCreateContextMenuListener", CONTEXT_MENU_LISTENER_SIG) => {
+            let [arg] = args else {
+                return Err(crate::err::vm_error("INVALID_ARG", "expected one listener").into());
+            };
+            let key = (recv, "view:contextMenuListener".into());
+            if let Some(listener) = arg.as_ref()? {
+                vm.view_props.insert(key, Value::Obj(listener));
+            } else {
+                vm.view_props.remove(&key);
+            }
+            // Android 设置此监听器会启用长按，清空监听器也不会关闭长按。
+            set_prop(vm, recv, "LongClickable", 1);
+            Value::Null
+        }
         ("setOnDragListener", _)
         | ("requestDisallowInterceptTouchEvent", _)
         | ("setOnHierarchyChangeListener", _) => Value::Null,

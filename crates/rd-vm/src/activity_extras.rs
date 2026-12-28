@@ -205,6 +205,27 @@ pub(crate) fn instance_intrinsic(
         ("getLastNonConfigurationInstance", "()Ljava/lang/Object;") => Value::Null,
         ("isChangingConfigurations", "()Z") => Value::Int(0),
         ("getActionBar", "()Landroid/app/ActionBar;") => Value::Null,
+        ("registerForContextMenu" | "unregisterForContextMenu", "(Landroid/view/View;)V")
+            if !is_window_cb =>
+        {
+            let [arg] = args else {
+                return Err(crate::err::vm_error("INVALID_ARG", "expected one View").into());
+            };
+            let view = arg.as_ref()?.ok_or_else(|| {
+                crate::err::Throwable::new("Ljava/lang/NullPointerException;", "view is null")
+            })?;
+            let listener = if name == "registerForContextMenu" {
+                Value::Obj(recv)
+            } else {
+                Value::Null
+            };
+            vm.invoke_instance(
+                view,
+                "setOnCreateContextMenuListener",
+                crate::view_layout::CONTEXT_MENU_LISTENER_SIG,
+                &[listener],
+            )?
+        }
         ("setResult", "(I)V") | ("setResult", "(ILandroid/content/Intent;)V") => {
             let code = args.first().and_then(|v| v.as_int().ok()).unwrap_or(0);
             let data = args.get(1).and_then(|v| v.as_ref().ok().flatten());
@@ -303,6 +324,53 @@ pub(crate) fn back_invoked_top(vm: &Engine, activity: ObjRef) -> Option<ObjRef> 
 mod tests {
     use super::*;
     use rd_testsupport::vm::*;
+
+    #[test]
+    fn activity_and_view_share_one_context_menu_listener_per_view() {
+        let mut b = DexBuilder::new();
+        b.class("LMenuActivity;", crate::framework::ACTIVITY);
+        b.class("LMenuView;", crate::framework::VIEW);
+        let dex = rd_dex::Dex::parse(b.finish()).unwrap();
+        let mut vm = Engine::new(vec![dex], Default::default());
+        let activity = vm.new_object("LMenuActivity;").unwrap();
+        let view = vm.new_object("LMenuView;").unwrap();
+        let other = vm.new_object(crate::framework::ACTIVITY).unwrap();
+        let key = (view, "view:contextMenuListener".to_string());
+        let tag = (view, "Tag".to_string());
+        vm.view_props.insert(tag.clone(), Value::Obj(other));
+        let target = [Value::Obj(view)];
+        let sig = "(Landroid/view/View;)V";
+        let set = "setOnCreateContextMenuListener";
+        let setter_sig = "(Landroid/view/View$OnCreateContextMenuListener;)V";
+
+        vm.invoke_instance(activity, "registerForContextMenu", sig, &target)
+            .unwrap();
+        assert_eq!(vm.view_props[&key], Value::Obj(activity));
+        vm.invoke_instance(view, set, setter_sig, &[Value::Obj(other)])
+            .unwrap();
+        assert_eq!(vm.view_props[&key], Value::Obj(other));
+        vm.invoke_instance(activity, "unregisterForContextMenu", sig, &target)
+            .unwrap();
+        assert!(!vm.view_props.contains_key(&key));
+        assert_eq!(vm.view_props[&tag], Value::Obj(other));
+        let long_click = vm.invoke_instance(view, "isLongClickable", "()Z", &[]);
+        assert_eq!(long_click.unwrap(), Value::Int(1));
+    }
+
+    #[test]
+    fn context_menu_registration_rejects_null_views() {
+        let mut vm = Engine::new(vec![], Default::default());
+        let activity = vm.new_object(crate::framework::ACTIVITY).unwrap();
+        let sig = "(Landroid/view/View;)V";
+        let npe = "Ljava/lang/NullPointerException;";
+        for name in ["registerForContextMenu", "unregisterForContextMenu"] {
+            for null in [Value::Null, Value::Int(0)] {
+                let result = vm.invoke_instance(activity, name, sig, &[null]);
+                assert!(matches!(result, Err(VmExit::Exception(e)) if e.class == npe));
+            }
+        }
+    }
+
     #[test]
     fn context_wrapper_delegates_package_query_to_real_base_dex_override() {
         let mut b = DexBuilder::new();
