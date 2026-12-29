@@ -360,6 +360,98 @@ fn map_entries_of(vm: &mut Engine, other: ObjRef) -> Result<Option<Vec<(Value, V
     Ok(Some(out))
 }
 
+const STREAM: &str = "Ljava/util/stream/Stream;";
+const MAP_SIG: &str = "(Ljava/util/function/Function;)Ljava/util/stream/Stream;";
+const APPLY_SIG: &str = "(Ljava/lang/Object;)Ljava/lang/Object;";
+const COLLECT_SIG: &str = "(Ljava/util/stream/Collector;)Ljava/lang/Object;";
+
+pub(crate) fn new_stream(
+    vm: &mut Engine,
+    source: ObjRef,
+    mappers: Vec<ObjRef>,
+) -> Result<Value, VmExit> {
+    let stream = vm
+        .heap
+        .alloc_instance(STREAM.into(), vec![])
+        .map_err(crate::err::oom_throwable)?;
+    vm.fw
+        .objects
+        .insert(stream, HostObj::Stream { source, mappers });
+    Ok(Value::Obj(stream))
+}
+
+#[inline(never)]
+fn stream_method(
+    vm: &mut Engine,
+    recv: ObjRef,
+    name: &str,
+    sig: &str,
+    args: &[Value],
+) -> Result<Option<Value>, VmExit> {
+    let (map, arg) = match (name, sig, args) {
+        ("map", MAP_SIG, [arg]) => (true, arg),
+        ("collect", COLLECT_SIG, [arg]) => (false, arg),
+        _ => return Ok(None),
+    };
+    let arg = arg
+        .as_ref()?
+        .ok_or_else(|| exc("Ljava/lang/NullPointerException;", name))?;
+    if !map && !matches!(vm.fw.get(arg), Some(HostObj::SetCollector)) {
+        return Ok(None);
+    }
+
+    // 中间操作也会占用上游；回调重入或抛异常时不能再次消费同一阶段。
+    let Some(HostObj::Stream { source, mappers }) = vm.fw.objects.remove(&recv) else {
+        return Err(exc(
+            "Ljava/lang/IllegalStateException;",
+            "stream has already been operated upon or closed",
+        ));
+    };
+    if map {
+        let mut mappers = mappers;
+        mappers.push(arg);
+        return new_stream(vm, source, mappers).map(Some);
+    }
+
+    let set = vm
+        .heap
+        .alloc_instance("Ljava/util/HashSet;".into(), vec![])
+        .map_err(crate::err::oom_throwable)?;
+    // 流已从宿主表移出，DEX 回调可能触发 GC 或修改源集合。
+    vm.heap.gc_pin_return(source);
+    for &mapper in &mappers {
+        vm.heap.gc_pin_return(mapper);
+    }
+    sublist_refresh(vm, source);
+    let items = elems_of(vm, &Value::Obj(source))?;
+    for item in &items {
+        if let Value::Obj(r) = item {
+            vm.heap.gc_pin_return(*r);
+        }
+    }
+    let mut unique = Vec::new();
+    let mut buckets: rustc_hash::FxHashMap<i32, Vec<usize>> = Default::default();
+    'items: for mut item in items {
+        for &mapper in &mappers {
+            item = vm.invoke_instance(mapper, "apply", APPLY_SIG, &[item])?;
+        }
+        if item == Value::Int(0) {
+            item = Value::Null;
+        }
+        let hash = crate::arrays::obj_hash(vm, &item)?;
+        let bucket = buckets.entry(hash).or_default();
+        for &index in bucket.iter() {
+            if crate::arrays::obj_equals(vm, &item, &unique[index])? {
+                continue 'items;
+            }
+        }
+        bucket.push(unique.len());
+        unique.push(item);
+    }
+    vm.fw.objects.insert(set, HostObj::List { elems: unique });
+    Ok(Some(Value::Obj(set)))
+}
+
 const COLLECTION_TYPES: &[&str] = &[
     "Ljava/lang/Iterable;",
     "Ljava/util/Collection;",
@@ -393,6 +485,9 @@ pub(crate) fn instance_intrinsic(
         return crate::jiterator::navigate(vm, recv, name);
     }
 
+    if mref_class == STREAM && vm.heap.class_of(recv)? == STREAM {
+        return stream_method(vm, recv, name, sig, args);
+    }
     if !COLLECTION_TYPES.contains(&mref_class) {
         return Ok(None);
     }

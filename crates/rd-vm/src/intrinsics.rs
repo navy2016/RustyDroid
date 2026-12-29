@@ -699,6 +699,20 @@ fn call_static_intrinsic_rooted(
     if let Some(v) = crate::jnet::static_intrinsic(vm, class, name, sig, args)? {
         return Ok(Some(v));
     }
+    if class == "Ljava/util/stream/Collectors;"
+        && name == "toSet"
+        && sig == "()Ljava/util/stream/Collector;"
+        && args.is_empty()
+    {
+        let collector = vm
+            .heap
+            .alloc_instance("Ljava/util/stream/Collector;".into(), vec![])
+            .map_err(crate::err::oom_throwable)?;
+        vm.fw
+            .objects
+            .insert(collector, crate::framework::HostObj::SetCollector);
+        return Ok(Some(Value::Obj(collector)));
+    }
     // java.util.Collections extras (collections.rs)
     if let Some(v) = crate::collections::static_intrinsic(vm, class, name, sig, args)? {
         return Ok(Some(v));
@@ -5952,6 +5966,18 @@ fn call_instance_intrinsic_mref_rooted(
     recv: crate::heap::ObjRef,
     args: &[Value],
 ) -> Result<Option<Value>, VmExit> {
+    if name == "stream"
+        && sig == "()Ljava/util/stream/Stream;"
+        && args.is_empty()
+        && vm.cp.is_subtype(mref_class, "Ljava/util/Collection;")
+        && vm.cp.is_subtype(vm.heap.class_of(recv)?, mref_class)
+    {
+        // invoke-super 已选定宿主父类；虚调用则必须在父类回退前让出 DEX 重写。
+        if vm.cp.resolve_method(recv_class, name, sig).is_some() {
+            return Ok(None);
+        }
+        return crate::jcollections::new_stream(vm, recv, Vec::new()).map(Some);
+    }
     // `List.subList` views: refresh from / write back to the backing list.
     if vm.fw.sublists.contains_key(&recv) {
         crate::jcollections::sublist_refresh(vm, recv);

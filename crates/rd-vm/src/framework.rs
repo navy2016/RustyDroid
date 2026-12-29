@@ -1133,6 +1133,11 @@ pub enum HostObj {
     List {
         elems: Vec<Value>,
     },
+    Stream {
+        source: ObjRef,
+        mappers: Vec<ObjRef>,
+    },
+    SetCollector,
     /// M8: iterador host — snapshot de elementos + cursor (determinístico;
     /// removal writes through when rd$owner is set; immutable snapshots
     /// still reject remove).
