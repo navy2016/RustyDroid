@@ -467,6 +467,7 @@ impl Engine {
                     cand.push(*source);
                     cand.extend(mappers.iter().copied());
                 }
+                Some(HostObj::JoiningCollector { delimiter }) => cand.extend(*delimiter),
                 Some(HostObj::Parcel { objects, .. }) => {
                     // Precise: the byte buffer must not be conservatively
                     // scanned (raw parcel bytes would look like object ids).

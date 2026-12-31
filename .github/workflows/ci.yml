@@ -315,8 +315,11 @@ jobs:
         run: |
           set -euo pipefail
           cargo build --locked -p rd-cli --features native
-          mkdir -p target/native-worker-x86_64 target/rootless-x86_64-mcp
-          python -m pip install --no-deps --target target/native-worker-x86_64 unicorn==2.1.4
+          # rust-cache 会恢复 target 下的空目录，证据和 worker 必须从新目录开始。
+          worker="$RUNNER_TEMP/native-worker-x86_64"
+          evidence="$RUNNER_TEMP/rootless-x86_64-mcp"
+          mkdir "$worker" "$evidence"
+          python -m pip install --no-deps --target "$worker" unicorn==2.1.4
           ubuntu_ver="$(. /etc/os-release && printf '%s' "$VERSION_ID")"
           docker build --build-arg "UBUNTU_VER=${ubuntu_ver}" -t rd-ubuntu-rootless - <<'IMAGE'
           ARG UBUNTU_VER=24.04
@@ -328,9 +331,9 @@ jobs:
             --volume "$GITHUB_WORKSPACE/scripts:/scripts:ro" \
             --volume "$GITHUB_WORKSPACE/data:/run/data:ro" \
             --volume "$GITHUB_WORKSPACE/target/debug/rd:/run/rd:ro" \
-            --volume "$GITHUB_WORKSPACE/target/native-worker-x86_64:/native-worker:ro" \
+            --volume "$worker:/native-worker:ro" \
             --volume "$GITHUB_WORKSPACE/golden-apks/cache:/apks:ro" \
-            --volume "$GITHUB_WORKSPACE/target/rootless-x86_64-mcp:/evidence" \
+            --volume "$evidence:/evidence" \
             --env PYTHONPATH=/native-worker --env RD_NATIVE_PYTHON=python3 \
             --env PYTHONDONTWRITEBYTECODE=1 rd-ubuntu-rootless \
             sh -ec 'test ! -e /dev/kvm; test "$(uname -m)" = x86_64;
@@ -339,7 +342,7 @@ jobs:
         if: always()
         with:
           name: rootless-linux-x86_64-mcp
-          path: target/rootless-x86_64-mcp/
+          path: ${{ runner.temp }}/rootless-x86_64-mcp/
           if-no-files-found: error
           retention-days: 7
 

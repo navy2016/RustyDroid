@@ -1138,6 +1138,9 @@ pub enum HostObj {
         mappers: Vec<ObjRef>,
     },
     SetCollector,
+    JoiningCollector {
+        delimiter: Option<ObjRef>,
+    },
     /// M8: iterador host — snapshot de elementos + cursor (determinístico;
     /// removal writes through when rd$owner is set; immutable snapshots
     /// still reject remove).

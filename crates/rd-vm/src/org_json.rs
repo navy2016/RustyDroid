@@ -79,7 +79,9 @@ fn lenient_json(text: &str) -> String {
         match in_string {
             Some(q) => {
                 if c == '\\' {
-                    out.push(c);
+                    if q != '\'' || chars.peek() != Some(&'\'') {
+                        out.push(c);
+                    }
                     if let Some(n) = chars.next() {
                         out.push(n);
                     }
@@ -99,13 +101,40 @@ fn lenient_json(text: &str) -> String {
                     out.push('"');
                     in_string = Some(c);
                 }
-                '=' => out.push(':'),
+                ':' | '=' => {
+                    // 只处理成员名，避免把值和数组元素变成字符串。
+                    let end = out.trim_end().len();
+                    let prefix = out[..end].trim_end_matches(|ch: char| {
+                        ch.is_alphanumeric() || matches!(ch, '_' | '$' | '-' | '.')
+                    });
+                    let start = prefix.len();
+                    let key = &out[start..end];
+                    let name_start = |c: char| c.is_alphabetic() || matches!(c, '_' | '$');
+                    if key.starts_with(name_start)
+                        && prefix.trim_end().ends_with(['{', ','])
+                        && !key.eq_ignore_ascii_case("true")
+                        && !key.eq_ignore_ascii_case("false")
+                        && !key.eq_ignore_ascii_case("null")
+                        && !matches!(key, "NaN" | "Infinity")
+                    {
+                        out.insert(end, '"');
+                        out.insert(start, '"');
+                    }
+                    out.push(':');
+                }
+                '}' | ']' => {
+                    // 字符串里的 ",]" 和 ",}" 是内容，不能当成尾逗号。
+                    if let Some(prefix) = out.trim_end().strip_suffix(',') {
+                        out.truncate(prefix.len());
+                    }
+                    out.push(c);
+                }
                 '/' => {
-                    // `//` comment or `/* */` block.
+                    // 注释是分隔符，直接删除会把相邻的键片段或数字拼成一个词。
                     match chars.peek() {
                         Some('/') => {
                             for n in chars.by_ref() {
-                                if n == '\n' {
+                                if matches!(n, '\n' | '\r') {
                                     break;
                                 }
                             }
@@ -120,33 +149,18 @@ fn lenient_json(text: &str) -> String {
                                 prev = n;
                             }
                         }
-                        _ => out.push('/'),
+                        _ => {
+                            out.push('/');
+                            continue;
+                        }
                     }
+                    out.push(' ');
                 }
                 _ => out.push(c),
             },
         }
     }
-    // Trailing commas before `}` or `]`.
-    let mut cleaned = String::with_capacity(out.len());
-    let bytes: Vec<char> = out.chars().collect();
-    let mut i = 0;
-    while i < bytes.len() {
-        let c = bytes[i];
-        if c == ',' {
-            let mut j = i + 1;
-            while j < bytes.len() && bytes[j].is_whitespace() {
-                j += 1;
-            }
-            if j < bytes.len() && (bytes[j] == '}' || bytes[j] == ']') {
-                i += 1;
-                continue;
-            }
-        }
-        cleaned.push(c);
-        i += 1;
-    }
-    cleaned
+    out
 }
 
 fn parse_doc(text: &str) -> Result<serde_json::Value, VmExit> {
@@ -1286,6 +1300,48 @@ mod tests {
         let serialized = as_rust_str(&vm, raw_json);
         assert!(serialized.contains("\"count\":0"), "got {serialized}");
         assert!(serialized.contains("\"flag\":false"), "got {serialized}");
+    }
+
+    #[test]
+    fn json_array_accepts_unquoted_keys_in_nested_objects() {
+        let mut vm = Engine::new(Vec::new(), VmConfig::default());
+        let arr = alloc_obj(&mut vm, JSON_ARRAY);
+        let text = "[['ESC',{key: 'DRAWER', popup: 'PASTE'}],['TAB']]";
+        let src = str_val(&mut vm, text);
+        call(&mut vm, arr, "<init>", "(Ljava/lang/String;)V", &[src]);
+        assert_eq!(
+            doc_of(&vm, arr),
+            serde_json::json!([["ESC", {"key": "DRAWER", "popup": "PASTE"}], ["TAB"]])
+        );
+    }
+
+    #[test]
+    fn lenient_keys_preserve_literals_and_quoted_punctuation() {
+        let input = r#"{ /* name */ foo-bar = [true, false, null, 3],
+                        标签 /* value */ : 'x,] {key: "y",}',
+                        child: {id_2: 4, label: 'can\'t',}, }"#;
+        let parsed = parse_doc(input).unwrap();
+        assert_eq!(parsed["foo-bar"], serde_json::json!([true, false, null, 3]));
+        assert_eq!(parsed["标签"], r#"x,] {key: "y",}"#);
+        assert_eq!(parsed["child"]["id_2"], 4);
+        assert_eq!(parsed["child"]["label"], "can't");
+    }
+
+    #[test]
+    fn lenient_keys_reject_invalid_tokens() {
+        for invalid in [
+            "{key:}",
+            "{key: bare}",
+            "[0,bare]",
+            "{true:1}",
+            "{1:2}",
+            "{NaN:1}",
+            "{key/* gap */more:1}",
+            "{key:1// gap\n2}",
+        ] {
+            let error = parse_doc(invalid).unwrap_err();
+            assert!(matches!(error, VmExit::Exception(t) if t.class == JSON_EXCEPTION));
+        }
     }
 
     #[test]

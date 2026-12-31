@@ -24,6 +24,7 @@ use crate::heap::{ElemKind, ObjRef};
 use crate::value::Value;
 
 const ARRAYS: &str = "Ljava/util/Arrays;";
+const OBJECT_STREAM: &str = "([Ljava/lang/Object;)Ljava/util/stream/Stream;";
 
 /// Maximum host->host reentrant call depth (`object_to_string`, `obj_equals`,
 /// `obj_hash`, nested collections/maps) before throwing a catchable guest
@@ -479,6 +480,13 @@ pub(crate) fn static_intrinsic(
         }
     };
     Ok(Some(match name {
+        "stream" if sig == OBJECT_STREAM && args.len() == 1 => {
+            let array = arr_arg(args, 0)?;
+            if !matches!(vm.heap.as_array_elems(array), Ok((_, ElemKind::Obj))) {
+                return Err(exc("Ljava/lang/ClassCastException;", "expected Object[]"));
+            }
+            crate::jcollections::new_stream(vm, array, Vec::new())?
+        }
         "copyOf" => {
             if args.len() == 3 && matches!(args.get(2), Some(Value::Null)) {
                 return Err(exc("Ljava/lang/NullPointerException;", "newType is null"));

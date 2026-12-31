@@ -44,7 +44,7 @@ fn new_str(vm: &mut Engine, s: String) -> Result<Value, VmExit> {
 
 /// Rejects host-side `String` allocations that would exceed `vm.heap.budget()`
 /// before allocating multi-gigabyte buffers in the global Rust allocator (#270).
-fn check_string_budget(vm: &Engine, byte_len: Option<usize>) -> Result<usize, VmExit> {
+pub(crate) fn check_string_budget(vm: &Engine, byte_len: Option<usize>) -> Result<usize, VmExit> {
     let budget = vm.heap.budget();
     let used = vm.heap.used();
     let oom = |req: usize| {

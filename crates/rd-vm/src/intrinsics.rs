@@ -699,19 +699,25 @@ fn call_static_intrinsic_rooted(
     if let Some(v) = crate::jnet::static_intrinsic(vm, class, name, sig, args)? {
         return Ok(Some(v));
     }
-    if class == "Ljava/util/stream/Collectors;"
-        && name == "toSet"
-        && sig == "()Ljava/util/stream/Collector;"
-        && args.is_empty()
-    {
-        let collector = vm
-            .heap
-            .alloc_instance("Ljava/util/stream/Collector;".into(), vec![])
-            .map_err(crate::err::oom_throwable)?;
-        vm.fw
-            .objects
-            .insert(collector, crate::framework::HostObj::SetCollector);
-        return Ok(Some(Value::Obj(collector)));
+    if class == "Ljava/util/stream/Collectors;" {
+        use crate::framework::HostObj;
+        let state = match (name, sig, args) {
+            ("toSet", "()Ljava/util/stream/Collector;", []) => Some(HostObj::SetCollector),
+            ("joining", "(Ljava/lang/CharSequence;)Ljava/util/stream/Collector;", [sep]) => {
+                Some(HostObj::JoiningCollector {
+                    delimiter: sep.as_ref()?,
+                })
+            }
+            _ => None,
+        };
+        if let Some(state) = state {
+            let collector = vm
+                .heap
+                .alloc_instance("Ljava/util/stream/Collector;".into(), vec![])
+                .map_err(crate::err::oom_throwable)?;
+            vm.fw.objects.insert(collector, state);
+            return Ok(Some(Value::Obj(collector)));
+        }
     }
     // java.util.Collections extras (collections.rs)
     if let Some(v) = crate::collections::static_intrinsic(vm, class, name, sig, args)? {

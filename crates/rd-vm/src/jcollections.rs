@@ -380,6 +380,31 @@ pub(crate) fn new_stream(
     Ok(Value::Obj(stream))
 }
 
+fn stream_items(vm: &mut Engine, source: ObjRef) -> Result<Vec<Value>, VmExit> {
+    sublist_refresh(vm, source);
+    let items = elems_of(vm, &Value::Obj(source))?;
+    for item in &items {
+        if let Value::Obj(r) = item {
+            vm.heap.gc_pin_return(*r);
+        }
+    }
+    Ok(items)
+}
+
+fn stream_text(vm: &mut Engine, r: ObjRef) -> Result<String, VmExit> {
+    const CHAR_SEQUENCE: &str = "Ljava/lang/CharSequence;";
+    let class = vm.heap.class_of(r)?;
+    if !vm.cp.is_subtype(class, CHAR_SEQUENCE)
+        && !crate::reflect::proxy_implements(vm, r, CHAR_SEQUENCE)
+    {
+        return Err(exc(
+            "Ljava/lang/ClassCastException;",
+            format!("{class} cannot be cast to CharSequence"),
+        ));
+    }
+    crate::intrinsics::object_to_string(vm, r)
+}
+
 #[inline(never)]
 fn stream_method(
     vm: &mut Engine,
@@ -396,7 +421,12 @@ fn stream_method(
     let arg = arg
         .as_ref()?
         .ok_or_else(|| exc("Ljava/lang/NullPointerException;", name))?;
-    if !map && !matches!(vm.fw.get(arg), Some(HostObj::SetCollector)) {
+    if !map
+        && !matches!(
+            vm.fw.get(arg),
+            Some(HostObj::SetCollector | HostObj::JoiningCollector { .. })
+        )
+    {
         return Ok(None);
     }
 
@@ -413,28 +443,49 @@ fn stream_method(
         return new_stream(vm, source, mappers).map(Some);
     }
 
-    let set = vm
-        .heap
-        .alloc_instance("Ljava/util/HashSet;".into(), vec![])
-        .map_err(crate::err::oom_throwable)?;
     // 流已从宿主表移出，DEX 回调可能触发 GC 或修改源集合。
     vm.heap.gc_pin_return(source);
     for &mapper in &mappers {
         vm.heap.gc_pin_return(mapper);
     }
-    sublist_refresh(vm, source);
-    let items = elems_of(vm, &Value::Obj(source))?;
-    for item in &items {
-        if let Value::Obj(r) = item {
-            vm.heap.gc_pin_return(*r);
-        }
-    }
-    let mut unique = Vec::new();
-    let mut buckets: rustc_hash::FxHashMap<i32, Vec<usize>> = Default::default();
-    'items: for mut item in items {
+    let apply = |vm: &mut Engine, mut item| -> Result<Value, VmExit> {
         for &mapper in &mappers {
             item = vm.invoke_instance(mapper, "apply", APPLY_SIG, &[item])?;
         }
+        Ok(item)
+    };
+    if let Some(HostObj::JoiningCollector { delimiter }) = vm.fw.get(arg) {
+        // StringJoiner 在终结操作时才读取分隔符，首项为空串也要计入分隔位置。
+        let Some(sep) = *delimiter else {
+            return Err(exc("Ljava/lang/NullPointerException;", "delimiter"));
+        };
+        let sep = stream_text(vm, sep)?;
+        let mut out = String::new();
+        for (i, item) in stream_items(vm, source)?.into_iter().enumerate() {
+            let text = match apply(vm, item)?.as_ref()? {
+                Some(r) => stream_text(vm, r)?,
+                None => "null".to_string(),
+            };
+            let prefix = if i == 0 { "" } else { &sep };
+            let len = out
+                .len()
+                .checked_add(prefix.len())
+                .and_then(|n| n.checked_add(text.len()));
+            crate::jlstring::check_string_budget(vm, len)?;
+            out.push_str(prefix);
+            out.push_str(&text);
+        }
+        return Ok(Some(Value::Obj(crate::intrinsics::alloc_string(vm, out)?)));
+    }
+
+    let set = vm
+        .heap
+        .alloc_instance("Ljava/util/HashSet;".into(), vec![])
+        .map_err(crate::err::oom_throwable)?;
+    let mut unique = Vec::new();
+    let mut buckets: rustc_hash::FxHashMap<i32, Vec<usize>> = Default::default();
+    'items: for item in stream_items(vm, source)? {
+        let mut item = apply(vm, item)?;
         if item == Value::Int(0) {
             item = Value::Null;
         }

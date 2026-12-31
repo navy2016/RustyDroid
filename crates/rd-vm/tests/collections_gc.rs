@@ -1,5 +1,6 @@
 //! Iterator removal and weak-key map regression contracts.
 use rd_vm::err::VmExit;
+use rd_vm::heap::ElemKind;
 use rd_vm::{Engine, Value, VmConfig};
 
 fn obj(e: &mut Engine, class: &str) -> u32 {
@@ -286,6 +287,8 @@ fn stale_map_view_remove_is_atomic() {
     assert_eq!(call(&mut e, map, "size", "()I", &[]), Value::Int(1));
 }
 
+const ARRAYS: &str = "Ljava/util/Arrays;";
+const ARRAY_STREAM: &str = "([Ljava/lang/Object;)Ljava/util/stream/Stream;";
 const STREAM: &str = "()Ljava/util/stream/Stream;";
 const MAP: &str = "(Ljava/util/function/Function;)Ljava/util/stream/Stream;";
 const COLLECT: &str = "(Ljava/util/stream/Collector;)Ljava/lang/Object;";
@@ -298,6 +301,22 @@ fn to_set(e: &mut Engine) -> Value {
         &[],
     )
     .unwrap()
+}
+
+fn joining(e: &mut Engine, delimiter: Value) -> Value {
+    e.invoke_static(
+        "Ljava/util/stream/Collectors;",
+        "joining",
+        "(Ljava/lang/CharSequence;)Ljava/util/stream/Collector;",
+        &[delimiter],
+    )
+    .unwrap()
+}
+
+fn array_stream(e: &mut Engine, array: u32) -> u32 {
+    let args = [Value::Obj(array)];
+    let stream = e.invoke_static(ARRAYS, "stream", ARRAY_STREAM, &args);
+    reference(stream.unwrap())
 }
 
 fn key_mapper() -> (Engine, Value) {
@@ -394,7 +413,7 @@ fn failed_dex_mapper_consumes_the_pipeline_and_propagates_its_exception() {
 }
 
 #[test]
-fn stream_validates_arguments_and_only_accepts_the_set_collector() {
+fn stream_validates_arguments_and_rejects_unknown_collectors() {
     let mut e = Engine::new(vec![], VmConfig::default());
     let list = e.new_instance("Ljava/util/ArrayList;").unwrap();
     let stream = reference(call(&mut e, list, "stream", STREAM, &[]));
@@ -421,6 +440,90 @@ fn stream_validates_arguments_and_only_accepts_the_set_collector() {
     let arg = [Value::Null];
     let has_null = call(&mut e, set, "contains", "(Ljava/lang/Object;)Z", &arg);
     assert_eq!(has_null, Value::Int(1));
+}
+
+#[test]
+fn array_stream_joins_lazy_mapped_values_in_order_across_gc() {
+    let (mut e, mapper) = key_mapper();
+    let array = e
+        .heap
+        .alloc_array_zeroed(ElemKind::Obj, 5, "LKey;")
+        .unwrap();
+    let stream = array_stream(&mut e, array);
+    let stage = reference(call(&mut e, stream, "map", MAP, &[mapper]));
+    assert!(e.executed_labels().is_empty());
+    for (i, label) in ["", "B", "A", "B"].into_iter().enumerate() {
+        let key = obj(&mut e, "LKey;");
+        let text = e.heap.alloc_string(label.into()).unwrap();
+        e.heap.put_field(key, "label", Value::Obj(text)).unwrap();
+        e.heap.array_elems_mut(array).unwrap()[i] = Value::Obj(key);
+    }
+    let missing = obj(&mut e, "LKey;");
+    e.heap.array_elems_mut(array).unwrap()[4] = Value::Obj(missing);
+    let sep = Value::Obj(e.heap.alloc_string("::".into()).unwrap());
+    let collector = [joining(&mut e, sep)];
+    e.statics
+        .insert(("LRoot;".into(), "stage".into()), Value::Obj(stage));
+    e.statics
+        .insert(("LRoot;".into(), "collector".into()), collector[0].clone());
+    e.gc();
+    let text = reference(call(&mut e, stage, "collect", COLLECT, &collector));
+    assert_eq!(e.heap.as_str(text).unwrap(), "::B::A::B::null");
+    let empty = e.new_instance("Ljava/util/ArrayList;").unwrap();
+    let next = reference(call(&mut e, empty, "stream", STREAM, &[]));
+    let text = reference(call(&mut e, next, "collect", COLLECT, &collector));
+    assert_eq!(e.heap.as_str(text).unwrap(), "");
+}
+
+#[test]
+fn joining_propagates_type_and_null_errors_and_consumes_failed_stages() {
+    let mut e = Engine::new(vec![], VmConfig::default());
+    let npe = "Ljava/lang/NullPointerException;";
+    for null in [Value::Null, Value::Int(0)] {
+        let result = e.invoke_static(ARRAYS, "stream", ARRAY_STREAM, &[null]);
+        assert!(matches!(result, Err(VmExit::Exception(t)) if t.class == npe));
+    }
+    let cast = "Ljava/lang/ClassCastException;";
+    let ints = e.heap.alloc_array(ElemKind::Int, 0, "[I").unwrap();
+    let result = e.invoke_static(ARRAYS, "stream", ARRAY_STREAM, &[Value::Obj(ints)]);
+    assert!(matches!(result, Err(VmExit::Exception(t)) if t.class == cast));
+    let array = e
+        .heap
+        .alloc_array(ElemKind::Obj, 1, "Ljava/lang/Object;")
+        .unwrap();
+    let bad = obj(&mut e, "Ljava/lang/Object;");
+    e.heap.array_elems_mut(array).unwrap().push(Value::Obj(bad));
+    let sep = Value::Obj(e.heap.alloc_string(",".into()).unwrap());
+    let collector = [joining(&mut e, sep)];
+    let stage = array_stream(&mut e, array);
+    let result = e.invoke_instance(stage, "collect", COLLECT, &collector);
+    assert!(matches!(result, Err(VmExit::Exception(t)) if t.class == cast));
+    let again = e.invoke_instance(stage, "collect", COLLECT, &collector);
+    let used = "Ljava/lang/IllegalStateException;";
+    assert!(matches!(again, Err(VmExit::Exception(t)) if t.class == used));
+    let next = array_stream(&mut e, array);
+    let null_sep = [joining(&mut e, Value::Null)];
+    let result = e.invoke_instance(next, "collect", COLLECT, &null_sep);
+    assert!(matches!(result, Err(VmExit::Exception(t)) if t.class == npe));
+}
+
+#[test]
+fn joining_rejects_an_oversized_result_with_a_java_exception() {
+    let config = VmConfig {
+        heap_budget: 4096,
+        ..VmConfig::default()
+    };
+    let mut e = Engine::new(vec![], config);
+    let array = e
+        .heap
+        .alloc_array_zeroed(ElemKind::Obj, 8, "Ljava/lang/String;")
+        .unwrap();
+    let stage = array_stream(&mut e, array);
+    let sep = Value::Obj(e.heap.alloc_string("-".repeat(512)).unwrap());
+    let collector = [joining(&mut e, sep)];
+    let result = e.invoke_instance(stage, "collect", COLLECT, &collector);
+    let oom = "Ljava/lang/OutOfMemoryError;";
+    assert!(matches!(result, Err(VmExit::Exception(t)) if t.class == oom));
 }
 
 #[test]
