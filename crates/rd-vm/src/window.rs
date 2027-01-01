@@ -285,6 +285,7 @@ pub(crate) fn view_intrinsic(
     }
 }
 
+pub(crate) const GRID_PARAMS: &str = "Landroid/widget/GridLayout$LayoutParams;";
 pub(crate) const RELATIVE_PARAMS: &str = "Landroid/widget/RelativeLayout$LayoutParams;";
 pub(crate) const ABOVE: usize = 2;
 pub(crate) const BELOW: usize = 3;
@@ -429,6 +430,10 @@ pub(crate) fn layout_params_intrinsic(
                     put(vm, "height", Value::Int(int(1)))?;
                     put(vm, "gravity", Value::Int(int(2)))?;
                 }
+                "()V" if mref_class == GRID_PARAMS => {
+                    put(vm, "width", Value::Int(-2))?;
+                    put(vm, "height", Value::Int(-2))?;
+                }
                 "()V" => {
                     // WindowManager.LayoutParams(): MATCH_PARENT both ways
                     put(vm, "width", Value::Int(-1))?;
@@ -449,7 +454,7 @@ pub(crate) fn layout_params_intrinsic(
                     let src = args.first().and_then(|v| v.as_ref().ok().flatten());
                     let from = |f: &str| src.and_then(|s| vm.heap.get_field(s, f).ok());
                     let (w, h) = (from("width"), from("height"));
-                    let copied: Vec<(&str, Option<Value>)> = [
+                    let mut copied: Vec<(&str, Option<Value>)> = [
                         "leftMargin",
                         "topMargin",
                         "rightMargin",
@@ -460,6 +465,9 @@ pub(crate) fn layout_params_intrinsic(
                     .iter()
                     .map(|f| (*f, from(f)))
                     .collect();
+                    if mref_class == GRID_PARAMS {
+                        copied.extend(["rowSpec", "columnSpec"].map(|f| (f, from(f))));
+                    }
                     if mref_class == RELATIVE_PARAMS {
                         if let Some(Value::Obj(rules)) = from("mRules") {
                             let values = vm.heap.as_array_elems(rules)?.0.to_vec();

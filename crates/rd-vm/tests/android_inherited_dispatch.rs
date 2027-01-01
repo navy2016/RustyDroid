@@ -2830,6 +2830,221 @@ fn linear_layout_distributes_weights_before_measuring_zero_width_children() {
     ));
 }
 
+fn grid_fixture() -> (rd_vm::Engine, u32) {
+    const GRID: &str = "Landroid/widget/GridLayout;";
+    const PARAMS: &str = "Landroid/widget/GridLayout$LayoutParams;";
+    const ALIGN: &str = "Landroid/widget/GridLayout$Alignment;";
+    const SPEC: &str = "Landroid/widget/GridLayout$Spec;";
+    let mut b = DexBuilder::new();
+    let cls = b.class("LButtonGrid;", GRID);
+    let fill = b.field_idx(GRID, ALIGN, "FILL");
+    let types = vec!["I".into(), ALIGN.into(), "F".into()];
+    let proto = b.proto_idx(SPEC, types);
+    let spec = b.method_idx(GRID, proto, "spec");
+    let init = b.method_idx(PARAMS, 0, "<init>");
+    let mut code = op21c(0x22, 0, b.type_idx(PARAMS));
+    code.extend(op35c(0x70, 1, init, [0; 5]));
+    code.extend(op11n(0x12, 1, 0));
+    for field in ["width", "height"] {
+        let target = b.field_idx(PARAMS, "I", field);
+        code.extend(op22c(0x59, 1, 0, target));
+    }
+    for (field, index, weight) in [("columnSpec", 2, 4), ("rowSpec", 3, 5)] {
+        code.extend(op21c(0x62, 1, fill));
+        code.extend(op35c(0x71, 3, spec, [index, 1, weight, 0, 0]));
+        code.extend(op11x(0x0c, 1));
+        let target = b.field_idx(PARAMS, SPEC, field);
+        code.extend(op22c(0x5b, 1, 0, target));
+    }
+    code.extend(op11x(0x11, 0));
+    b.direct(
+        cls,
+        "params",
+        PARAMS,
+        vec!["I", "I", "F", "F"],
+        ACC_PUBLIC | ACC_STATIC,
+        Some(b.code(6, 4, 3, code)),
+    );
+    let mut vm = engine_of(&b);
+    let class = "LButtonGrid;";
+    let grid = vm.heap.alloc_instance(class.into(), vec![]).unwrap();
+    vm.attach_host_state(class, grid).unwrap();
+    (vm, grid)
+}
+
+fn grid_params(vm: &mut rd_vm::Engine, col: i32, row: i32, weight: f32) -> Value {
+    let sig = "(IIFF)Landroid/widget/GridLayout$LayoutParams;";
+    let raw = Value::Int(weight.to_bits() as i32);
+    let args = [Value::Int(col), Value::Int(row), raw, Value::Float(1.0)];
+    let params = vm.invoke_static("LButtonGrid;", "params", sig, &args);
+    params.unwrap()
+}
+
+fn place_grid(vm: &mut rd_vm::Engine, grid: u32, [x, y, w, h]: [i32; 4]) {
+    let ms = [w, h].map(|n| Value::Int(0x4000_0000 | n));
+    vm.invoke_instance(grid, "measure", "(II)V", &ms).unwrap();
+    let bounds = [x, y, x + w, y + h].map(Value::Int);
+    vm.invoke_instance(grid, "layout", "(IIII)V", &bounds)
+        .unwrap();
+}
+
+#[test]
+fn grid_layout_dex_specs_place_visible_buttons_by_row_and_column_across_gc() {
+    let (mut vm, grid) = grid_fixture();
+    let activity = vm.new_instance("Landroid/app/Activity;").unwrap();
+    vm.fw.current_activity = Some(activity);
+    let view = "(Landroid/view/View;)V";
+    vm.invoke_instance(activity, "setContentView", view, &[Value::Obj(grid)])
+        .unwrap();
+    for (name, count) in [("setRowCount", 2), ("setColumnCount", 7)] {
+        vm.invoke_instance(grid, name, "(I)V", &[Value::Int(count)])
+            .unwrap();
+    }
+    for i in (0..14).rev() {
+        let params = grid_params(&mut vm, i % 7, i / 7, 1.0);
+        let key = vm.new_instance("Landroid/widget/Button;").unwrap();
+        let label = Value::Obj(vm.heap.alloc_string(format!("K{i}")).unwrap());
+        let text = "(Ljava/lang/CharSequence;)V";
+        vm.invoke_instance(key, "setText", text, &[label]).unwrap();
+        let set = "(Landroid/view/ViewGroup$LayoutParams;)V";
+        let result = vm.invoke_instance(key, "setLayoutParams", set, &[params]);
+        assert_eq!(result.unwrap(), Value::Null);
+        vm.invoke_instance(grid, "addView", view, &[Value::Obj(key)])
+            .unwrap();
+    }
+    vm.gc();
+    place_grid(&mut vm, grid, [5, 7, 710, 151]);
+    let mut tree = vm.view_tree().unwrap();
+    assert_eq!(tree.children.len(), 14);
+    let pixels = rd_render::render_snapshot_sized(&tree, 720, 160).px;
+    for child in &mut tree.children {
+        child.text.clear();
+    }
+    let blank = rd_render::render_snapshot_sized(&tree, 720, 160).px;
+    for (i, key) in tree.children.iter().rev().enumerate() {
+        let (x, y, w, h) = key.bounds;
+        assert!((101..=102).contains(&w) && (75..=76).contains(&h));
+        let col = i as i32 % 7;
+        let row = i as i32 / 7;
+        let edge = |c| 5 + (c * 710 + 3) / 7;
+        assert_eq!((x, x + w), (edge(col), edge(col + 1)));
+        assert_eq!((y, y + h), if row == 0 { (7, 83) } else { (83, 158) });
+        let hit = vm.view_at_point(x + w / 2, y + h / 2).unwrap();
+        assert_eq!(hit.view_ref, key.view_ref);
+        assert_eq!(hit.text, format!("K{i}"));
+        assert!((y..y + h).any(|line| {
+            let start = ((line * 720 + x) * 3) as usize;
+            let end = start + w as usize * 3;
+            pixels[start..end] != blank[start..end]
+        }));
+    }
+}
+
+#[test]
+fn grid_layout_shares_tracks_and_redistributes_after_replacing_params() {
+    let (mut vm, grid) = grid_fixture();
+    let padding = [7, 2, 11, 4].map(Value::Int);
+    vm.invoke_instance(grid, "setPadding", "(IIII)V", &padding)
+        .unwrap();
+    let with_margins = |vm: &mut rd_vm::Engine, col, weight| {
+        let params = grid_params(vm, col, 0, weight);
+        let lp = params.as_ref().unwrap().unwrap();
+        let margins = [2, 3, 4, 1].map(Value::Int);
+        vm.invoke_instance(lp, "setMargins", "(IIII)V", &margins)
+            .unwrap();
+        params
+    };
+    let mut children = Vec::new();
+    for (col, weight) in [(0, 1.0), (1, 3.0)] {
+        let key = vm.new_instance("Landroid/widget/Button;").unwrap();
+        let params = with_margins(&mut vm, col, weight);
+        let sig = "(Landroid/view/View;Landroid/view/ViewGroup$LayoutParams;)V";
+        let args = [Value::Obj(key), params];
+        vm.invoke_instance(grid, "addView", sig, &args).unwrap();
+        children.push(key);
+    }
+    let check = |vm: &mut rd_vm::Engine, widths: [i32; 2]| {
+        place_grid(vm, grid, [0, 0, 230, 70]);
+        let mut left = 9;
+        for (&key, width) in children.iter().zip(widths) {
+            let measured = vm.invoke_instance(key, "getMeasuredWidth", "()I", &[]);
+            assert_eq!(measured.unwrap(), Value::Int(width));
+            let Some(HostObj::View { x, y, w, h, .. }) = vm.fw.get(key) else {
+                panic!("expected button");
+            };
+            assert_eq!((*x, *y, *w, *h), (left, 5, width, 60));
+            left += width + 6;
+        }
+    };
+    check(&mut vm, [50, 150]);
+    let params = with_margins(&mut vm, 1, 1.0);
+    let sig = "(Landroid/view/ViewGroup$LayoutParams;)V";
+    vm.invoke_instance(children[1], "setLayoutParams", sig, &[params])
+        .unwrap();
+    check(&mut vm, [100, 100]);
+}
+
+#[test]
+fn grid_layout_reloads_at_the_same_size_and_skips_gone_tracks() {
+    let (mut vm, grid) = grid_fixture();
+    let check = |vm: &mut rd_vm::Engine, key, width| {
+        place_grid(vm, grid, [0, 0, 240, 60]);
+        let w = vm.invoke_instance(key, "getWidth", "()I", &[]);
+        assert_eq!(w.unwrap(), Value::Int(width));
+    };
+    let add = |vm: &mut rd_vm::Engine, i| {
+        let key = vm.new_instance("Landroid/widget/Button;").unwrap();
+        let p = grid_params(vm, i, 0, 1.0);
+        let sig = "(Landroid/view/View;Landroid/view/ViewGroup$LayoutParams;)V";
+        let args = [Value::Obj(key), p];
+        vm.invoke_instance(grid, "addView", sig, &args).unwrap();
+        key
+    };
+    let a = add(&mut vm, 0);
+    check(&mut vm, a, 240);
+    let b = add(&mut vm, 1);
+    check(&mut vm, a, 120);
+    for (visibility, expected) in [(8, 240), (4, 120)] {
+        let args = [Value::Int(visibility)];
+        vm.invoke_instance(b, "setVisibility", "(I)V", &args)
+            .unwrap();
+        check(&mut vm, a, expected);
+    }
+    let removed = vm.invoke_instance(grid, "removeAllViews", "()V", &[]);
+    assert_eq!(removed.unwrap(), Value::Null);
+    let replacement = add(&mut vm, 0);
+    check(&mut vm, replacement, 240);
+}
+
+#[test]
+fn grid_layout_specs_are_typed_and_fill_is_shared_across_copies() {
+    let (mut vm, _) = grid_fixture();
+    let grid = "Landroid/widget/GridLayout;";
+    let params = "Landroid/widget/GridLayout$LayoutParams;";
+    let value = grid_params(&mut vm, 1, 2, 0.5);
+    let src = value.as_ref().unwrap().unwrap();
+    let copy = vm.heap.alloc_instance(params.into(), vec![]).unwrap();
+    let init = format!("({params})V");
+    let result = vm.invoke_instance(copy, "<init>", &init, &[value]);
+    assert_eq!(result.unwrap(), Value::Null);
+    let fill = vm.statics[&(grid.into(), "FILL".into())].clone();
+    let alignment = fill.as_ref().unwrap().unwrap();
+    let class = "Landroid/widget/GridLayout$Alignment;";
+    assert_eq!(vm.heap.class_of(alignment).unwrap(), class);
+    for field in ["columnSpec", "rowSpec"] {
+        let spec = vm.heap.get_field(src, field).unwrap();
+        assert_eq!(vm.heap.get_field(copy, field).unwrap(), spec);
+        let id = spec.as_ref().unwrap().unwrap();
+        let class = "Landroid/widget/GridLayout$Spec;";
+        assert_eq!(vm.heap.class_of(id).unwrap(), class);
+        assert_eq!(vm.heap.get_field(id, "alignment").unwrap(), fill);
+    }
+    let args = [Value::Int(1), fill, Value::Float(0.5)];
+    let sig = "(ILandroid/widget/GridLayout$Alignment;F)Ljava/lang/Object;";
+    let err = vm.invoke_static(grid, "spec", sig, &args);
+    assert!(matches!(err, Err(VmExit::Error(e)) if e.code == "NOT_FOUND"));
+}
+
 #[test]
 fn view_compute_system_window_insets_clears_local_rect_and_returns_consumed_insets() {
     let mut b = DexBuilder::new();

@@ -1334,6 +1334,7 @@ pub(crate) fn instance_intrinsic(
             ] {
                 set_prop(vm, recv, field, value);
             }
+            crate::framework::grid_changed(vm, recv);
             Value::Null
         }
         ("setPadding", "(IIII)V") => {
@@ -1348,6 +1349,7 @@ pub(crate) fn instance_intrinsic(
             ] {
                 set_prop(vm, recv, field, value);
             }
+            crate::framework::grid_changed(vm, recv);
             Value::Null
         }
         ("getPaddingLeft", "()I") => Value::Int(prop(vm, recv, "paddingLeft").unwrap_or(0)),
@@ -1790,6 +1792,8 @@ pub(crate) fn instance_intrinsic(
             let is_frame = vm.cp.is_subtype(class, frame);
             let params = if is_relative {
                 crate::window::RELATIVE_PARAMS
+            } else if vm.cp.is_subtype(class, crate::framework::GRID_LAYOUT) {
+                crate::window::GRID_PARAMS
             } else if is_frame {
                 "Landroid/widget/FrameLayout$LayoutParams;"
             } else {
@@ -1976,8 +1980,9 @@ impl Engine {
         dex_roots: Vec<ObjRef>,
     ) -> Vec<ObjRef> {
         if dex_roots.is_empty() {
+            use crate::framework::{GRID_LAYOUT, RELATIVE_LAYOUT};
             let class = self.heap.class_of(content).unwrap_or("");
-            if class == crate::framework::RELATIVE_LAYOUT {
+            if matches!(class, RELATIVE_LAYOUT | GRID_LAYOUT) {
                 return vec![content];
             }
             return dex_roots;
@@ -2095,8 +2100,6 @@ impl Engine {
         let Some(HostObj::View {
             x,
             y,
-            w,
-            h,
             vis,
             children,
             ..
@@ -2114,28 +2117,7 @@ impl Engine {
             if layer {
                 set_prop(self, v, "rd_layer_clear", 0);
             }
-            let n = self.canvas_translate(canvas, x as f32, y as f32);
-            let drew = crate::jcollections::guest_call(
-                self,
-                v,
-                "draw",
-                "(Landroid/graphics/Canvas;)V",
-                &[Value::Obj(canvas)],
-            )?
-            .is_some();
-            let mut dispatched = false;
-            if !drew {
-                draw_content(self, v, canvas)?;
-                dispatched = crate::jcollections::guest_call(
-                    self,
-                    v,
-                    "dispatchDraw",
-                    "(Landroid/graphics/Canvas;)V",
-                    &[Value::Obj(canvas)],
-                )?
-                .is_some();
-            }
-            self.canvas_restore_to(canvas, n);
+            let (drew, dispatched) = draw_view_at(self, v, canvas, x, y)?;
             // 自绘内容和子控件分开核对；无法确认空白的前景不能让出点击。
             if layer && !dispatched && !drew && before == self.gfx.frame.len() {
                 set_prop(self, v, "rd_layer_clear", 1);
@@ -2155,7 +2137,6 @@ impl Engine {
             }
             return Ok(());
         }
-        let _ = (w, h);
         for c in children {
             self.record_view(canvas, c, depth + 1)?;
         }
@@ -2173,6 +2154,29 @@ fn draw_content(vm: &mut Engine, view: ObjRef, canvas: ObjRef) -> Result<(), VmE
     Ok(())
 }
 
+fn draw_view_at(
+    vm: &mut Engine,
+    view: ObjRef,
+    canvas: ObjRef,
+    x: i32,
+    y: i32,
+) -> Result<(bool, bool), VmExit> {
+    let save = vm.push_view_canvas(canvas, view, x, y);
+    let result = (|| {
+        let sig = "(Landroid/graphics/Canvas;)V";
+        let args = [Value::Obj(canvas)];
+        if crate::jcollections::guest_call(vm, view, "draw", sig, &args)?.is_some() {
+            return Ok((true, false));
+        }
+        draw_content(vm, view, canvas)?;
+        let dispatch = crate::jcollections::guest_call(vm, view, "dispatchDraw", sig, &args)?;
+        Ok((false, dispatch.is_some()))
+    })();
+    // 父控件可能捕获子控件的绘制异常，后续绘制不能继承它的裁剪区。
+    vm.canvas_restore_to(canvas, save);
+    result
+}
+
 /// AOSP `ViewGroup.drawChild`: draw `child` on the parent's canvas,
 /// translated to the child's parent-relative frame.
 fn host_draw_child(vm: &mut Engine, c: ObjRef, child: ObjRef) -> Result<(), VmExit> {
@@ -2183,26 +2187,7 @@ fn host_draw_child(vm: &mut Engine, c: ObjRef, child: ObjRef) -> Result<(), VmEx
     if visible {
         let l = prop(vm, child, "rd_l").unwrap_or(0);
         let t = prop(vm, child, "rd_t").unwrap_or(0);
-        let n = vm.canvas_translate(c, l as f32, t as f32);
-        let drew = crate::jcollections::guest_call(
-            vm,
-            child,
-            "draw",
-            "(Landroid/graphics/Canvas;)V",
-            &[Value::Obj(c)],
-        )?
-        .is_some();
-        if !drew {
-            draw_content(vm, child, c)?;
-            crate::jcollections::guest_call(
-                vm,
-                child,
-                "dispatchDraw",
-                "(Landroid/graphics/Canvas;)V",
-                &[Value::Obj(c)],
-            )?;
-        }
-        vm.canvas_restore_to(c, n);
+        draw_view_at(vm, child, c, l, t)?;
     }
     Ok(())
 }

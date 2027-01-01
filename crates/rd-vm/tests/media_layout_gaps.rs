@@ -119,6 +119,65 @@ fn weighted_dex_view_under_host_linear_layout_fills_leftover_height() {
 }
 
 #[test]
+fn dex_color_fill_respects_the_sibling_toolbar_and_parent_clip_children() {
+    let mut b = DexBuilder::new();
+    let canvas = "Landroid/graphics/Canvas;";
+    let view = b.class("LColorView;", "Landroid/view/View;");
+    let proto = b.proto_idx("V", vec!["I".into()]);
+    let fill = b.method_idx(canvas, proto, "drawColor");
+    let mut code = op11n(0x12, 0, -1);
+    code.extend(op35c(0x6e, 2, fill, [2, 0, 0, 0, 0]));
+    code.extend(op10x(0x0e));
+    let body = Some(b.code(3, 2, 2, code));
+    b.r#virtual(view, "onDraw", "V", vec![canvas], ACC_PUBLIC, body);
+    let linear = "Landroid/widget/LinearLayout;";
+    let group = b.class("LDrawGroup;", linear);
+    let proto = b.proto_idx("V", vec![canvas.into()]);
+    let dispatch = b.method_idx(linear, proto, "dispatchDraw");
+    let mut code = op35c(0x6f, 2, dispatch, [0, 1, 0, 0, 0]);
+    code.extend(op10x(0x0e));
+    b.r#virtual(
+        group,
+        "dispatchDraw",
+        "V",
+        vec![canvas],
+        ACC_PUBLIC,
+        Some(b.code(2, 2, 2, code)),
+    );
+    for parent in [linear, "LDrawGroup;"] {
+        let mut vm = engine_of(&b);
+        let root = host_view(&mut vm, parent);
+        vm.invoke_instance(root, "setOrientation", "(I)V", &[Value::Int(1)])
+            .unwrap();
+        for (class, height) in [
+            ("Landroid/view/View;", 2),
+            ("LColorView;", 4),
+            ("Landroid/widget/GridLayout;", 2),
+        ] {
+            let child = host_view(&mut vm, class);
+            let lp = params(&mut vm, -1, height, None);
+            add(&mut vm, root, child, lp);
+        }
+        install_window(&mut vm, root);
+        for clip in [true, false] {
+            if !clip {
+                let off = [Value::Int(0)];
+                vm.invoke_instance(root, "setClipChildren", "(Z)V", &off)
+                    .unwrap();
+            }
+            assert_eq!(vm.draw_frame().unwrap(), 1);
+            let mut pixels = [0; 8 * 3];
+            vm.rasterize_frame(&mut pixels, 1, 8);
+            for (y, pixel) in pixels.chunks_exact(3).enumerate() {
+                let filled = !clip || (2..6).contains(&y);
+                let expected = if filled { [255; 3] } else { [0; 3] };
+                assert_eq!(pixel, expected, "parent={parent}, clip={clip}, y={y}");
+            }
+        }
+    }
+}
+
+#[test]
 fn dialog_callbacks_change_the_current_frame_without_an_extra_tick() {
     const DIALOG: &str = "Landroid/app/Dialog;";
     const CONTENT: &str = "LFrameContent;";

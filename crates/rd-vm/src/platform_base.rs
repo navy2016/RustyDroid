@@ -63,6 +63,13 @@ pub(crate) fn host_static(
     owner: &str,
     field: &str,
 ) -> Result<Option<Value>, VmExit> {
+    if owner == crate::framework::GRID_LAYOUT && field == "FILL" {
+        let alignment = vm
+            .heap
+            .alloc_instance(crate::framework::GRID_ALIGNMENT.into(), vec![])
+            .map_err(crate::err::oom_throwable)?;
+        return Ok(Some(Value::Obj(alignment)));
+    }
     if owner == "Landroid/view/WindowInsets;" && field == "CONSUMED" {
         let key = (owner.to_string(), field.to_string());
         if let Some(value) = vm.statics.get(&key) {

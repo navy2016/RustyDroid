@@ -2261,6 +2261,10 @@ pub(crate) fn builtin_hierarchy(class: &str) -> Option<&'static [&'static str]> 
         "Landroid/widget/LinearLayout$LayoutParams;" => Some(LINEAR_LAYOUT_PARAMS),
         "Landroid/widget/FrameLayout$LayoutParams;" => Some(FRAME_LAYOUT_PARAMS),
         "Landroid/widget/RelativeLayout$LayoutParams;" => Some(RELATIVE_LAYOUT_PARAMS),
+        "Landroid/widget/GridLayout$LayoutParams;" => Some(MARGIN_LAYOUT_PARAMS),
+        "Landroid/widget/GridLayout$Spec;" | "Landroid/widget/GridLayout$Alignment;" => {
+            Some(OBJECT)
+        }
         "Landroid/view/View;" => Some(VIEW),
         "Landroid/view/ViewGroup;" => Some(VIEWGROUP),
         "Landroid/widget/TextView;" => Some(TEXTVIEW),

@@ -4878,15 +4878,29 @@ impl Engine {
         );
     }
 
-    pub(crate) fn canvas_translate(&mut self, c: ObjRef, dx: f32, dy: f32) -> usize {
-        if let Some(G::Canvas(cs)) = self.gfx.objs.get_mut(&c) {
-            let s = *cs.top();
-            cs.stack.push(s);
-            let t = cs.top();
-            t.m = mul(&t.m, &tr(dx, dy));
-            return cs.stack.len() - 1;
+    pub(crate) fn push_view_canvas(&mut self, c: ObjRef, view: ObjRef, x: i32, y: i32) -> usize {
+        let Some(G::Canvas(cs)) = self.gfx.objs.get_mut(&c) else {
+            return 0;
+        };
+        let mut state = *cs.top();
+        state.m = mul(&state.m, &tr(x as f32, y as f32));
+        // drawColor 填充整个裁剪区，只平移坐标会覆盖兄弟视图。
+        if let Some(HostObj::View {
+            parent: Some(parent),
+            w,
+            h,
+            ..
+        }) = self.fw.get(view)
+        {
+            let key = (*parent, "ClipChildren".into());
+            if self.view_props.get(&key) != Some(&Value::Int(0)) {
+                let [l, t, r, b] = mapped_clip(&state.m, *w as f32, *h as f32, state.clip);
+                state.clip = [l, t, r.max(l), b.max(t)];
+            }
         }
-        0
+        let save = cs.stack.len();
+        cs.stack.push(state);
+        save
     }
     pub(crate) fn canvas_restore_to(&mut self, c: ObjRef, n: usize) {
         if let Some(G::Canvas(cs)) = self.gfx.objs.get_mut(&c) {

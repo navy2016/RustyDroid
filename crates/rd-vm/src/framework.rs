@@ -19,7 +19,7 @@
 //!   o listener (objeto do app que implementa View.OnClickListener) é
 //!   invocado via resolução DEX.
 
-use std::collections::HashMap;
+use std::collections::{BTreeMap, HashMap};
 
 use crate::android_spinner::{self, ARRAY_ADAPTER, SPINNER};
 use crate::engine::Engine;
@@ -65,6 +65,11 @@ const SEEK_LISTENER_SIG: &str = "(Landroid/widget/SeekBar$OnSeekBarChangeListene
 const CHECKED_LISTENER_SIG: &str = "(Landroid/widget/CompoundButton$OnCheckedChangeListener;)V";
 pub const LINEARLAYOUT: &str = "Landroid/widget/LinearLayout;";
 pub(crate) const RELATIVE_LAYOUT: &str = "Landroid/widget/RelativeLayout;";
+pub(crate) const GRID_LAYOUT: &str = "Landroid/widget/GridLayout;";
+pub(crate) const GRID_ALIGNMENT: &str = "Landroid/widget/GridLayout$Alignment;";
+const GRID_SPEC: &str = "Landroid/widget/GridLayout$Spec;";
+const GRID_SPEC_SIG: &str =
+    "(ILandroid/widget/GridLayout$Alignment;F)Landroid/widget/GridLayout$Spec;";
 pub const FRAMELAYOUT: &str = "Landroid/widget/FrameLayout;";
 pub const HANDLER: &str = "Landroid/os/Handler;";
 /// Executor do `Context.getMainExecutor()`: implementa `java/util/concurrent/Executor`.
@@ -345,6 +350,232 @@ fn resolve_measure_size(desired: i32, spec: i32) -> i32 {
         MEASURE_SPEC_AT_MOST => desired.max(0).min(size),
         _ => desired.max(0),
     }
+}
+
+fn grid_spec(vm: &mut Engine, args: &[Value]) -> Result<Option<Value>, VmExit> {
+    let [start, alignment, weight] = args else {
+        return Ok(None);
+    };
+    let Some(align) = alignment.as_ref()? else {
+        return Err(Throwable::new("Ljava/lang/NullPointerException;", "alignment").into());
+    };
+    let class = vm.heap.class_of(align)?;
+    if !vm.cp.is_subtype(class, GRID_ALIGNMENT) {
+        return Err(Throwable::new("Ljava/lang/ClassCastException;", GRID_ALIGNMENT).into());
+    }
+    let start = start.as_int()?;
+    let weight = weight.as_float()?;
+    if (start < 0 && start != i32::MIN) || weight < 0.0 || !weight.is_finite() {
+        let class = "Ljava/lang/IllegalArgumentException;";
+        return Err(Throwable::new(class, "invalid GridLayout index or weight").into());
+    }
+    let fields = vec![
+        ("rd_start".into(), Value::Int(start)),
+        ("alignment".into(), alignment.clone()),
+        ("weight".into(), Value::Float(weight)),
+    ];
+    let spec = vm
+        .heap
+        .alloc_instance(GRID_SPEC.into(), fields)
+        .map_err(crate::err::oom_throwable)?;
+    Ok(Some(Value::Obj(spec)))
+}
+
+#[derive(Default)]
+struct GridTrack {
+    size: i32,
+    offset: i32,
+    weight: f64,
+}
+
+struct GridSlot {
+    index: i32,
+    weight: f64,
+    fill: bool,
+}
+
+fn grid_slot(
+    vm: &Engine,
+    params: ObjRef,
+    field: &str,
+    auto: i32,
+    fill: Option<&Value>,
+) -> Result<GridSlot, VmExit> {
+    let Ok(Value::Obj(spec)) = vm.heap.get_field(params, field) else {
+        return Ok(GridSlot {
+            index: auto,
+            weight: 0.0,
+            fill: false,
+        });
+    };
+    let start = vm.heap.get_field(spec, "rd_start")?.as_int()?;
+    let weight = vm.heap.get_field(spec, "weight")?.as_float()?;
+    let alignment = vm.heap.get_field(spec, "alignment")?;
+    Ok(GridSlot {
+        index: if start == i32::MIN { auto } else { start },
+        weight: f64::from(weight),
+        fill: fill == Some(&alignment),
+    })
+}
+
+fn grid_axis(tracks: &mut BTreeMap<i32, GridTrack>, spec: i32, padding: i32, minimum: i32) -> i32 {
+    let mut used = padding;
+    let mut total = 0.0;
+    for track in tracks.values() {
+        used = used.saturating_add(track.size);
+        total += track.weight;
+    }
+    let size = resolve_measure_size(used.max(minimum), spec);
+    let extra = f64::from(size.saturating_sub(used).max(0));
+    let mut weight = 0.0;
+    let mut distributed = 0;
+    let mut offset = 0i32;
+    for track in tracks.values_mut() {
+        track.offset = offset;
+        if track.weight > 0.0 {
+            // 按累计权重取整，不能让每一列丢掉的余数在末尾留下空隙。
+            weight += track.weight;
+            let end = (extra * weight / total).round() as i32;
+            track.size = track.size.saturating_add(end - distributed);
+            distributed = end;
+        }
+        offset = offset.saturating_add(track.size);
+    }
+    size
+}
+
+fn grid_limit(vm: &Engine, grid: ObjRef, field: &str) -> i32 {
+    match property_int(vm, grid, field, i32::MIN) {
+        i32::MIN => i32::MAX,
+        count => count,
+    }
+}
+
+pub(crate) fn grid_changed(vm: &mut Engine, parent: ObjRef) {
+    let class = vm.heap.class_of(parent).unwrap_or("");
+    if vm.cp.is_subtype(class, GRID_LAYOUT) {
+        crate::view_layout::request_layout(vm, parent);
+    }
+}
+
+fn grid_layout_on_measure(
+    vm: &mut Engine,
+    parent: ObjRef,
+    args: &[Value],
+) -> Result<Option<Value>, VmExit> {
+    let [width, height] = args else {
+        return Ok(None);
+    };
+    let (ws, hs) = (width.as_int()?, height.as_int()?);
+    let left = property_int(vm, parent, "paddingLeft", 0);
+    let top = property_int(vm, parent, "paddingTop", 0);
+    let right = property_int(vm, parent, "paddingRight", 0);
+    let bottom = property_int(vm, parent, "paddingBottom", 0);
+    let cols = grid_limit(vm, parent, "ColumnCount");
+    let rows = grid_limit(vm, parent, "RowCount");
+    let child_args = |child| {
+        [
+            Value::Obj(child),
+            Value::Int(ws),
+            Value::Int(0),
+            Value::Int(hs),
+            Value::Int(0),
+        ]
+    };
+    // 行列号来自应用，稀疏索引不能决定宿主分配量。共用同一行或列的控件只占一份空间。
+    let mut columns = BTreeMap::<i32, GridTrack>::new();
+    let mut lines = BTreeMap::<i32, GridTrack>::new();
+    let mut cells = Vec::new();
+    let fill = vm.statics.get(&(GRID_LAYOUT.into(), "FILL".into()));
+    let (mut x, mut y) = (0, 0);
+    for child in view_children(vm, parent) {
+        let Value::Obj(lp) = vm.heap.get_field(child, "mLayoutParams")? else {
+            return Err(Throwable::new("Ljava/lang/NullPointerException;", "LayoutParams").into());
+        };
+        let col = grid_slot(vm, lp, "columnSpec", x, fill)?;
+        let row = grid_slot(vm, lp, "rowSpec", y, fill)?;
+        if col.index >= cols || row.index >= rows {
+            let class = "Ljava/lang/IllegalArgumentException;";
+            return Err(Throwable::new(class, "GridLayout index exceeds count").into());
+        }
+        x = col.index.saturating_add(1);
+        y = row.index;
+        if x == cols {
+            x = 0;
+            y = y.saturating_add(1);
+        }
+        if is_gone(vm, child) {
+            continue;
+        }
+        vm.heap.gc_pin_return(child);
+        let margin = |field| match vm.heap.get_field(lp, field) {
+            Ok(Value::Int(value)) => value,
+            _ => 0,
+        };
+        let mx = margin("leftMargin").saturating_add(margin("rightMargin"));
+        let my = margin("topMargin").saturating_add(margin("bottomMargin"));
+        cells.push((child, col, row, mx, my));
+    }
+    for (child, col, _, mx, _) in &cells {
+        measure_child_with_margins(vm, parent, &child_args(*child))?;
+        let track = columns.entry(col.index).or_default();
+        let width = measured_dimension(vm, *child, "MeasuredWidth");
+        track.size = track.size.max(width.saturating_add(*mx));
+        track.weight = track.weight.max(col.weight);
+    }
+    let min_w = suggested_minimum(vm, parent, "mMinWidth", "getMinimumWidth")?;
+    let w = grid_axis(&mut columns, ws, left.saturating_add(right), min_w);
+    for (child, col, row, mx, my) in &cells {
+        let track = &columns[&col.index];
+        let width = track.size.saturating_sub(*mx).max(0);
+        // 自动换行的高度取决于列宽，必须先按 FILL 的实际宽度重新测量。
+        if col.fill && measured_dimension(vm, *child, "MeasuredWidth") != width {
+            let args = child_args(*child);
+            measure_child_with_margins_override(vm, parent, &args, Some(width), None)?;
+        }
+        let track = lines.entry(row.index).or_default();
+        let height = measured_dimension(vm, *child, "MeasuredHeight");
+        track.size = track.size.max(height.saturating_add(*my));
+        track.weight = track.weight.max(row.weight);
+    }
+    let min_h = suggested_minimum(vm, parent, "mMinHeight", "getMinimumHeight")?;
+    let h = grid_axis(&mut lines, hs, top.saturating_add(bottom), min_h);
+    for (child, col, row, _, my) in cells {
+        let line = &lines[&row.index];
+        let height = line.size.saturating_sub(my).max(0);
+        if row.fill && measured_dimension(vm, child, "MeasuredHeight") != height {
+            let width = measured_dimension(vm, child, "MeasuredWidth");
+            let args = child_args(child);
+            measure_child_with_margins_override(vm, parent, &args, Some(width), Some(height))?;
+        }
+        let x = left.saturating_add(columns[&col.index].offset);
+        let y = top.saturating_add(line.offset);
+        for (key, pos) in [("rd_grid_x", x), ("rd_grid_y", y)] {
+            vm.view_props.insert((child, key.into()), Value::Int(pos));
+        }
+    }
+    for (key, size) in [("MeasuredWidth", w), ("MeasuredHeight", h)] {
+        let field = (parent, key.into());
+        vm.view_props.insert(field, Value::Int(size));
+    }
+    Ok(Some(Value::Null))
+}
+
+fn grid_layout_on_layout(vm: &mut Engine, parent: ObjRef) -> Result<Option<Value>, VmExit> {
+    for child in view_children(vm, parent) {
+        if is_gone(vm, child) {
+            continue;
+        }
+        let x = property_int(vm, child, "rd_grid_x", 0)
+            .saturating_add(layout_param_int(vm, child, "leftMargin", 0));
+        let y = property_int(vm, child, "rd_grid_y", 0)
+            .saturating_add(layout_param_int(vm, child, "topMargin", 0));
+        let w = measured_dimension(vm, child, "MeasuredWidth");
+        let h = measured_dimension(vm, child, "MeasuredHeight");
+        let args = [x, y, x.saturating_add(w), y.saturating_add(h)].map(Value::Int);
+        vm.invoke_instance(child, "layout", "(IIII)V", &args)?;
+    }
+    Ok(Some(Value::Null))
 }
 
 #[derive(Clone, Copy)]
@@ -3755,6 +3986,7 @@ fn call_host_static_rooted(
             };
             crate::android_util::merge_drawable_states(vm, base, additional).map(Some)
         }
+        (GRID_LAYOUT, "spec") if _sig == GRID_SPEC_SIG => grid_spec(vm, args),
         (ARRAY_ADAPTER, "createFromResource") => android_spinner::create(vm, _sig, args),
         (crate::android_toast::TOAST, "makeText") => {
             crate::android_toast::make_text(vm, _sig, args)
@@ -5322,9 +5554,13 @@ fn call_host_instance_rooted(
             Ok(Some(Value::Int(i32::from(activated))))
         }
         (VIEW, "setVisibility") if is_view(vm) => {
-            let v = args[0].as_int()?;
-            if let Some(HostObj::View { vis, .. }) = vm.fw.objects.get_mut(&recv) {
-                *vis = Vis::from_java(v); // accepts Android 0/4/8 and legacy 0/1/2
+            let next = Vis::from_java(args[0].as_int()?);
+            if let Some(HostObj::View { vis, parent, .. }) = vm.fw.objects.get_mut(&recv) {
+                let reflow = (*vis == Vis::Gone) != (next == Vis::Gone);
+                *vis = next;
+                if let Some(grid) = parent.filter(|_| reflow) {
+                    grid_changed(vm, grid);
+                }
             }
             Ok(Some(Value::Null))
         }
@@ -6250,6 +6486,26 @@ fn call_host_instance_rooted(
             FRAMELAYOUT | "Landroid/widget/HorizontalScrollView;" | "Landroid/widget/ScrollView;",
             "onMeasure",
         ) if sig == "(II)V" && is_view(vm) => frame_layout_on_measure(vm, recv, args),
+        (GRID_LAYOUT, "setRowCount" | "setColumnCount") if sig == "(I)V" && is_view(vm) => {
+            let [value] = args else {
+                return Ok(None);
+            };
+            let count = value.as_int()?;
+            if count < 0 && count != i32::MIN {
+                let class = "Ljava/lang/IllegalArgumentException;";
+                return Err(Throwable::new(class, "negative GridLayout count").into());
+            }
+            let key = (recv, name[3..].to_string());
+            vm.view_props.insert(key, Value::Int(count));
+            crate::view_layout::request_layout(vm, recv);
+            Ok(Some(Value::Null))
+        }
+        (GRID_LAYOUT, "onMeasure") if sig == "(II)V" && is_view(vm) => {
+            grid_layout_on_measure(vm, recv, args)
+        }
+        (GRID_LAYOUT, "onLayout") if sig == "(ZIIII)V" && is_view(vm) => {
+            grid_layout_on_layout(vm, recv)
+        }
         (RELATIVE_LAYOUT, "onMeasure") if sig == "(II)V" && is_view(vm) => {
             relative_layout_on_measure(vm, recv, args)
         }
@@ -6353,6 +6609,9 @@ fn call_host_instance_rooted(
                 },
                 _ => Vec::new(),
             };
+            if !removed.is_empty() && !name.ends_with("InLayout") {
+                grid_changed(vm, recv);
+            }
             for c in removed {
                 if let Some(HostObj::View { parent, .. }) = vm.fw.objects.get_mut(&c) {
                     *parent = None;
@@ -7132,6 +7391,7 @@ pub(crate) fn host_add_view(
     }
     attach_child_at(vm, parent, child, index)?;
     if !prevent_request_layout {
+        grid_changed(vm, parent);
         let (vw, _) = vm.viewport_px();
         let (px, py, pw) = match vm.fw.get(parent) {
             Some(HostObj::View { x, y, w, .. }) => (*x, *y, if *w == 0 { vw } else { *w }),
